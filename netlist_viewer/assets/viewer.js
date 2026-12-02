@@ -2475,7 +2475,8 @@
     $("w-tiles").innerHTML = tile(String(sig.length), "signal nets") + tile(sp(med), "median delay change") +
       (slow ? tile(sp(slow.dT), "largest: " + slow.net) : "") + (fast ? tile(sp(fast.dT), "smallest: " + fast.net) : "") +
       tile(String(sig.filter(function (r) { return Math.abs(r.dT) >= 1; }).length), "nets changing >= 1%");
-    var top = sig.slice().sort(function (a, b) { return Math.abs(b.dT) - Math.abs(a.dT); }).slice(0, 30);
+    var top = sig.filter(function (r) { return Math.abs(r.dT) > 1e-6; })
+      .sort(function (a, b) { return Math.abs(b.dT) - Math.abs(a.dT); }).slice(0, 30);
     var red = isDark() ? "#eb6263" : "#ec4647", blue = cssv("--series-1");
     if (top.length) {
       hbar("w-plot", top.map(function (r) { return r.net; }), top.map(function (r) { return r.dT; }), "% delay change",
