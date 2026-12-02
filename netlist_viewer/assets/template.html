@@ -226,7 +226,16 @@
     <div class="card wl"><div class="ctitle">Layer scaling</div>
       <div class="csub">Multipliers of every layer's resistance (R) and capacitance (C).
         A coupling capacitor between two layers takes the mean of both C factors.</div>
-      <div id="w-layers"></div></div>
+      <div id="w-layers"></div>
+      <div class="ctitle" style="margin-top:12px">Make it a netlist</div>
+      <div class="csub">Save the scaling and run the scale command: it writes a copy of the
+        netlist with these R / C values (same format, only the values change) and, with
+        --verify, recomputes it and compares with this page.</div>
+      <div class="btns"><button id="w-save">save whatif_scaling.yaml</button></div>
+      <textarea id="w-yaml" readonly rows="7" class="mono"></textarea>
+      <div class="csub" style="margin-top:6px">then:</div>
+      <textarea id="w-cmd" readonly rows="4" class="mono"></textarea>
+    </div>
     <div>
       <div id="w-tiles" class="tiles"></div>
       <div class="card"><div class="ctitle">Delay change per net</div>

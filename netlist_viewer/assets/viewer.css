@@ -264,3 +264,7 @@ table.dq td.st { white-space: nowrap; font-weight: 600; }
 .pairsum td { padding: 1px 3px; border-top: 1px solid var(--grid); }
 .pairsum td.r { text-align: right; }
 .pairsum .big { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+
+textarea.mono { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px;
+  background: var(--page); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 4px; padding: 4px; resize: vertical; }

@@ -497,6 +497,64 @@ class TestBusDemo(Tmp):
                 self.assertFalse(a.open.any())
 
 
+class TestScale(Tmp):
+    def test_scaled_netlists(self):
+        from netlist_viewer.scale import factors, load_scaling, rewrite
+        synth.make(self.d)
+        cfg = config.load()
+        sc = load_scaling(None, ["M2=0.7", "VIA1=1.5"], ["M2=1.3"])
+        for name, fmt in (("cell_a.sp", "spice"), ("cell_a.spf", "spf")):
+            src = os.path.join(self.d, name)
+            nl = read_netlist(src, cfg)
+            layers = Layers([nl], cfg)
+            rc = ResClasses(nl, layers)
+            fr, fc, unused = factors(nl, rc, layers, sc)
+            self.assertEqual(unused, [])
+            out = os.path.join(self.d, "s_" + name)
+            n = rewrite(src, out, nl, fr, fc, "test", fmt)
+            self.assertEqual(n, int((fr != 1).sum() + (fc != 1).sum()))
+            if fmt == "spice":
+                shutil.copyfile(os.path.join(self.d, "cell_a.pos"),
+                                os.path.join(self.d, "s_cell_a.pos"))
+            nb = read_netlist(out, cfg)
+            np.testing.assert_allclose(nb.r_val, nl.r_val * fr, rtol=1e-5)
+            np.testing.assert_allclose(nb.c_val, nl.c_val * fc, rtol=1e-5)
+            # only value lines differ (plus the two header lines)
+            a = io.open(src).read().splitlines()
+            b = io.open(out).read().splitlines()[2:]
+            self.assertEqual(len(a), len(b))
+            for x, y in zip(a, b):
+                if x != y:
+                    self.assertIn(x.split()[0][0], "RC*")
+            if fmt == "spf":
+                for net, v in nl.spf_net_cap.items():
+                    self.assertGreater(nb.spf_net_cap[net], 0)
+                zn = nl.net_id["ZN"]
+                m = (nl.node_net[nl.c_a] == zn) | \
+                    ((nl.c_b >= 0) & (nl.node_net[np.maximum(nl.c_b, 0)]
+                                      == zn))
+                ratio = (nl.c_val[m] * fc[m]).sum() / nl.c_val[m].sum()
+                self.assertAlmostEqual(nb.spf_net_cap["ZN"] /
+                                       nl.spf_net_cap["ZN"], ratio, places=4)
+
+    def test_scale_command_verify(self):
+        synth.make(self.d)
+        out = os.path.join(self.d, "sc")
+        y = _write(self.d, "w.yaml", "r: {M2: 0.7}\nc: {M2: 1.3}\n")
+        self.assertEqual(main(["scale", os.path.join(self.d, "cell_a.sp"),
+                               "-w", y, "-o", out, "--verify"]), 0)
+        rows = io.open(os.path.join(out, "verify.csv")).read().splitlines()
+        self.assertGreater(len(rows), 5)
+        hdr = rows[0].split(",")
+        i_p, i_e = hdr.index("predicted_ps"), hdr.index("exact_ps")
+        for line in rows[1:]:
+            f = line.split(",")
+            if f[0] == "A1":          # tree net: the prediction is exact
+                self.assertAlmostEqual(float(f[i_p]) / float(f[i_e]), 1.0,
+                                       places=5)
+        self.assertTrue(os.path.exists(os.path.join(out, "index.html")))
+
+
 class TestCommandLine(Tmp):
     def test_analyze_and_diff(self):
         synth.make(self.d)

@@ -214,6 +214,25 @@ its layer.
 * Summary: the data check, the layer table, the estimated sheet
   resistance and summary.txt.
 
+### From what-if to a netlist (verification)
+
+The What-if page saves its multipliers as `whatif_scaling.yaml` and shows
+the command that turns them into a real netlist:
+
+```
+python -m netlist_viewer scale design.sp -w whatif_scaling.yaml -s design.struct -o scaled --verify
+python -m netlist_viewer scale design.sp --r M2=0.7 --r VIA1=1.5 --c M2=1.3 -o scaled
+```
+
+`scale` writes `scaled/design_scaled.sp` (and the .pos) in the same format
+as the input: only the values of the R and C lines change (DSPF: also the
+`*|NET` totals), every other line stays, and two comment lines at the
+top say what was scaled.  The copy can replace the original in a
+simulation deck.  With `--verify` it also analyzes the copy, compares the
+recomputed Elmore delay and Reff of every sink with the page's prediction
+(`verify.csv`: predicted, recomputed, change and error), and writes the
+diff page (original A against scaled B, `index.html`).
+
 ### What-if: how it is computed
 
 For every embedded sink the Elmore delay is split exactly into a matrix

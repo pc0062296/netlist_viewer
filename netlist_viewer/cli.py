@@ -14,6 +14,7 @@ import time
 
 from . import config as config_mod
 from .netlist import ParseError, read_netlist
+from .scale import ScaleError
 from .structure import StructureError, auto_xy_scale, read_structure
 
 
@@ -173,6 +174,143 @@ def cmd_diff(args):
     return 0
 
 
+def _find_pos(path, pos):
+    if pos:
+        return pos
+    for cand in (os.path.splitext(path)[0] + ".pos", path + ".pos"):
+        if os.path.exists(cand):
+            return cand
+    return None
+
+
+def cmd_scale(args):
+    """Scaled copy of a netlist (what-if as a real netlist); with --verify
+    the copy is analyzed again and compared with the prediction."""
+    import shutil
+    import numpy as np
+    from . import report, scale, viewer
+    from .diff import diff_runs
+    from .layers import Layers, ResClasses
+    from .netlist import detect_format
+    cfg = config_mod.load(args.config)
+    fmt = args.format or detect_format(args.netlist)
+    sc = scale.load_scaling(args.whatif, args.r, args.c)
+    nl = _read(args.netlist, cfg, args.pos, fmt)
+    st, notes = _load_structure(args.structure, cfg, [nl])
+    layers = Layers([nl], cfg, st)
+    rc = ResClasses(nl, layers)
+    fr, fc, unused = scale.factors(nl, rc, layers, sc)
+    for u in unused:
+        _log("  warning: scaling for %s matches no resistor class / layer "
+             "of this netlist" % u)
+    out = args.out
+    if not os.path.isdir(out):
+        os.makedirs(out)
+    base, ext = os.path.splitext(os.path.basename(args.netlist))
+    new_path = os.path.join(out, base + "_scaled" + ext)
+    if os.path.abspath(new_path) == os.path.abspath(args.netlist):
+        raise SystemExit("output would overwrite the input netlist")
+    header = scale.describe(sc)
+    n = scale.rewrite(args.netlist, new_path, nl, fr, fc, header, fmt)
+    _log("wrote %s: %d of %d R and C values changed (%s)" % (
+        new_path, n, len(fr) + len(fc), header))
+    new_pos = None
+    if fmt == "spice":
+        pos = _find_pos(args.netlist, args.pos)
+        if pos:
+            new_pos = os.path.join(out, base + "_scaled.pos")
+            shutil.copyfile(pos, new_pos)
+            _log("copied %s -> %s" % (pos, new_pos))
+    if not args.verify:
+        return 0
+    # ---- verification: prediction of the page against a full recompute --
+    from .analysis import analyze_netlist
+    t = time.time()
+    res_a, idx = analyze_netlist(nl, layers, rc, cfg,
+                                 keep_detail=cfg["max_sinks"])
+    ra = {"nl": nl, "rc": rc, "layers": layers, "results": res_a,
+          "idx": idx}
+    nb = _read(new_path, cfg, new_pos, fmt)
+    layers_b = Layers([nl, nb], cfg, st)
+    rb = _analyze(nb, layers_b, cfg, None)
+    sR = np.array([sc["r"].get(nm.lower(), 1.0) for nm in rc.names]) * \
+        sc["all_r"]
+    gnames = list(layers.names) + ["?"]
+    sCg = np.array([sc["c"].get(nm.lower(), 1.0) for nm in gnames]) * \
+        sc["all_c"]
+    exact = {}
+    for r in rb["results"]:
+        for a in r.arcs:
+            for k, snk in enumerate(a.sink_names):
+                exact[(r.name, a.trans, snk)] = (a.T[k], a.reff[k])
+    rows = []
+    for r in res_a:
+        for a in r.arcs:
+            if not hasattr(a, "groups"):
+                continue
+            for k, d in a.details.items():
+                M = getattr(d, "M", None)
+                if M is None:
+                    continue
+                key = (r.name, a.trans, d.name)
+                if key not in exact:
+                    continue
+                tp = float((sR[:, None] * sCg[a.groups][None, :] * M).sum())
+                rp = float((sR * a.cls_reff[k]).sum())
+                te, re_ = exact[key]
+                rows.append([r.name, a.trans, d.name, d.T, tp, te, d.reff, rp,
+                             re_])
+    if not rows:
+        _log("verify: no sink to compare")
+        return 0
+    path = os.path.join(out, "verify.csv")
+    with open(path, "w") as fh:
+        fh.write("net,trans,sink,elmore_ps,predicted_ps,exact_ps,"
+                 "change_predicted_pct,change_exact_pct,error_of_change_pct,"
+                 "error_ps,reff_ohm,reff_predicted_ohm,reff_exact_ohm\n")
+        errs = []
+        for nm, tr, sk, T0, tp, te, r0, rp, re_ in rows:
+            dp = 100.0 * (tp - T0) / T0 if T0 > 0 else 0.0
+            de = 100.0 * (te - T0) / T0 if T0 > 0 else 0.0
+            ec = 100.0 * (tp - te) / abs(te - T0) if abs(te - T0) > 0 \
+                else 0.0
+            errs.append((abs(tp - te) / te if te > 0 else 0.0, abs(ec), nm,
+                         tr, sk, dp, de))
+            fh.write("%s,%s,%s,%.6g,%.6g,%.6g,%.4g,%.4g,%.4g,%.4g,%.6g,"
+                     "%.6g,%.6g\n" % (nm, tr, sk, T0 * 1e12, tp * 1e12,
+                                       te * 1e12, dp, de, ec,
+                                       (tp - te) * 1e12, r0, rp, re_))
+    e1 = sorted(e[0] for e in errs)
+    _log("verify: %d sinks; predicted vs recomputed Elmore: max error "
+         "%.3g%%, median %.3g%% (of the delay) (%.1f s)" % (
+             len(errs), 100 * e1[-1], 100 * e1[len(e1) // 2],
+             time.time() - t))
+    for e in sorted(errs, key=lambda e: -e[0])[:5]:
+        _log("  %s %s %s: change predicted %+.3g%%, recomputed %+.3g%%" % (
+            e[2], e[3], e[4], e[5], e[6]))
+    _log("wrote %s" % path)
+    # diff page original -> scaled
+    ra2 = _analyze(nl, layers_b, cfg, None)
+    d = diff_runs(ra2, rb, cfg)
+    report.write_diff(out, d)
+    spec = viewer.ViewSpec(None, None, None, 0.0)
+    data = viewer.build([("A", ra2), ("B", rb)], cfg, spec, st, diff=d,
+                        title="%s scaled (%s)" % (base, header),
+                        inputs=[args.netlist, new_path,
+                                args.structure or ""])
+    text = report.summary_text([("A", ra2), ("B", rb)], cfg, diff=d,
+                               extra=notes + ["scaling: " + header],
+                               checks=data["quality"])
+    data["meta"]["summary"] = text
+    with open(os.path.join(out, "summary.txt"), "w") as f:
+        f.write(text)
+    html = os.path.join(out, "index.html")
+    nbytes = viewer.write_html(html, data)
+    _log("wrote %s (%.1f MB): original (A) against the scaled copy (B)"
+         % (html, nbytes / 1e6))
+    return 0
+
+
 def _report_checks(checks):
     from .quality import BAD, WARN, counts
     for q in checks:
@@ -309,6 +447,26 @@ def main(argv=None):
     p.add_argument("-c", "--config")
     p.add_argument("-o", "--out", help="layer_map template (YAML)")
     p.set_defaults(func=cmd_stack)
+    p = sub.add_parser("scale", help="write a copy of a netlist with the "
+                       "R / C of layers scaled (the What-if of the page); "
+                       "--verify recomputes it and compares")
+    p.add_argument("netlist")
+    p.add_argument("-w", "--whatif", help="scaling file exported by the "
+                   "What-if page (YAML: r:, c:, all_r:, all_c:)")
+    p.add_argument("--r", action="append", metavar="LAYER=FACTOR",
+                   help="resistance factor of a resistor class (repeat)")
+    p.add_argument("--c", action="append", metavar="LAYER=FACTOR",
+                   help="capacitance factor of a layer (repeat)")
+    p.add_argument("--pos")
+    p.add_argument("--format", choices=("spice", "spf"))
+    p.add_argument("-s", "--structure", help="structure file (via layer "
+                   "names, as for analyze)")
+    p.add_argument("-c", "--config")
+    p.add_argument("-o", "--out", default="nlv_scaled")
+    p.add_argument("--verify", action="store_true",
+                   help="analyze the scaled copy, compare it with the "
+                   "prediction (verify.csv) and write the diff page")
+    p.set_defaults(func=cmd_scale)
     p = sub.add_parser("config", help="print all settings in effect")
     p.add_argument("-c", "--config")
     p.set_defaults(func=cmd_config)
@@ -326,7 +484,8 @@ def main(argv=None):
         return 1
     try:
         return args.func(args)
-    except (ParseError, StructureError, config_mod.ConfigError) as e:
+    except (ParseError, StructureError, config_mod.ConfigError,
+            ScaleError) as e:
         _log("error: %s" % e)
         return 2
 

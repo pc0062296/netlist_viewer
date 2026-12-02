@@ -2339,6 +2339,15 @@
     $("w-ds").addEventListener("change", function () { W.ds = +this.value; W.r = {}; W.c = {}; W.net = null; renderWhatif(); });
     ["w-rall", "w-call"].forEach(function (id) { $(id).addEventListener("input", computeWhatif); });
     $("w-q").addEventListener("input", computeWhatif);
+    $("w-save").addEventListener("click", function () {
+      var blob = new Blob([whatifYaml()], { type: "text/plain" });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "whatif_scaling.yaml";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    });
     $("w-reset").addEventListener("click", function () {
       W.r = {}; W.c = {}; $("w-rall").value = 1; $("w-call").value = 1; renderWhatif();
     });
@@ -2392,6 +2401,24 @@
       });
     });
     computeWhatif();
+  }
+  function whatifYaml() {
+    var rows = whatifRows(), name = {};
+    rows.forEach(function (r) { name[r.key] = r.name; });
+    function block(obj) {
+      var keys = Object.keys(obj).filter(function (k) { return obj[k] !== 1; }).sort();
+      return keys.length ? keys.map(function (k) { return "  " + (name[k] || k) + ": " + obj[k]; }).join("\n") : "  {}";
+    }
+    var y = "# netlist_viewer what-if scaling (" + DATA.datasets[W.ds].file.split("/").pop() + ")\n" +
+      "# resistance factor per resistor class (layer / via layer)\nr:\n" + block(W.r) + "\n" +
+      "# capacitance factor per layer (between two layers: mean of both)\nc:\n" + block(W.c) + "\n" +
+      "all_r: " + (parseFloat($("w-rall").value) || 1) + "\nall_c: " + (parseFloat($("w-call").value) || 1) + "\n";
+    return y.replace(/:\n  \{\}/g, ": {}");
+  }
+  function whatifCmd() {
+    var inp = DATA.meta.inputs || [], st = inp.length > 1 ? inp[inp.length - 1] : "";
+    return "python -m netlist_viewer scale " + DATA.datasets[W.ds].file + " \\\n  -w whatif_scaling.yaml" +
+      (st ? " \\\n  -s " + st : "") + " \\\n  -o scaled --verify";
   }
   function whatifNet(n, d, sR, sC) {
     // per arc and embedded sink: predicted delay and Reff
@@ -2481,6 +2508,8 @@
     });
     if (!W.net && rows.length) { W.net = rows[0].net; }
     whatifSinks(sp);
+    $("w-yaml").value = whatifYaml();
+    $("w-cmd").value = whatifCmd();
   }
   function whatifSinks(sp) {
     var w = W.res[W.net];
