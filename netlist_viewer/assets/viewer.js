@@ -98,6 +98,7 @@
     if (id === "trep") { renderReport(); }
     if (id === "tport") { renderPortfolio(); }
     if (id === "tcpl") { renderCoupling(); }
+    if (id === "twhat") { renderWhatif(); }
     if (id === "tdiff") { renderDiff(); }
     if (id === "tsum") { renderSummary(); }
   }
@@ -1993,6 +1994,168 @@
     return k;
   }
 
+  // ---------------------------------------------------------- what-if
+  var W = { init: false, ds: 0, r: {}, c: {}, sortKey: "dT", sortDir: -1, net: null };
+  function wkey(n) { return String(n).toLowerCase(); }
+  function initWhatif() {
+    fillDs($("w-ds"));
+    $("w-ds").addEventListener("change", function () { W.ds = +this.value; W.r = {}; W.c = {}; W.net = null; renderWhatif(); });
+    ["w-rall", "w-call"].forEach(function (id) { $(id).addEventListener("input", computeWhatif); });
+    $("w-q").addEventListener("input", computeWhatif);
+    $("w-reset").addEventListener("click", function () {
+      W.r = {}; W.c = {}; $("w-rall").value = 1; $("w-call").value = 1; renderWhatif();
+    });
+    W.init = true;
+  }
+  function whatifRows() {
+    var d = DATA.datasets[W.ds], rows = [], seen = {};
+    function row(name, zb) {
+      var k = wkey(name);
+      if (!seen[k]) { seen[k] = { key: k, name: name, zb: zb, hasR: false, hasC: false }; rows.push(seen[k]); }
+      return seen[k];
+    }
+    DATA.layers.forEach(function (l) { row(l.name, l.zb); });
+    d.rclasses.forEach(function (nm) { row(nm, layerIndex[nm] !== undefined ? DATA.layers[layerIndex[nm]].zb : null).hasR = true; });
+    var gused = {};
+    d.nets.forEach(function (n) {
+      (n.arcs || []).forEach(function (a) { a.details.forEach(function (dp) { (dp.M || []).forEach(function (m) { gused[m[1]] = 1; }); }); });
+      (n.cgrp || []).forEach(function (g) { gused[g[0]] = 1; });
+    });
+    Object.keys(gused).forEach(function (g) {
+      var nm = d.groups[+g];
+      row(nm, layerIndex[nm] !== undefined ? DATA.layers[layerIndex[nm]].zb : null).hasC = true;
+    });
+    rows = rows.filter(function (r) { return r.hasR || r.hasC; });
+    rows.sort(function (a, b) { return (b.zb === null ? -1e9 : b.zb) - (a.zb === null ? -1e9 : a.zb); });
+    return rows;
+  }
+  function renderWhatif() {
+    if (!W.init) { initWhatif(); }
+    var rows = whatifRows();
+    var h = "<table class=\"wt\"><thead><tr><th class=\"l\">layer</th><th>R x</th><th>C x</th><th>z</th></tr></thead><tbody>";
+    rows.forEach(function (r) {
+      function inp(kind, has) {
+        if (!has) { return "<td></td>"; }
+        var v = (kind === "r" ? W.r : W.c)[r.key];
+        v = v === undefined ? 1 : v;
+        return "<td><input type=\"number\" class=\"num" + (v !== 1 ? " chg" : "") + "\" step=\"0.05\" min=\"0\" value=\"" + v +
+          "\" data-k=\"" + esc(r.key) + "\" data-kind=\"" + kind + "\"></td>";
+      }
+      h += "<tr><td class=\"l\">" + esc(r.name) + "</td>" + inp("r", r.hasR) + inp("c", r.hasC) +
+        "<td class=\"z\">" + (r.zb === null ? "" : fmt(r.zb, 3)) + "</td></tr>";
+    });
+    $("w-layers").innerHTML = h + "</tbody></table>";
+    $("w-layers").querySelectorAll("input").forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        var v = parseFloat(inp.value);
+        if (!(v >= 0)) { return; }
+        (inp.dataset.kind === "r" ? W.r : W.c)[inp.dataset.k] = v;
+        inp.classList.toggle("chg", v !== 1);
+        computeWhatif();
+      });
+    });
+    computeWhatif();
+  }
+  function whatifNet(n, d, sR, sC) {
+    // per arc and embedded sink: predicted delay and Reff
+    var out = [], rcl = d.rclasses;
+    (n.arcs || []).forEach(function (a) {
+      a.details.forEach(function (dp) {
+        var t = 0, T = dp.T;
+        if (dp.M) { dp.M.forEach(function (m) { t += sR[m[0]] * sC[m[1]] * m[2]; }); } else { t = T; }
+        var r = 0;
+        (dp.cls || []).forEach(function (c) { var ci = rcl.indexOf(c[0]); r += (ci >= 0 ? sR[ci] : 1) * (c[3] || 0); });
+        out.push({ arc: a.trans, sink: dp.name, T: T, T2: t, R: dp.reff, R2: r, exact: !!dp.M });
+      });
+    });
+    var ct = 0, ct2 = 0;
+    (n.cgrp || []).forEach(function (g) { ct += g[1]; ct2 += sC[g[0]] * g[1]; });
+    var pr = null;
+    if (n.powerres && n.powerres.ok && n.powerres.cls_reff) {
+      var r0 = 0, r1 = 0;
+      n.powerres.cls_reff.forEach(function (c) { var ci = rcl.indexOf(c[0]); r0 += c[1]; r1 += (ci >= 0 ? sR[ci] : 1) * c[1]; });
+      pr = { R: r0, R2: r1, pin: n.powerres.worst };
+    }
+    return { sinks: out, C: ct, C2: ct2, power: pr };
+  }
+  function computeWhatif() {
+    var d = DATA.datasets[W.ds], rall = parseFloat($("w-rall").value), call = parseFloat($("w-call").value);
+    rall = rall >= 0 ? rall : 1; call = call >= 0 ? call : 1;
+    var sR = d.rclasses.map(function (nm) { var v = W.r[wkey(nm)]; return (v === undefined ? 1 : v) * rall; });
+    var sC = d.groups.map(function (nm) { var v = W.c[wkey(nm)]; return (v === undefined ? 1 : v) * call; });
+    var rx = null;
+    try { rx = $("w-q").value ? new RegExp($("w-q").value, "i") : null; } catch (e) { rx = null; }
+    var rows = [];
+    W.res = {};
+    d.nets.forEach(function (n) {
+      if (rx && !rx.test(n.name)) { return; }
+      var w = whatifNet(n, d, sR, sC);
+      W.res[n.name] = w;
+      var best = null;
+      w.sinks.forEach(function (s) { if (!best || s.T > best.T) { best = s; } });
+      var row = { net: n.name, arc: best ? best.arc : (w.power ? "power" : ""), sink: best ? best.sink : (w.power ? w.power.pin : ""),
+        T: best ? best.T : null, T2: best ? best.T2 : null,
+        R: best ? best.R : (w.power ? w.power.R : null), R2: best ? best.R2 : (w.power ? w.power.R2 : null),
+        C: w.C, C2: w.C2 };
+      row.dT = row.T ? 100 * (row.T2 - row.T) / row.T : null;
+      row.dR = row.R ? 100 * (row.R2 - row.R) / row.R : null;
+      row.dC = row.C ? 100 * (row.C2 - row.C) / row.C : null;
+      rows.push(row);
+    });
+    var sig = rows.filter(function (r) { return r.dT !== null; });
+    var dts = sig.map(function (r) { return r.dT; }).sort(function (a, b) { return a - b; });
+    var med = dts.length ? dts[Math.floor(dts.length / 2)] : null;
+    var slow = sig.slice().sort(function (a, b) { return b.dT - a.dT; })[0];
+    var fast = sig.slice().sort(function (a, b) { return a.dT - b.dT; })[0];
+    function sp(v) { return v === null || v === undefined ? "-" : (v >= 0 ? "+" : "") + v.toFixed(Math.abs(v) < 1 ? 3 : 2) + "%"; }
+    $("w-tiles").innerHTML = tile(String(sig.length), "signal nets") + tile(sp(med), "median delay change") +
+      (slow ? tile(sp(slow.dT), "largest: " + slow.net) : "") + (fast ? tile(sp(fast.dT), "smallest: " + fast.net) : "") +
+      tile(String(sig.filter(function (r) { return Math.abs(r.dT) >= 1; }).length), "nets changing >= 1%");
+    var top = sig.slice().sort(function (a, b) { return Math.abs(b.dT) - Math.abs(a.dT); }).slice(0, 30);
+    var red = isDark() ? "#eb6263" : "#ec4647", blue = cssv("--series-1");
+    if (top.length) {
+      hbar("w-plot", top.map(function (r) { return r.net; }), top.map(function (r) { return r.dT; }), "% delay change",
+        top.map(function (r) { return r.net + " " + r.arc + " -> " + r.sink + ": " + fmt(r.T, 4) + " -> " + fmt(r.T2, 4) + " ps (" + sp(r.dT) + ")"; }),
+        top.map(function (r) { return r.dT >= 0 ? red : blue; }));
+    } else { $("w-plot").innerHTML = "<p class=\"note\">no signal nets</p>"; }
+    var keys = ["net", "arc", "sink", "T", "T2", "dT", "R", "R2", "dR", "C", "C2", "dC"];
+    rows.sort(function (a, b) {
+      var va = a[W.sortKey], vb = b[W.sortKey];
+      if (typeof va === "string" || typeof vb === "string") { return W.sortDir * String(va).localeCompare(String(vb)); }
+      if (va === null) { return 1; }
+      if (vb === null) { return -1; }
+      return W.sortDir * ((W.sortKey === "dT" || W.sortKey === "dR" || W.sortKey === "dC") ? Math.abs(va) - Math.abs(vb) : va - vb);
+    });
+    W.rows = rows;
+    $("w-table").innerHTML = tbl(["net", "arc", "sink", "Elmore ps", "new ps", "change", "Reff ohm", "new ohm", "change",
+      "Ctot fF", "new fF", "change"], rows.map(function (r) {
+      return [r.net, r.arc, r.sink, fmt(r.T, 4), fmt(r.T2, 4), sp(r.dT), fmt(r.R, 4), fmt(r.R2, 4), sp(r.dR),
+        fmt(r.C, 4), fmt(r.C2, 4), sp(r.dC)];
+    }), { left: 3, click: true });
+    $("w-table").querySelectorAll("th").forEach(function (th) {
+      th.addEventListener("click", function () {
+        var k = keys[+th.dataset.i];
+        if (W.sortKey === k) { W.sortDir = -W.sortDir; } else { W.sortKey = k; W.sortDir = -1; }
+        computeWhatif();
+      });
+    });
+    $("w-table").querySelectorAll("tr.click").forEach(function (tr) {
+      tr.addEventListener("click", function () { W.net = W.rows[+tr.dataset.r].net; whatifSinks(sp); });
+    });
+    if (!W.net && rows.length) { W.net = rows[0].net; }
+    whatifSinks(sp);
+  }
+  function whatifSinks(sp) {
+    var w = W.res[W.net];
+    $("w-stitle").textContent = "Sinks of " + (W.net || "-") + " (the slowest sinks of every arc that are embedded)";
+    if (!w) { $("w-sinks").innerHTML = ""; return; }
+    $("w-sinks").innerHTML = tbl(["arc", "sink", "Elmore ps", "new ps", "change", "Reff ohm", "new ohm", "change"],
+      w.sinks.map(function (s) {
+        return [s.arc, s.sink, fmt(s.T, 4), fmt(s.T2, 4), sp(s.T ? 100 * (s.T2 - s.T) / s.T : null),
+          fmt(s.R, 4), fmt(s.R2, 4), sp(s.R ? 100 * (s.R2 - s.R) / s.R : null)];
+      }), { left: 2 });
+  }
+
   // ---------------------------------------------------------- portfolio
   var PKEYS = [["T_ps", "Elmore worst sink (ps)"], ["d2m_ps", "D2M (ps)"], ["reff_ohm", "Reff (ohm)"],
     ["ctot_fF", "Ctot (fF)"], ["coupling_delay_share", "Coupling delay share"], ["miller_swing", "Miller swing (dT/T for MF 0->2)"],
@@ -2134,8 +2297,36 @@
   }
 
   // ---------------------------------------------------------- summary
-  function renderSummary() {
+  var STATUS = { ok: ["st-ok", "&#10003;", "OK"], warn: ["st-warn", "&#9888;", "check"],
+    bad: ["st-bad", "&#10007;", "problem"], info: ["st-info", "&#8505;", "info"] };
+  function dataCheck() {
     var h = "";
+    (DATA.quality || []).forEach(function (q) {
+      var nb = 0, nw = 0;
+      q.rows.forEach(function (r) { if (r.status === "bad") { nb++; } if (r.status === "warn") { nw++; } });
+      h += "<div class=\"card\"><div class=\"ctitle\">Data check " + esc(q.label) + ": " + nb + " problem" + (nb === 1 ? "" : "s") +
+        ", " + nw + " to check</div><div class=\"csub\">How complete and consistent the inputs are; problems and checks " +
+        "first.  The analysis and the 3D view are only as good as these.</div><table class=\"t dq\"><thead><tr>" +
+        "<th class=\"l\">status</th><th class=\"l\">area</th><th class=\"l\">item</th><th class=\"l\">value</th>" +
+        "<th class=\"l\">detail</th></tr></thead><tbody>";
+      var order = { bad: 0, warn: 1, info: 2, ok: 3 };
+      q.rows.slice().sort(function (a, b) { return order[a.status] - order[b.status]; }).forEach(function (r) {
+        var st = STATUS[r.status] || STATUS.info;
+        h += "<tr><td class=\"l st " + st[0] + "\">" + st[1] + " " + st[2] + "</td><td class=\"l\">" + esc(r.area) +
+          "</td><td class=\"l\">" + esc(r.item) + "</td><td class=\"l\">" + esc(r.value) +
+          "</td><td class=\"l\" style=\"white-space:normal\">" + esc(r.detail) + "</td></tr>";
+      });
+      h += "</tbody></table></div>";
+    });
+    return h;
+  }
+  (function () {
+    var n = 0;
+    (DATA.quality || []).forEach(function (q) { q.rows.forEach(function (r) { if (r.status === "bad" || r.status === "warn") { n++; } }); });
+    if (n) { document.querySelector("#tabs button[data-tab=tsum]").textContent = "Summary (" + n + " to check)"; }
+  }());
+  function renderSummary() {
+    var h = dataCheck();
     h += "<div class=\"card\"><div class=\"ctitle\">Layers (z in um)</div>" + tbl(["layer", "z bottom", "z top", "kind", "z source"],
       DATA.layers.map(function (l) { return [l.name, fmt(l.zb, 4), fmt(l.zt, 4), l.via ? "via" : "wire", l.known ? "structure" : "fallback order"]; })) + "</div>";
     if (DATA.sheet && DATA.sheet.length) {

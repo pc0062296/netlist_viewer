@@ -285,7 +285,7 @@ def _table(rows, header):
     return "\n".join(out)
 
 
-def summary_text(runs, cfg, diff=None, extra=None):
+def summary_text(runs, cfg, diff=None, extra=None, checks=None):
     out = []
     add = out.append
     add("NETLIST VIEWER - ANALYSIS SUMMARY")
@@ -296,6 +296,13 @@ def summary_text(runs, cfg, diff=None, extra=None):
         cfg["miller_factor"], cfg["driver_res"]))
     for line in (extra or []):
         add(line)
+    if checks:
+        from .quality import text_lines
+        add("")
+        add("DATA CHECK (OK / CHECK / FAIL)")
+        add("-" * 70)
+        for q in checks:
+            out.extend(text_lines(q["rows"]))
     for label, run in runs:
         nl = run["nl"]
         res = run["results"]

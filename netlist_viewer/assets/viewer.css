@@ -233,3 +233,24 @@ button.tg3:disabled { border-style: dashed; opacity: 0.35; cursor: default; }
 #legend { left: 30px; }
 #legend .row2 { margin-top: 8px; }
 #info .btns { margin-top: 6px; }
+
+/* ---- what-if --------------------------------------------------------- */
+.wgrid { display: grid; grid-template-columns: 330px 1fr; gap: 0; align-items: start; }
+.wgrid .card.wl { position: sticky; top: 56px; max-height: calc(100vh - 120px); overflow-y: auto; }
+table.wt { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+table.wt th { color: var(--text-secondary); font-weight: 600; text-align: right; padding: 2px 4px; }
+table.wt th.l, table.wt td.l { text-align: left; }
+table.wt td { padding: 2px 4px; border-top: 1px solid var(--grid); text-align: right; }
+table.wt input.num { width: 64px; text-align: right; }
+table.wt input.num.chg { border-color: var(--series-1); color: var(--series-1); font-weight: 600; }
+table.wt td.z { color: var(--text-secondary); font-size: 11px; }
+/* ---- data check -------------------------------------------------------- */
+table.dq td.st { white-space: nowrap; font-weight: 600; }
+.st-ok { color: #0aac23; }
+.st-warn { color: #b07a00; }
+.st-bad { color: #dc3c3d; }
+.st-info { color: var(--text-secondary); }
+:root[data-theme="dark"] .st-warn { color: #fbb315; }
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .st-warn { color: #fbb315; }
+}

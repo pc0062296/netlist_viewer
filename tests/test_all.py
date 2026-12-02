@@ -282,6 +282,95 @@ class TestPathAndFaces(Tmp):
         self.assertEqual((int(r[0][0]), int(r[1][0])), (3, 0))
 
 
+class TestWhatifAndQuality(Tmp):
+    def setUp(self):
+        Tmp.setUp(self)
+        synth.make(self.d)
+        self.cfg = config.load()
+
+    def _exact(self, nr, layers, rc, a, k, rscale, cscale):
+        from netlist_viewer.analysis import layer_cap_groups
+        ng = nr.graph
+        w = ng.cap_weight(self.cfg["miller_factor"]) * ng.cap_val
+        CG = layer_cap_groups(ng, w, len(layers.names))
+        cf = np.ones(len(layers.names) + 1)
+        for nm, f in cscale.items():
+            cf[layers.index[nm]] = f
+        rs = np.ones(len(ng.e_r))
+        for nm, f in rscale.items():
+            rs[ng.e_cls == rc.index[nm]] = f
+        sol = Solved(ng, a.arc.drivers, r_scale=rs)
+        return float(sol.potentials(CG @ cf)[a.sink_nodes[k]])
+
+    def _pred(self, rc, layers, a, d, rscale, cscale):
+        sR = np.array([rscale.get(n, 1.0) for n in rc.names])
+        names = list(layers.names) + ["?"]
+        sC = np.array([cscale.get(names[g], 1.0) for g in a.groups])
+        return float((sR[:, None] * sC[None, :] * d.M).sum())
+
+    def test_layer_matrix(self):
+        run = _analyze(os.path.join(self.d, "cell_a.spf"), self.cfg)
+        rc, layers = run["rc"], run["layers"]
+        for nr in run["results"]:
+            for a in nr.arcs:
+                for k, d in a.details.items():
+                    if d.T > 0:
+                        self.assertAlmostEqual(d.M.sum() / d.T, 1.0,
+                                               places=9)
+                    else:
+                        self.assertAlmostEqual(d.M.sum(), 0.0, places=25)
+        # C scaling is exact; R scaling is exact on a tree (A1 has no loop)
+        a1 = [r for r in run["results"] if r.name == "A1"][0]
+        self.assertEqual(a1.graph.loops(), 0)
+        a = a1.arcs[0]
+        k = a.worst
+        d = a.details[k]
+        rsc, csc = {"M2": 0.7, "VIA1": 1.5}, {"M2": 1.3, "M1": 0.9}
+        self.assertAlmostEqual(self._pred(rc, layers, a, d, rsc, csc) /
+                               self._exact(a1, layers, rc, a, k, rsc, csc),
+                               1.0, places=9)
+        zn = [r for r in run["results"] if r.name == "ZN"][0]
+        self.assertGreater(zn.graph.loops(), 0)
+        a = zn.arcs[0]
+        k = a.worst
+        d = a.details[k]
+        self.assertAlmostEqual(self._pred(rc, layers, a, d, {}, csc) /
+                               self._exact(zn, layers, rc, a, k, {}, csc),
+                               1.0, places=9)
+        p = self._pred(rc, layers, a, d, rsc, csc)
+        e = self._exact(zn, layers, rc, a, k, rsc, csc)
+        self.assertLess(abs(p / e - 1), 0.02)
+
+    def test_quality(self):
+        from netlist_viewer.quality import BAD, WARN, check_run
+        st = read_structure(os.path.join(self.d, "cell_a.struct"))
+        st.xy_scale = 0.001
+        sp = os.path.join(self.d, "cell_a.sp")
+        nl = read_netlist(sp, self.cfg)
+        layers = Layers([nl], self.cfg, st)
+        rc = ResClasses(nl, layers)
+        res, idx = analyze_netlist(nl, layers, rc, self.cfg)
+        run = {"nl": nl, "layers": layers, "rc": rc, "results": res,
+               "idx": idx}
+        rows = check_run(run, "A", self.cfg, st)
+        self.assertEqual([r for r in rows if r["status"] in (BAD, WARN)], [])
+        # half of the .pos lines missing, structure unit wrong
+        pos = io.open(os.path.join(self.d, "cell_a.pos")).read().splitlines()
+        _write(self.d, "cell_a.pos", "\n".join(pos[::2]) + "\n")
+        nl = read_netlist(sp, self.cfg)
+        st.xy_scale = 1.0
+        layers = Layers([nl], self.cfg, st)
+        rc = ResClasses(nl, layers)
+        res, idx = analyze_netlist(nl, layers, rc, self.cfg)
+        run = {"nl": nl, "layers": layers, "rc": rc, "results": res,
+               "idx": idx}
+        bad = dict((r["item"], r) for r in check_run(run, "A", self.cfg, st)
+                   if r["status"] == BAD)
+        self.assertIn("nodes with coordinates", bad)
+        self.assertIn("structure size vs netlist size", bad)
+        self.assertIn("0.001", bad["structure size vs netlist size"]["detail"])
+
+
 class TestFormatsAndDiff(Tmp):
     def setUp(self):
         Tmp.setUp(self)

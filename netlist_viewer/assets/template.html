@@ -15,6 +15,7 @@
     <button data-tab="t3d" class="on">3D view</button>
     <button data-tab="trep">Net report</button>
     <button data-tab="tcpl">Coupling</button>
+    <button data-tab="twhat">What-if</button>
     <button data-tab="tport">Portfolio</button>
     <button data-tab="tdiff" id="tab-diff-btn">Version diff</button>
     <button data-tab="tsum">Summary</button>
@@ -162,6 +163,36 @@
   <div class="card"><div class="ctitle">Largest couplings (victim layer -> aggressor layer)</div>
     <div class="csub">Same selection as the matrix, finest level; the share is of the victim's total.</div>
     <div id="c-table" class="tblwrap"></div></div>
+</section>
+
+<section id="twhat" class="tab">
+  <div class="bar">
+    <label>Dataset <select id="w-ds"></select></label>
+    <label>All R x <input type="number" id="w-rall" class="num" value="1" step="0.05" min="0"></label>
+    <label>All C x <input type="number" id="w-call" class="num" value="1" step="0.05" min="0"></label>
+    <button id="w-reset">reset all to 1</button>
+    <label>Nets <input type="search" id="w-q" class="q" style="width:140px" placeholder="regex"></label>
+  </div>
+  <div class="wgrid">
+    <div class="card wl"><div class="ctitle">Layer scaling</div>
+      <div class="csub">Multipliers of every layer's resistance (R) and capacitance (C).
+        A coupling capacitor between two layers takes the mean of both C factors.</div>
+      <div id="w-layers"></div></div>
+    <div>
+      <div id="w-tiles" class="tiles"></div>
+      <div class="card"><div class="ctitle">Delay change per net</div>
+        <div class="csub">Slowest sink of each net's slowest arc; red: slower, blue: faster.</div>
+        <div id="w-plot" class="plot"></div></div>
+      <div class="card"><div class="ctitle">All nets (click a header to sort, a row for its sinks)</div>
+        <div id="w-table" class="tblwrap"></div></div>
+      <div class="card"><div class="ctitle" id="w-stitle">Sinks</div>
+        <div id="w-sinks" class="tblwrap"></div></div>
+      <p class="note">Elmore (wire) delay, Reff and Ctot.  Exact for C changes and for
+        tree-shaped nets; for nets with loops (via arrays, straps) the R part is first
+        order (the Process sensitivity chart and process_exact give exact values for
+        single layers).</p>
+    </div>
+  </div>
 </section>
 
 <section id="tport" class="tab">

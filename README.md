@@ -191,7 +191,44 @@ its layer.
   type), value (delay cost or capacitance), and normalisation (% of the
   row, of the column, of the total, or absolute), ground optional, with
   the largest couplings as a table.
-* Portfolio: all nets as a scatter plot and a sortable table.  The page embeds the
+* What-if: a multiplier for the resistance and the capacitance of every
+  layer (plus all-R / all-C multipliers); the page recomputes at once the
+  Elmore delay, Reff and Ctot of every embedded net and sink, with the
+  change per net as a chart and a sortable table.
+* Portfolio: all nets as a scatter plot and a sortable table.
+* Summary: the data check, the layer table, the estimated sheet
+  resistance and summary.txt.
+
+### What-if: how it is computed
+
+For every embedded sink the Elmore delay is split exactly into a matrix
+over (resistor class, capacitance layer):
+
+```
+T_k = sum_{r, g} M[r, g],   M[r, g] = sum_{e in class r} R_e i_e(k) i_e(C_g)
+```
+
+where `i_e(C_g)` is the charging current of the capacitance of layer g
+alone (ground and same-layer coupling to its layer, coupling between two
+layers half to each).  With multipliers sR and sC the page evaluates
+`T' = sum sR[r] sC[g] M[r, g]`.  This is exact for capacitance changes
+and for nets without loops (also R and C together); on nets with loops
+(via arrays, straps) the resistance part is first order (a 30 % change of
+one layer was within 0.2 % of the exact value on the test cell).  Reff
+uses the per-class split of Reff, Ctot the per-layer capacitance.
+
+## Data check
+
+Every run checks the inputs and reports OK / CHECK / FAIL in the Summary
+page, in summary.txt and on the terminal: nodes with coordinates and a
+layer, resistors without a layer class or between two layers without a
+via layer, resistors joining two nets, non-positive values, capacitors
+without a layer, coupling capacitors whose other end has no position,
+nets without driver / sink, open sinks, power nets without port, netlist
+layers missing in the stack, structure size against the netlist (a wrong
+x/y unit is reported with the struct_xy_scale that would match), netlist
+nodes inside the structure, wire length (per layer) and vias on a
+structure shape, and coupling mapped to faces.  The page embeds the
 `view_nets` slowest nets (or `--view-net`) plus `view_aggressors`
 aggressor nets of each; `max_view_caps` limits the coupling capacitors
 per net.

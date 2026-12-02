@@ -114,16 +114,18 @@ def cmd_analyze(args):
     if not os.path.isdir(out):
         os.makedirs(out)
     files = report.write_tables(out, run)
-    text = report.summary_text([("A", run)], cfg, extra=notes)
-    with open(os.path.join(out, "summary.txt"), "w") as f:
-        f.write(text)
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
                            else None, args.min_share)
     data = viewer.build([("A", run)], cfg, spec, st,
                         title=args.title or os.path.basename(args.netlist),
-                        inputs=[args.netlist, args.structure or ""],
-                        summary=text)
+                        inputs=[args.netlist, args.structure or ""])
+    text = report.summary_text([("A", run)], cfg, extra=notes,
+                               checks=data["quality"])
+    data["meta"]["summary"] = text
+    with open(os.path.join(out, "summary.txt"), "w") as f:
+        f.write(text)
+    _report_checks(data["quality"])
     html = os.path.join(out, "index.html")
     n = viewer.write_html(html, data)
     _log("wrote %s (%.1f MB), summary.txt and %d CSV tables in %s" % (
@@ -150,10 +152,6 @@ def cmd_diff(args):
         os.makedirs(out)
     files = report.write_tables(out, ra, "A") + \
         report.write_tables(out, rb, "B") + report.write_diff(out, d)
-    text = report.summary_text([("A", ra), ("B", rb)], cfg, diff=d,
-                               extra=notes)
-    with open(os.path.join(out, "summary.txt"), "w") as f:
-        f.write(text)
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
                            else None, args.min_share)
@@ -161,13 +159,32 @@ def cmd_diff(args):
                         title=args.title or "%s vs %s" % (
                             os.path.basename(args.a),
                             os.path.basename(args.b)),
-                        inputs=[args.a, args.b, args.structure or ""],
-                        summary=text)
+                        inputs=[args.a, args.b, args.structure or ""])
+    text = report.summary_text([("A", ra), ("B", rb)], cfg, diff=d,
+                               extra=notes, checks=data["quality"])
+    data["meta"]["summary"] = text
+    with open(os.path.join(out, "summary.txt"), "w") as f:
+        f.write(text)
+    _report_checks(data["quality"])
     html = os.path.join(out, "index.html")
     n = viewer.write_html(html, data)
     _log("wrote %s (%.1f MB), summary.txt and %d CSV tables in %s" % (
         html, n / 1e6, len(files), out))
     return 0
+
+
+def _report_checks(checks):
+    from .quality import BAD, WARN, counts
+    for q in checks:
+        nb, nw = counts(q["rows"])
+        _log("data check %s: %d FAIL, %d CHECK%s" % (
+            q["label"], nb, nw, " (see summary.txt / Summary page)"
+            if nb or nw else ""))
+        for r in q["rows"]:
+            if r["status"] in (BAD, WARN):
+                _log("  %s %s: %s %s" % ("FAIL " if r["status"] == BAD
+                                         else "CHECK", r["item"], r["value"],
+                                         r["detail"][:160]))
 
 
 def cmd_stack(args):

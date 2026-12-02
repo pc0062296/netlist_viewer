@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from . import geometry
+from . import geometry, quality
 from .report import PS, FF, aggressors, cap_matrix, top_elements, worst_arc
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
@@ -386,6 +386,11 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
     out["capm"] = [[k[0], k[1], k[2], _num(v * FF)]
                    for k, v in sorted(cap_matrix(ng, layers.names).items(),
                                       key=lambda kv: -kv[1])]
+    from .analysis import layer_cap_groups
+    cgrp = layer_cap_groups(ng, np.where(ng.cap_kind == 3, 0.0, ng.cap_val),
+                            len(layers.names)).sum(axis=0)
+    out["cgrp"] = [[int(i), _num(cgrp[i] * FF, 6)]
+                   for i in np.nonzero(cgrp)[0]]
     out["aggr"] = [[n, pw, _num(c * FF)]
                    for n, pw, c, _ in aggressors(ng, nl)[:40]]
     ev = ElemView(run, nr, cfg, spec) if with_3d else None
@@ -573,6 +578,11 @@ def _pack_arc(run, nr, a, ev):
                       _num(d.contrib_r[e] * PS), _num(d.reff_r[e]),
                       _num(d.cur[e])] for e in top]
         dp["path"] = _pack_path(run, ng, a, d, ev)
+        M = getattr(d, "M", None)
+        if M is not None and hasattr(a, "groups"):
+            r, g = np.nonzero(M)
+            dp["M"] = [[int(ri), int(a.groups[gi]), _num(M[ri, gi] * PS, 7)]
+                       for ri, gi in zip(r, g)]
         cgnd = float(d.contrib_c[ng.cap_kind == 0].sum())
         csig = float(d.contrib_c[ng.cap_kind == 1].sum())
         cpow = float(d.contrib_c[ng.cap_kind == 2].sum())
@@ -751,7 +761,7 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         "%Y-%m-%d %H:%M:%S"), "inputs": inputs or [],
         "miller_factor": cfg["miller_factor"],
         "driver_res": cfg["driver_res"], "summary": summary or ""},
-        "datasets": [], "structure": None, "diff": None}
+        "datasets": [], "structure": None, "diff": None, "quality": []}
     layers = runs[0][1]["layers"]
     data["layers"] = [{"name": n, "zb": _num(layers.zb[i]),
                        "zt": _num(layers.zt[i]),
@@ -786,9 +796,12 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
     for (label, run), (_, vnets) in zip(runs, view):
         rc = run["rc"]
         ds = {"label": label, "file": run["nl"].path,
+              "groups": list(run["layers"].names) + ["?"],
               "rclasses": rc.names, "rvia": [bool(v) for v in rc.is_via],
               "nets": [], "portfolio": [], "power": []}
         vset = set(id(n) for n in vnets)
+        mapping = {}
+        faces_stat = []
         first = set(id(n) for n in choose_view_nets(run["results"], cfg,
                                                     spec, forced))
         aset = vset - first
@@ -818,6 +831,24 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
             if extra is not None and sidx is not None:
                 ev, shape, width = extra
                 ng = nr.graph
+                segL = ev.agg(np.nan_to_num(rc.length[ng.e_glob]))
+                for ci in np.unique(ev.cls):
+                    msk = ev.cls == ci
+                    e = mapping.setdefault(rc.names[ci], {
+                        "length": 0.0, "mapped_length": 0.0, "count": 0,
+                        "mapped": 0})
+                    if rc.is_via[ci]:
+                        e["count"] += int(msk.sum())
+                        e["mapped"] += int((msk & (shape >= 0)).sum())
+                    else:
+                        e["length"] += float(segL[msk].sum())
+                        e["mapped_length"] += float(
+                            segL[msk & (shape >= 0)].sum())
+                fc = pk.get("faces")
+                if fc is not None and "cover" in fc:
+                    cc = float(ng.cap_val[(ng.cap_kind == 1) |
+                                          (ng.cap_kind == 2)].sum())
+                    faces_stat.append((cc, fc["cover"][0], fc["cover"][1]))
                 # per resistor width from its segment, for the sheet
                 # resistance estimate and the neck table
                 wseg = np.full(ev.nseg, np.nan)
@@ -844,6 +875,9 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                 victims.append(r)
         ds["coupling"] = coupling_table(run, victims)
         data["datasets"].append(ds)
+        data["quality"].append({"label": label, "rows": quality.check_run(
+            run, label, cfg, structure, mapping if sidx is not None else None,
+            faces_stat)})
     data["sheet"] = [[lab, nm, _num(np.median(v[0])), v[1],
                       _num(np.median(v[2]))]
                      for (lab, nm), v in sorted(sheet.items())]

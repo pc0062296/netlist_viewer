@@ -123,7 +123,7 @@ class SinkDetail(object):
     """Per-element decomposition for one sink (arrays over the net's
     edges / capacitor sides)."""
     __slots__ = ("index", "name", "T", "reff", "contrib_r", "reff_r",
-                 "cur", "contrib_c", "R_kj")
+                 "cur", "contrib_c", "R_kj", "M")
 
 
 class ArcResult(object):
@@ -138,10 +138,26 @@ def _cls_sum(cls, w, n):
     return np.bincount(cls, weights=w, minlength=n)
 
 
-def analyze_arc(ng, arc, cfg, ncls, keep_detail):
+def layer_cap_groups(ng, w, nlayers):
+    """Capacitor side weights w split into layer groups: ground and
+    same-layer coupling to their layer, coupling between two layers half
+    to each, unknown layer to group nlayers.  Returns the node x group
+    matrix."""
+    own = np.where(ng.cap_lown >= 0, ng.cap_lown, nlayers)
+    oth = np.where((ng.cap_kind != 0) & (ng.cap_loth >= 0), ng.cap_loth, own)
+    two = oth != own
+    out = np.zeros((ng.n, nlayers + 1))
+    np.add.at(out, (ng.cap_node, own), w * np.where(two, 0.5, 1.0))
+    np.add.at(out, (ng.cap_node[two], oth[two]), 0.5 * w[two])
+    return out
+
+
+def analyze_arc(ng, arc, cfg, ncls, keep_detail, nlayers=None):
     """Elmore / D2M / Reff for every sink of an arc; per-element
     decomposition for the slowest max_sinks sinks, full arrays kept for
-    the slowest keep_detail sinks."""
+    the slowest keep_detail sinks.  With nlayers, the kept sinks also get
+    M[resistor class, capacitance layer group]: the Elmore delay split by
+    both (sum = T), for the per-layer R / C scaling what-if."""
     mf = cfg["miller_factor"]
     res = ArcResult()
     res.trans = arc.trans
@@ -167,6 +183,16 @@ def analyze_arc(ng, arc, cfg, ncls, keep_detail):
     ic = sol.edge_drop(v) * sol.g                  # charging current
     res.ic = ic
     wcap = ng.cap_weight(mf) * ng.cap_val
+    dVg = None
+    if nlayers is not None:
+        CG = layer_cap_groups(ng, wcap, nlayers)
+        groups = np.nonzero(np.abs(CG).sum(axis=0) > 0)[0]
+        res.groups = groups
+        if len(groups) and sol.nu:
+            Vg = sol.full(np.atleast_2d(sol.solve(
+                CG[sol.uidx >= 0][:, groups])).reshape(sol.nu, -1))
+            Vg = np.nan_to_num(Vg)
+            dVg = (Vg[ng.e_a] - Vg[ng.e_b]) * sol.e_live[:, None]
     order = np.argsort(-np.nan_to_num(T, nan=-1.0))
     order = order[~res.open[order]]
     det = order[:max(1, cfg["max_sinks"])]
@@ -205,6 +231,11 @@ def analyze_arc(ng, arc, cfg, ncls, keep_detail):
                 d.cur = np.abs(ik)
                 d.contrib_c = wcap * u[ng.cap_node]
                 d.R_kj = u
+                if dVg is not None:
+                    X = (sol.g * du)[:, None] * dVg
+                    d.M = np.zeros((ncls, len(res.groups)))
+                    for gi in range(len(res.groups)):
+                        d.M[:, gi] = _cls_sum(ng.e_cls, X[:, gi], ncls)
                 res.details[int(k)] = d
     res.env = env
     res.worst = int(order[0]) if len(order) else -1
@@ -515,7 +546,8 @@ def analyze_netlist(nl, layers, rc, cfg, nets=None, keep_detail=None,
                 nr.power = analyze_power(ng, cfg, ncls, rng)
         else:
             for arc in ng.arcs():
-                a = analyze_arc(ng, arc, cfg, ncls, keep_detail)
+                a = analyze_arc(ng, arc, cfg, ncls, keep_detail,
+                                len(layers.names))
                 a.arc = arc
                 nr.arcs.append(a)
                 nr.process[arc.trans] = process_rank(
