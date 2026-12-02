@@ -202,3 +202,125 @@ def merge_chains(nl, rc, ng, special):
     seg.e_last = np.zeros(n, dtype=np.int64)
     seg.e_last[lab] = np.arange(E)
     return seg
+
+
+# ---------------------------------------------------------------------------
+# coupling capacitance on structure faces
+#
+# Face ids: boxes 0 -x, 1 +x, 2 -y, 3 +y, 4 -z (bottom), 5 +z (top);
+# polygons 0 bottom, 1 top, 2 + k side k (vertex k -> k + 1).
+# ---------------------------------------------------------------------------
+
+FACE_NAMES = ("-x side", "+x side", "-y side", "+y side", "bottom", "top")
+
+
+def _box_exit(b, p, d):
+    best, face = None, -1
+    for ax in range(3):
+        if d[ax] > 1e-12:
+            t, f = (b[ax + 3] - p[ax]) / d[ax], 2 * ax + 1
+        elif d[ax] < -1e-12:
+            t, f = (b[ax] - p[ax]) / d[ax], 2 * ax
+        else:
+            continue
+        if best is None or t < best:
+            best, face = t, f
+    return face
+
+
+def _box_entry(b, p, d):
+    best, face = None, -1
+    for ax in range(3):
+        if d[ax] > 1e-12:
+            t, f = (b[ax] - p[ax]) / d[ax], 2 * ax
+        elif d[ax] < -1e-12:
+            t, f = (b[ax + 3] - p[ax]) / d[ax], 2 * ax + 1
+        else:
+            continue
+        if best is None or t > best:
+            best, face = t, f
+    return face
+
+
+def _poly_crossings(poly, p, d):
+    """(t, face) of every crossing of the ray p + t d with the boundary of
+    an extruded polygon (lid, z1, z2, vertices)."""
+    _, z1, z2, v = poly
+    out = []
+    if abs(d[2]) > 1e-12:
+        for face, z in ((0, z1), (1, z2)):
+            t = (z - p[2]) / d[2]
+            x, y = p[0] + t * d[0], p[1] + t * d[1]
+            if _inside(v, x, y):
+                out.append((t, face))
+    n = len(v)
+    for k in range(n):
+        ax, ay = v[k]
+        bx, by = v[(k + 1) % n]
+        ex, ey = bx - ax, by - ay
+        den = d[0] * ey - d[1] * ex
+        if abs(den) < 1e-18:
+            continue
+        t = ((ax - p[0]) * ey - (ay - p[1]) * ex) / den
+        s = ((ax - p[0]) * d[1] - (ay - p[1]) * d[0]) / den
+        if -1e-9 <= s <= 1 + 1e-9:
+            z = p[2] + t * d[2]
+            if z1 - 1e-9 <= z <= z2 + 1e-9:
+                out.append((t, 2 + k))
+    return out
+
+
+def coupling_faces(sidx, la, xa, ya, za, lb, xb, yb, zb):
+    """For capacitors between point a (layer name la) and point b (layer
+    lb): the face through which the ray a -> b leaves the shape of a and
+    the face through which it enters the shape of b.  Returns four int
+    arrays (shape_a, face_a, shape_b, face_b), -1 where not found."""
+    n = len(xa)
+    sa = np.full(n, -1, dtype=np.int64)
+    fa = np.full(n, -1, dtype=np.int64)
+    sb = np.full(n, -1, dtype=np.int64)
+    fb = np.full(n, -1, dtype=np.int64)
+    s = sidx.shapes
+    cache = {}
+
+    def find(layer, x, y):
+        key = (layer, x, y)
+        r = cache.get(key)
+        if r is None:
+            r = sidx.find(layer, x, y) if layer else -1
+            cache[key] = r
+        return r
+
+    for k in range(n):
+        p = (xa[k], ya[k], za[k])
+        q = (xb[k], yb[k], zb[k])
+        if not all(np.isfinite(p)) or not all(np.isfinite(q)):
+            continue
+        d = (q[0] - p[0], q[1] - p[1], q[2] - p[2])
+        if abs(d[0]) + abs(d[1]) + abs(d[2]) < 1e-12:
+            continue
+        i = find(la[k], p[0], p[1])
+        if i >= 0:
+            if i < sidx.nb:
+                b = (s["x1"][i], s["y1"][i], s["z1"][i], s["x2"][i],
+                     s["y2"][i], s["z2"][i])
+                f = _box_exit(b, p, d)
+            else:
+                cr = [c for c in _poly_crossings(sidx.polys[i - sidx.nb],
+                                                 p, d) if c[0] > 1e-9]
+                f = min(cr)[1] if cr else -1
+            if f >= 0:
+                sa[k], fa[k] = i, f
+        j = find(lb[k], q[0], q[1])
+        if j >= 0:
+            if j < sidx.nb:
+                b = (s["x1"][j], s["y1"][j], s["z1"][j], s["x2"][j],
+                     s["y2"][j], s["z2"][j])
+                f = _box_entry(b, p, d)
+            else:
+                cr = [c for c in _poly_crossings(sidx.polys[j - sidx.nb],
+                                                 p, d) if c[0] < 1 - 1e-9]
+                f = max(cr)[1] if cr else -1
+            if f >= 0:
+                sb[k], fb[k] = j, f
+    return sa, fa, sb, fb

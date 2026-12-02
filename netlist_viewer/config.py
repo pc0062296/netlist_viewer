@@ -118,6 +118,15 @@ SETTINGS = [
      "3D view: at most this many coupling capacitor groups (per victim "
      "node and aggressor node) per net are embedded (largest delay cost "
      "first)"),
+    ("max_face_caps", 200000,
+     "3D view: coupling on structure faces is accumulated from at most "
+     "this many capacitor groups per net (the largest)"),
+    ("max_view_faces", 20000,
+     "3D view: at most this many structure faces with coupling per net "
+     "are embedded (largest coupling or delay cost first)"),
+    ("matrix_nets", 30,
+     "coupling page: besides the report nets, the nets with the largest "
+     "coupling capacitance are victims in the coupling matrix too"),
     ("max_view_elems", 300000,
      "3D view: at most this many resistors per net are embedded (the "
      "smallest contributions are dropped beyond)"),

@@ -14,6 +14,7 @@
   <nav id="tabs">
     <button data-tab="t3d" class="on">3D view</button>
     <button data-tab="trep">Net report</button>
+    <button data-tab="tcpl">Coupling</button>
     <button data-tab="tport">Portfolio</button>
     <button data-tab="tdiff" id="tab-diff-btn">Version diff</button>
     <button data-tab="tsum">Summary</button>
@@ -83,6 +84,8 @@
       </div>
       <label>Hide resistors below <span id="thr-v">0%</span> of max
         <input type="range" id="thr" min="0" max="50" step="0.5" value="0"></label>
+      <label>Only the current path to the sink: share &gt;= <span id="path-v">off</span>
+        <input type="range" id="path" min="0" max="100" step="1" value="0"></label>
       <label>Hide capacitors below <span id="thrc-v">0%</span> of max
         <input type="range" id="thrc" min="0" max="50" step="0.5" value="0"></label>
       <label>Colour max at <span id="cmax-v">100%</span>
@@ -95,6 +98,13 @@
       </select></label>
       <label>Opacity <span id="st-op-v">0.25</span>
         <input type="range" id="st-op" min="0.02" max="1" step="0.01" value="0.25"></label>
+      <label>Coupling on faces (Show: C on faces) <select id="face-side">
+        <option value="both">own and aggressor faces</option>
+        <option value="victim">own faces (where coupling leaves)</option>
+        <option value="aggressor">aggressor faces (where it enters)</option>
+      </select></label>
+      <label>Faces making up <span id="face-cov-v">80%</span> of the total
+        <input type="range" id="face-cov" min="5" max="100" step="1" value="80"></label>
     </details>
     <details id="d-view"><summary>View<span class="sum" id="sum-view"></span></summary>
       <label>Z scale <span id="zs-v">1</span>
@@ -126,6 +136,32 @@
   </div>
   <div id="r-tiles" class="tiles"></div>
   <div id="r-body"></div>
+</section>
+
+<section id="tcpl" class="tab">
+  <div class="bar">
+    <label>Dataset <select id="c-ds"></select></label>
+    <label>Rows <select id="c-rows"></select></label>
+    <label>Columns <select id="c-cols"></select></label>
+    <label>Value <select id="c-val">
+      <option value="d">delay cost (ps)</option>
+      <option value="c">capacitance (fF)</option>
+    </select></label>
+    <label>Show <select id="c-norm">
+      <option value="row">% of the row</option>
+      <option value="col">% of the column</option>
+      <option value="all">% of the total</option>
+      <option value="abs">absolute</option>
+    </select></label>
+    <label>Victim nets <input type="search" id="c-q" class="q" style="width:140px" placeholder="regex"></label>
+    <label class="cb"><input type="checkbox" id="c-gnd"> ground as aggressor</label>
+    <label>Max rows / columns <input type="number" id="c-max" class="num" value="25" min="2"></label>
+  </div>
+  <div class="card"><div class="ctitle" id="c-title"></div><div class="csub" id="c-sub"></div>
+    <div id="c-plot" class="plot tall"></div></div>
+  <div class="card"><div class="ctitle">Largest couplings (victim layer -> aggressor layer)</div>
+    <div class="csub">Same selection as the matrix, finest level; the share is of the victim's total.</div>
+    <div id="c-table" class="tblwrap"></div></div>
 </section>
 
 <section id="tport" class="tab">

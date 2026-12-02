@@ -533,3 +533,45 @@ def analyze_netlist(nl, layers, rc, cfg, nets=None, keep_detail=None,
         if progress:
             progress(k + 1, len(nets), nr)
     return out, idx
+
+
+def main_path(ng, u, sink, drivers):
+    """Dominant current path driver -> sink: from the sink, follow the
+    resistor that carries the largest part of the current (1 A injected at
+    the sink, potentials u) towards lower potential until a driver.
+    Returns (nodes, edges) in driver -> sink order."""
+    adj = getattr(ng, "_adj", None)
+    if adj is None:
+        E = len(ng.e_a)
+        ends = np.concatenate([ng.e_a, ng.e_b])
+        other = np.concatenate([ng.e_b, ng.e_a])
+        eid = np.concatenate([np.arange(E), np.arange(E)])
+        order = np.argsort(ends, kind="stable")
+        ptr = np.searchsorted(ends[order], np.arange(ng.n + 1))
+        adj = (ptr, other[order], eid[order])
+        ng._adj = adj
+    ptr, nbr, eid = adj
+    drv = set(int(d) for d in drivers)
+    cur = int(sink)
+    nodes = [cur]
+    edges = []
+    seen = set([cur])
+    while cur not in drv:
+        a, b = ptr[cur], ptr[cur + 1]
+        if a == b:
+            break
+        nb = nbr[a:b]
+        es = eid[a:b]
+        flow = (u[cur] - u[nb]) * ng.e_g[es]
+        j = int(np.argmax(flow))
+        if not flow[j] > 0:
+            break
+        cur = int(nb[j])
+        if cur in seen:
+            break
+        seen.add(cur)
+        edges.append(int(es[j]))
+        nodes.append(cur)
+    nodes.reverse()
+    edges.reverse()
+    return nodes, edges

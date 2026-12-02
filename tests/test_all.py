@@ -235,6 +235,53 @@ class TestMeshMath(Tmp):
         self.assertTrue(np.all(t2 > t1))
 
 
+class TestPathAndFaces(Tmp):
+    def test_main_path(self):
+        from netlist_viewer.analysis import main_path
+        run = _analyze(_write(self.d, "m.spf", MESH_SPF), config.load())
+        net = [r for r in run["results"] if r.name == "N"][0]
+        a = net.arcs[0]
+        for k, d in a.details.items():
+            nodes, edges = main_path(net.graph, d.R_kj, a.sink_nodes[k],
+                                     a.arc.drivers)
+            self.assertIn(nodes[0], set(int(x) for x in a.arc.drivers))
+            self.assertEqual(nodes[-1], a.sink_nodes[k])
+            u = d.R_kj[nodes]
+            self.assertTrue(np.all(np.diff(u) > 0))
+            self.assertAlmostEqual(u[-1], d.reff, places=9)
+            self.assertAlmostEqual(a.v[nodes[-1]] / d.T, 1.0, places=9)
+
+    def test_coupling_faces(self):
+        from netlist_viewer.geometry import ShapeIndex, coupling_faces
+        sh = {"lid": np.array([1, 1, 2]),
+              "x1": np.array([0.0, 2.0, 0.0]), "x2": np.array([1.0, 3.0, 1.0]),
+              "y1": np.array([0.0, 0.0, 0.0]), "y2": np.array([1.0, 1.0, 1.0]),
+              "z1": np.array([0.0, 0.0, 2.0]), "z2": np.array([1.0, 1.0, 3.0]),
+              "polys": [(3, 4.0, 5.0, np.array([[0.0, 0.0], [1.0, 0.0],
+                                                [1.0, 1.0], [0.0, 1.0]]))]}
+        sidx = ShapeIndex(sh, {1: "M1", 2: "M2", 3: "M3"})
+        # side by side on M1: leaves box 0 through +x, enters box 1 via -x
+        r = coupling_faces(sidx, ["M1"], [0.5], [0.5], [0.5],
+                           ["M1"], [2.5], [0.5], [0.5])
+        self.assertEqual([int(x[0]) for x in r], [0, 1, 1, 0])
+        # M1 below M2: top of box 0, bottom of box 2
+        r = coupling_faces(sidx, ["M1"], [0.5], [0.5], [0.5],
+                           ["M2"], [0.5], [0.5], [2.5])
+        self.assertEqual([int(x[0]) for x in r], [0, 5, 2, 4])
+        # M2 below the M3 polygon: top of box 2, polygon bottom (face 0)
+        r = coupling_faces(sidx, ["M2"], [0.5], [0.5], [2.5],
+                           ["M3"], [0.5], [0.5], [4.5])
+        self.assertEqual([int(x[0]) for x in r], [2, 5, 3, 0])
+        # sideways from the polygon: through its +x side (edge 1)
+        r = coupling_faces(sidx, ["M3"], [0.5], [0.5], [4.5],
+                           ["M1"], [2.5], [0.5], [4.5])
+        self.assertEqual((int(r[0][0]), int(r[1][0])), (3, 3))
+        # steeply downwards it leaves through the polygon bottom
+        r = coupling_faces(sidx, ["M3"], [0.5], [0.5], [4.5],
+                           ["M1"], [2.5], [0.5], [0.5])
+        self.assertEqual((int(r[0][0]), int(r[1][0])), (3, 0))
+
+
 class TestFormatsAndDiff(Tmp):
     def setUp(self):
         Tmp.setUp(self)

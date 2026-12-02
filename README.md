@@ -160,12 +160,38 @@ state.
 | Nets | every net embedded in the page: show several at once (check box), pick the focus (radio), filter by name, `+ aggressors` adds the aggressor nets of the focus net |
 | Layers | one row per layer, ordered by height, with switches for R, C and S (structure); click a layer name to see only that layer (again: back), a column head to switch the whole column |
 | Region | x / y / z range with two-handle sliders or numbers; `shown nets`, `all`, or a box of radius r around the last clicked point |
-| Colour | resistors by delay / Reff / current / R / R per length / capacitance / neck; capacitors by delay cost or value; other nets grey or by their own slowest arc on the same scale; thresholds hide small resistors / capacitors |
-| Structure | heat of the shown nets on the shapes, or grey by layer; opacity |
+| Colour | resistors by delay contribution, cumulative delay (Elmore at the wire), delta delay across the wire, Reff contribution, cumulative Reff (driver -> wire, 1 A into the sink), delta Reff, current share, R, R per length, capacitance, neck; capacitors by delay cost or value; nodes by cumulative delay / Reff / capacitance; other nets grey or by their own slowest arc; thresholds hide small resistors / capacitors; "only the current path" keeps the resistors that carry at least the given share of the sink current |
+| Structure | heat of the shown nets on the shapes, or grey by layer; opacity; coupling on faces (own / aggressor / both, faces making up X % of the total) |
 | View | z scale, wire width, 3D / top / front / side |
 
-Clicking an element shows its values with buttons to focus its net, to
-cut the region around it, or to see only its layer.  The page embeds the
+Coupling on faces (Show: C on faces): every coupling capacitor between a
+victim node and an aggressor node is drawn along the ray from one to the
+other; its capacitance (and delay cost) is added to the face where the
+ray leaves the victim's shape and to the face where it enters the
+aggressor's shape.  Side-by-side wires light up their facing side walls,
+wires above each other their top / bottom faces.  To keep it readable
+only the largest faces that make up a chosen share of the total are drawn
+(default 80 %), optionally only the own or only the aggressor faces; the
+legend says how much of the coupling could be mapped to shapes.
+
+Hovering shows the values of wires, vias, nodes, capacitors, faces,
+structure shapes, drivers and sinks.  Clicking keeps them in a panel with
+buttons to focus that net, to cut the region around it, or to see only
+its layer.
+
+## Report, coupling and portfolio pages
+
+* Net report: delay / Reff by resistor class, capacitance matrices,
+  aggressors, process sensitivity, top resistors, **cumulative delay and
+  cumulative resistance along the main current path** (from the sink,
+  follow the resistor that carries most of the current back to the
+  driver; vias marked), necks, sinks.
+* Coupling: a matrix of the coupling with selectable rows and columns
+  (victim net, victim layer, aggressor net, aggressor layer, aggressor
+  type), value (delay cost or capacitance), and normalisation (% of the
+  row, of the column, of the total, or absolute), ground optional, with
+  the largest couplings as a table.
+* Portfolio: all nets as a scatter plot and a sortable table.  The page embeds the
 `view_nets` slowest nets (or `--view-net`) plus `view_aggressors`
 aggressor nets of each; `max_view_caps` limits the coupling capacitors
 per net.

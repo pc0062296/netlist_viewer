@@ -166,6 +166,10 @@ class ElemView(object):
             out = np.full(self.nseg, -np.inf)
             np.maximum.at(out, self.lab, v)
             return out
+        if how == "min":
+            out = np.full(self.nseg, np.inf)
+            np.minimum.at(out, self.lab, v)
+            return out
         return np.bincount(self.lab, weights=v, minlength=self.nseg)
 
     def agg(self, v, how="sum"):
@@ -198,10 +202,10 @@ def _aggressor_nets(run, nets, cfg):
     return extra
 
 
-def _pack_caps(run, nr, cfg, spec, ev):
-    """Coupling capacitors of a net for the 3D view, summed per (victim
-    node, aggressor node): end points, value, aggressor, layers, and the
-    delay cost for every embedded sink."""
+def _cap_groups(run, nr):
+    """Coupling capacitors of a net summed per (victim node, aggressor
+    node): end points (um), layers, value and the delay cost for every
+    embedded sink."""
     nl, rc, layers = run["nl"], run["rc"], run["layers"]
     ng = nr.graph
     m = (ng.cap_kind == 1) | (ng.cap_kind == 2)
@@ -211,21 +215,48 @@ def _pack_caps(run, nr, cfg, spec, ev):
     vic = ng.cap_node[idx]
     oth = ng.cap_other[idx]
     key = vic * (len(nl.node_names) + 1) + oth
-    uniq, first, inv = np.unique(key, return_index=True, return_inverse=True)
-    val = np.bincount(inv, weights=ng.cap_val[idx])
-    score = val / max(val.max(), 1e-300)
+    _, first, inv = np.unique(key, return_index=True, return_inverse=True)
+    G = {"val": np.bincount(inv, weights=ng.cap_val[idx])}
     dets = []
     for a in nr.arcs:
         for k in a.detail_order:
             d = a.details.get(k)
             if d is not None:
-                w = np.bincount(inv, weights=d.contrib_c[idx])
-                dets.append((a, k, w))
-                mx = np.abs(w).max()
-                if mx > 0:
-                    score = np.maximum(score, np.abs(w) / mx)
+                dets.append((a, k, np.bincount(inv, weights=d.contrib_c[idx])))
+    G["dets"] = dets
     g0 = idx[first]                      # one capacitor side per group
-    vx, vy = ng.cx[vic[first]], ng.cy[vic[first]]
+    vn = vic[first]
+    o = oth[first]
+    zm = np.append(0.5 * (layers.zb + layers.zt), np.nan)
+    lv = ng.cap_lown[g0]
+    lv = np.where(lv >= 0, lv, ng.clayer[vn])
+    la = ng.cap_loth[g0]
+    la = np.where(la >= 0, la, rc.node_canon[o])
+    vx, vy = ng.cx[vn], ng.cy[vn]
+    vz = zm[lv]
+    vz = np.where(np.isfinite(vz), vz, 0.0)
+    ox, oy = nl.node_x[o], nl.node_y[o]
+    nopos = ~(np.isfinite(ox) & np.isfinite(oy))
+    oz = zm[la]
+    G.update({"vx": vx, "vy": vy, "vz": vz, "lv": lv, "la": la,
+              "ox": np.where(nopos, vx, ox), "oy": np.where(nopos, vy, oy),
+              "oz": np.where(np.isfinite(oz), oz, vz + 0.05),
+              "nopos": nopos, "aggr": ng.cap_aggr[g0],
+              "pw": ng.cap_kind[g0] == 2})
+    return G
+
+
+def _pack_caps(run, nr, cfg, spec, G):
+    """The largest coupling groups (delay cost and value) for the 3D
+    sticks."""
+    nl = run["nl"]
+    val = G["val"]
+    score = val / max(val.max(), 1e-300)
+    for _, _, w in G["dets"]:
+        mx = np.abs(w).max()
+        if mx > 0:
+            score = np.maximum(score, np.abs(w) / mx)
+    vx, vy = G["vx"], G["vy"]
     ok = np.isfinite(vx) & np.isfinite(vy)
     if spec.bbox is not None:
         x1, y1, x2, y2 = spec.bbox
@@ -235,32 +266,108 @@ def _pack_caps(run, nr, cfg, spec, ev):
         sel = np.sort(sel[np.argsort(-score[sel])[:cfg["max_view_caps"]]])
     if len(sel) == 0:
         return None
-    zm = np.append(0.5 * (layers.zb + layers.zt), np.nan)
-    lv = ng.cap_lown[g0][sel]
-    lv = np.where(lv >= 0, lv, ng.clayer[vic[first][sel]])
-    la = ng.cap_loth[g0][sel]
-    o = oth[first][sel]
-    la = np.where(la >= 0, la, rc.node_canon[o])
-    vz = zm[lv]
-    vz = np.where(np.isfinite(vz), vz, 0.0)
-    ox, oy = nl.node_x[o], nl.node_y[o]
-    oz = zm[la]
-    nopos = ~(np.isfinite(ox) & np.isfinite(oy))
-    ox = np.where(nopos, vx[sel], ox)
-    oy = np.where(nopos, vy[sel], oy)
-    oz = np.where(np.isfinite(oz), oz, vz + 0.05)
-    aggr = ng.cap_aggr[g0][sel]
+    aggr = G["aggr"][sel]
     names = sorted(set(nl.nets[a] for a in aggr))
     nidx = dict((n, i) for i, n in enumerate(names))
     out = {"n": int(len(sel)),
-           "x1": b64(vx[sel]), "y1": b64(vy[sel]), "z1": b64(vz),
-           "x2": b64(ox), "y2": b64(oy), "z2": b64(oz),
+           "x1": b64(vx[sel]), "y1": b64(vy[sel]), "z1": b64(G["vz"][sel]),
+           "x2": b64(G["ox"][sel]), "y2": b64(G["oy"][sel]),
+           "z2": b64(G["oz"][sel]),
            "c": b64(val[sel] * FF),
-           "pw": b64((ng.cap_kind[g0][sel] == 2).astype(np.uint8), "u1"),
+           "pw": b64(G["pw"][sel].astype(np.uint8), "u1"),
            "a": b64(np.array([nidx[nl.nets[a]] for a in aggr]), "<u2"),
-           "lv": b64(lv, "<i2"), "la": b64(la, "<i2"),
-           "names": names, "nopos": int(nopos.sum())}
-    return out, sel, dets
+           "lv": b64(G["lv"][sel], "<i2"), "la": b64(G["la"][sel], "<i2"),
+           "names": names, "nopos": int(G["nopos"][sel].sum())}
+    return out, sel
+
+
+def _pack_faces(run, nr, cfg, G, sidx):
+    """Coupling capacitance accumulated on the faces of the structure:
+    the face where the ray victim node -> aggressor node leaves the
+    victim's shape (side 0) and where it enters the aggressor's shape
+    (side 1)."""
+    layers = run["layers"]
+    n = len(G["val"])
+    sel = np.arange(n)
+    ok = np.isfinite(G["vx"]) & np.isfinite(G["vy"]) & ~G["nopos"]
+    sel = sel[ok]
+    if len(sel) > cfg["max_face_caps"]:
+        sel = np.sort(sel[np.argsort(-G["val"][sel])[:cfg["max_face_caps"]]])
+    if len(sel) == 0:
+        return None
+    names = layers.names
+
+    def lname(i):
+        return names[i] if i >= 0 else ""
+    la = [lname(i) for i in G["lv"][sel]]
+    lb = [lname(i) for i in G["la"][sel]]
+    sa, fa, sb, fb = geometry.coupling_faces(
+        sidx, la, G["vx"][sel], G["vy"][sel], G["vz"][sel],
+        lb, G["ox"][sel], G["oy"][sel], G["oz"][sel])
+    val = G["val"][sel]
+    tot = float(G["val"].sum())
+    cover = [float(val[sa >= 0].sum()) / tot if tot > 0 else 0.0,
+             float(val[sb >= 0].sum()) / tot if tot > 0 else 0.0]
+    key = np.concatenate([np.where(sa >= 0, (sa * 64 + fa) * 2, -1),
+                          np.where(sb >= 0, (sb * 64 + fb) * 2 + 1, -1)])
+    pick = np.concatenate([np.arange(len(sel)), np.arange(len(sel))])
+    m = key >= 0
+    if not m.any():
+        return {"n": 0, "cover": cover}
+    uk, inv = np.unique(key[m], return_inverse=True)
+    c = np.bincount(inv, weights=val[pick[m]])
+    cnt = np.bincount(inv)
+    score = c / c.max()
+    dsum = []
+    for a, k, w in G["dets"]:
+        ws = np.bincount(inv, weights=w[sel][pick[m]])
+        dsum.append((a, k, ws))
+        mx = np.abs(ws).max()
+        if mx > 0:
+            score = np.maximum(score, np.abs(ws) / mx)
+    keep = np.argsort(-score)[:cfg["max_view_faces"]]
+    keep.sort()
+    side = uk[keep] % 2
+    sf = uk[keep] // 2
+    out = {"n": int(len(keep)), "s": b64(sf // 64, "<i4"),
+           "f": b64(sf % 64, "u1"), "side": b64(side, "u1"),
+           "c": b64(c[keep] * FF), "cnt": b64(cnt[keep], "<i4"),
+           "cover": cover, "nall": int(len(uk))}
+    return out, [(a, k, ws[keep]) for a, k, ws in dsum]
+
+
+def _pack_path(run, ng, ares, d, ev):
+    """Main current path driver -> sink with cumulative length, Elmore
+    and resistance (potential for 1 A into the sink)."""
+    from .analysis import main_path
+    rc = run["rc"]
+    nl = run["nl"]
+    nodes, edges = main_path(ng, d.R_kj, ares.sink_nodes[d.index],
+                             ares.arc.drivers)
+    if not edges:
+        return None
+    L = np.nan_to_num(rc.length[ng.e_glob[edges]])
+    cum = np.concatenate([[0.0], np.cumsum(L)])
+    v = np.nan_to_num(ares.v[nodes]) * PS
+    u = np.nan_to_num(d.R_kj[nodes])
+    cls = ng.e_cls[edges]
+    keep = np.arange(len(edges))
+    if len(edges) > 3000:
+        change = np.nonzero(np.diff(cls) != 0)[0]
+        keep = np.unique(np.concatenate([
+            np.linspace(0, len(edges) - 1, 2500).astype(int), change,
+            change + 1]))
+    # point k of the output = node after edge keep[k]; plus the driver
+    pts = np.concatenate([[0], keep + 1])
+    out = {"L": [_num(x, 5) for x in cum[pts]],
+           "v": [_num(x, 5) for x in v[pts]],
+           "u": [_num(x, 5) for x in u[pts]],
+           "c": [int(x) for x in cls[keep]],
+           "e": [nl.r_name[ng.e_glob[edges[k]]] for k in keep],
+           "s": [ev.view_of_edge(edges[k]) for k in keep]
+           if ev is not None else [],
+           "nedges": len(edges)}
+    return out
 
 
 def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
@@ -344,14 +451,26 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
         "Cg": b64(ev.agg_caps(ng, np.where(ng.cap_kind == 0, ng.cap_val,
                                            0.0)) * FF),
     }
-    cp = _pack_caps(run, nr, cfg, spec, ev)
+    G = _cap_groups(run, nr)
+    cp = _pack_caps(run, nr, cfg, spec, G) if G is not None else None
     if cp is not None:
-        out["cc"], csel, cdets = cp
+        out["cc"], csel = cp
         for ap, a in zip(arcs, nr.arcs):
             for dp in ap["details"]:
-                for a2, k2, w in cdets:
+                for a2, k2, w in G["dets"]:
                     if a2 is a and k2 == dp["sink_index"]:
                         dp["ccw"] = b64(w[csel] * PS)
+    if G is not None and sidx is not None:
+        fp = _pack_faces(run, nr, cfg, G, sidx)
+        if isinstance(fp, tuple):
+            out["faces"], fdets = fp
+            for ap, a in zip(arcs, nr.arcs):
+                for dp in ap["details"]:
+                    for a2, k2, w in fdets:
+                        if a2 is a and k2 == dp["sink_index"]:
+                            dp["fd"] = b64(w * PS)
+        elif fp is not None:
+            out["faces"] = fp
     okn = np.isfinite(ng.cx) & np.isfinite(ng.cy)
     if cfg["view_merge"]:
         # keep branch points, chain ends and pins; the capacitance of the
@@ -382,9 +501,21 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
         ap["drv"] = [int(npos[c]) for c in a.arc.drivers]
         for s in ap["sinks"]:
             s["node"] = int(npos[s["cnode"]])
+        v = np.nan_to_num(a.v) * PS
+        va, vb = v[ng.e_a], v[ng.e_b]
+        ap["vlo"] = b64(ev.agg(np.minimum(va, vb), "min"))
+        ap["vhi"] = b64(ev.agg(np.maximum(va, vb), "max"))
+        ap["dv"] = b64(ev.agg(np.abs(va - vb)))
+        ap["nv"] = b64(v[nidx])
         for dp in ap["details"]:
             d = a.details[dp["sink_index"]]
             dp["cc"] = b64(ev.agg_caps(ng, d.contrib_c) * PS)
+            u = d.R_kj
+            ua, ub = u[ng.e_a], u[ng.e_b]
+            dp["ulo"] = b64(ev.agg(np.minimum(ua, ub), "min"))
+            dp["uhi"] = b64(ev.agg(np.maximum(ua, ub), "max"))
+            dp["du"] = b64(ev.agg(np.abs(ua - ub)))
+            dp["nu"] = b64(u[nidx])
             dp["cgd"] = b64(ev.agg_caps(ng, np.where(
                 ng.cap_kind == 0, d.contrib_c, 0.0)) * PS)
     if "powerres" in out:
@@ -441,6 +572,7 @@ def _pack_arc(run, nr, a, ev):
         dp["top"] = [[nl.r_name[ng.e_glob[e]], rc.names[ng.e_cls[e]],
                       _num(d.contrib_r[e] * PS), _num(d.reff_r[e]),
                       _num(d.cur[e])] for e in top]
+        dp["path"] = _pack_path(run, ng, a, d, ev)
         cgnd = float(d.contrib_c[ng.cap_kind == 0].sum())
         csig = float(d.contrib_c[ng.cap_kind == 1].sum())
         cpow = float(d.contrib_c[ng.cap_kind == 2].sum())
@@ -554,6 +686,64 @@ def pack_diff(diff):
     return {"arcs": arcs, "nets": nets}
 
 
+def coupling_table(run, victims):
+    """Capacitance of every victim net summed per (victim layer,
+    aggressor net, aggressor layer), ground as aggressor 'GND', with the
+    delay cost at the victim's slowest sink."""
+    nl, layers = run["nl"], run["layers"]
+    names = []
+    nidx = {}
+
+    def ni(name):
+        i = nidx.get(name)
+        if i is None:
+            i = len(names)
+            names.append(name)
+            nidx[name] = i
+        return i
+    cols = {"vn": [], "vl": [], "an": [], "al": [], "c": [], "d": []}
+    pw = {}
+    L = len(layers.names) + 2
+    for nr in victims:
+        ng = nr.graph
+        if ng.is_power or len(ng.cap_val) == 0:
+            continue
+        a = worst_arc(nr)
+        w = a.details[a.worst].contrib_c if a is not None else None
+        m = ng.cap_kind != 3
+        gnd = ng.cap_kind == 0
+        vl = ng.cap_lown + 1
+        al = np.where(gnd, 0, ng.cap_loth + 1)
+        an = np.where(gnd, -1, ng.cap_aggr) + 1
+        key = ((an * L) + al) * L + vl
+        uk, first, inv = np.unique(key[m], return_index=True,
+                                   return_inverse=True)
+        c = np.bincount(inv, weights=ng.cap_val[m])
+        dsum = np.bincount(inv, weights=w[m]) if w is not None else None
+        vi = ni(nr.name)
+        for j, k in enumerate(uk):
+            k = int(k)
+            v_l = k % L - 1
+            a_l = (k // L) % L - 1
+            a_n = k // (L * L) - 1
+            if a_n < 0:
+                aname = "GND"
+            else:
+                aname = nl.nets[a_n]
+                pw[aname] = bool(ng.cap_kind[np.nonzero(m)[0][first[j]]] == 2)
+            cols["vn"].append(vi)
+            cols["vl"].append(v_l)
+            cols["an"].append(ni(aname))
+            cols["al"].append(a_l)
+            cols["c"].append(_num(c[j] * FF, 5))
+            cols["d"].append(_num(dsum[j] * PS, 5) if dsum is not None
+                             else None)
+    cols["names"] = names
+    cols["power"] = [pw.get(n, False) for n in names]
+    cols["layers"] = list(layers.names)
+    return cols
+
+
 def build(runs, cfg, spec, structure=None, diff=None, title="",
           inputs=None, summary=None):
     """runs: list of (label, run).  Returns the data dict for the page."""
@@ -645,6 +835,14 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                     if np.isfinite(w):
                         n["width"] = _num(w)
             ds["nets"].append(pk)
+        victims = [r for r in run["results"] if id(r) in rep]
+        byc = sorted([r for r in run["results"] if r.metrics],
+                     key=lambda r: -r.metrics.get("ctot_fF", 0) *
+                     r.metrics.get("cc_ratio", 0))
+        for r in byc[:cfg["matrix_nets"]]:
+            if id(r) not in rep:
+                victims.append(r)
+        ds["coupling"] = coupling_table(run, victims)
         data["datasets"].append(ds)
     data["sheet"] = [[lab, nm, _num(np.median(v[0])), v[1],
                       _num(np.median(v[2]))]
