@@ -129,7 +129,8 @@
     ds: 0, focus: 0, arc: 0, det: 0, shown: {},
     metric: "delay", cmetric: "cdelay", nmetric: "none", others: "grey",
     scale: "lin", thrR: 0, thrC: 0, cmax: 1, xs: 1, ys: 1, zs: 5, ws: 1,
-    drawR: "lines", lwR: 3, lwC: 1.5,
+    drawR: "lines", lwR: 3, lwC: 1.5, nodeSize: 6,
+    lab: "off", labWhich: "all", labRx: null, labOverlap: true, labMax: 2000, labPicked: {},
     show: { r: true, cc: false, cg: false, cf: false, nodes: false, pins: true, st: true },
     rows: {}, region: null, ccShownOnly: false, pickPoint: null, path: 0,
     faceSide: "both", faceCover: 0.8
@@ -145,6 +146,9 @@
 
   function initThree() {
     var el = $("view3d");
+    labCanvas = document.createElement("canvas");
+    labCanvas.id = "labels";
+    $("view-wrap").insertBefore(labCanvas, $("legend"));
     renderer = new T3.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(window.devicePixelRatio || 1);
     renderer.localClippingEnabled = true;
@@ -191,6 +195,7 @@
     requestAnimationFrame(function () {
       pending = false;
       renderer.render(scene, camera);
+      drawLabels();
     });
   }
   function clipMat(m) { m.clippingPlanes = planes; return m; }
@@ -522,6 +527,29 @@
       S.drawR = this.value; $("ws-row").style.display = S.drawR === "boxes" ? "" : "none";
       refilter(); render();
     });
+    $("node-size").addEventListener("input", function () {
+      S.nodeSize = +this.value; $("node-size-v").textContent = this.value;
+      shownObjs().forEach(function (o) { if (o.nodes) { o.nodes.material.size = S.nodeSize; } o.cn.material.size = S.nodeSize; });
+      render();
+    });
+    $("lab-show").addEventListener("change", function () {
+      S.lab = this.value;
+      if (S.lab !== "off" && !S.show.nodes && S.labWhich !== "pins" && S.labWhich !== "picked") {
+        S.show.nodes = true; renderChips(); refilter();
+      }
+      collectLabels(); $("sum-lab").textContent = S.lab === "off" ? "off" : S.lab + ", " + S.labWhich; render();
+    });
+    $("lab-which").addEventListener("change", function () {
+      S.labWhich = this.value; collectLabels();
+      $("sum-lab").textContent = S.lab === "off" ? "off" : S.lab + ", " + S.labWhich; render();
+    });
+    $("lab-rx").addEventListener("input", function () {
+      try { S.labRx = this.value ? new RegExp(this.value, "i") : null; } catch (e) { S.labRx = null; }
+      collectLabels(); render();
+    });
+    $("lab-overlap").addEventListener("change", function () { S.labOverlap = this.checked; render(); });
+    $("lab-max").addEventListener("change", function () { S.labMax = Math.max(1, +this.value || 2000); collectLabels(); render(); });
+    $("lab-clear").addEventListener("click", function () { S.labPicked = {}; collectLabels(); render(); });
     $("lw-r").addEventListener("input", function () {
       S.lwR = +this.value; $("lw-r-v").textContent = this.value;
       shownObjs().forEach(function (o) { o.rl.material.linewidth = S.lwR; });
@@ -691,15 +719,17 @@
     o.grp.add(o.gp);
     var nd = n.nodes;
     if (nd && nd.n) {
-      var pos = new Float32Array(nd.n * 3), x = arr(nd, "x"), y = arr(nd, "y"), z = arr(nd, "z");
-      for (var i = 0; i < nd.n; i++) { pos[3 * i] = x[i]; pos[3 * i + 1] = y[i]; pos[3 * i + 2] = z[i]; }
-      var pg = new T3.BufferGeometry();
-      pg.setAttribute("position", new T3.BufferAttribute(pos, 3));
-      pg.setAttribute("color", new T3.BufferAttribute(new Float32Array(nd.n * 3), 3));
-      o.nodes = new T3.Points(pg, clipMat(new T3.PointsMaterial({ size: 6, sizeAttenuation: false, vertexColors: true })));
+      o.nodes = new T3.Points(new T3.BufferGeometry(), clipMat(new T3.PointsMaterial({ size: S.nodeSize,
+        sizeAttenuation: false, vertexColors: true })));
+      o.nodes.frustumCulled = false;
       o.nodes.userData = { o: o, kind: "node" };
       o.grp.add(o.nodes);
     }
+    o.cn = new T3.Points(new T3.BufferGeometry(), clipMat(new T3.PointsMaterial({ size: S.nodeSize,
+      sizeAttenuation: false, vertexColors: true })));
+    o.cn.frustumCulled = false;
+    o.cn.userData = { o: o, kind: "cnode" };
+    o.grp.add(o.cn);
     o.pins = new T3.InstancedMesh(boxGeo, clipMat(new T3.MeshLambertMaterial({ color: 0xffffff })), 4096);
     o.pins.frustumCulled = false;
     o.pins.count = 0;
@@ -841,6 +871,7 @@
       updatePins(o);
     });
     recolorAll();
+    collectLabels();
   }
   function filterElems(o) {
     var g = o.g, clsRow = ds()._clsRow, v = o.val.v, k = 0;
@@ -1003,8 +1034,49 @@
     o.fm.geometry = geo;
     o.fm.visible = o.fVis.length > 0;
   }
+  function nodeRow(l) { return l >= 0 && DATA.layers[l] ? rowKey(DATA.layers[l].name) : null; }
+  function nodeLayerOn(l) {
+    var k = nodeRow(l);
+    return !k || rowOn(k, "r") || rowOn(k, "c");
+  }
   function filterNodes(o) {
-    if (o.nodes) { o.nodes.visible = S.show.nodes; }
+    var nd = o.n.nodes;
+    o.nVis = [];
+    if (o.nodes && nd) {
+      var x = arr(nd, "x"), y = arr(nd, "y"), z = arr(nd, "z"), l = arr(nd, "l", "i2"), pos = [];
+      for (var j = 0; j < nd.n; j++) {
+        if (!nodeLayerOn(l[j])) { continue; }
+        o.nVis.push(j);
+        pos.push(x[j], y[j], z[j]);
+      }
+      var geo = new T3.BufferGeometry();
+      geo.setAttribute("position", new T3.BufferAttribute(new Float32Array(pos), 3));
+      geo.setAttribute("color", new T3.BufferAttribute(new Float32Array(pos.length), 3));
+      o.nodes.geometry.dispose();
+      o.nodes.geometry = geo;
+      o.nodes.visible = S.show.nodes && o.nVis.length > 0;
+    }
+    // aggressor ends of the shown coupling lines whose net is not shown
+    o.cnVis = [];
+    var cc = o.n.cc, cpos = [];
+    if (cc && o.ccVis && o.ccVis.length) {
+      var shown = {};
+      shownObjs().forEach(function (q) { shown[q.n.name] = 1; });
+      var ag = arr(cc, "a", "u2"), x2 = arr(cc, "x2"), y2 = arr(cc, "y2"), z2 = arr(cc, "z2");
+      var seen = {}, on = cc._on || (cc._on = (cc.on || "").split("\n"));
+      o.ccVis.forEach(function (i) {
+        if (shown[cc.names[ag[i]]] || seen[on[i]]) { return; }
+        seen[on[i]] = 1;
+        o.cnVis.push(i);
+        cpos.push(x2[i], y2[i], z2[i]);
+      });
+    }
+    var g2 = new T3.BufferGeometry();
+    g2.setAttribute("position", new T3.BufferAttribute(new Float32Array(cpos), 3));
+    g2.setAttribute("color", new T3.BufferAttribute(new Float32Array(cpos.length), 3));
+    o.cn.geometry.dispose();
+    o.cn.geometry = g2;
+    o.cn.visible = S.show.nodes && o.cnVis.length > 0;
   }
   function updatePins(o) {
     o.pins.count = 0;
@@ -1089,17 +1161,25 @@
         });
         fc.needsUpdate = true;
       }
+      if (o.cn.visible) {
+        var cnc = o.cn.geometry.attributes.color;
+        for (var q = 0; q < cnc.count; q++) { cnc.setXYZ(q, grey.r, grey.g, grey.b); }
+        cnc.needsUpdate = true;
+      }
       if (o.nodes) {
         var col = o.nodes.geometry.attributes.color, nd = o.n.nodes, nv = null, nmax = 0, j;
+        var cmap = arr(nd, "cm", "i4");
         var fa = arcOf(o.n, o.i === S.focus), fd = detOf(o.n, o.i === S.focus);
         if (S.nmetric === "c") { nv = arr(nd, "c"); }
         else if (S.nmetric === "arr" && fa && fa.nv) { nv = arr(fa, "nv"); }
         else if (S.nmetric === "ucum" && fd && fd.nu) { nv = arr(fd, "nu"); }
         else if (S.nmetric === "v" && o.n.powerres && o.n.powerres.v) { nv = arr(o.n.powerres, "v"); }
         if (nv) { for (j = 0; j < nv.length; j++) { if (nv[j] > nmax) { nmax = nv[j]; } } }
+        var base = o.colour ? new T3.Color(cssv("--text-secondary")) : grey;
         for (j = 0; j < col.count; j++) {
-          if (nv && nmax > 0) { rampAt(norm(nv[j], nmax), rgb); col.setXYZ(j, rgb[0], rgb[1], rgb[2]); }
-          else { col.setXYZ(j, neutral.r, neutral.g, neutral.b); }
+          var val = nv ? nv[cmap[o.nVis[j]]] : 0;
+          if (nv && nmax > 0) { rampAt(norm(val, nmax), rgb); col.setXYZ(j, rgb[0], rgb[1], rgb[2]); }
+          else { col.setXYZ(j, base.r, base.g, base.b); }
         }
         col.needsUpdate = true;
         o.nmax = nmax;
@@ -1338,6 +1418,90 @@
     render();
   }
 
+  // ---------------------------------------------------------- node labels
+  var LAB = [], labCanvas = null, labTrunc = 0;
+  function labelText(name, l) {
+    var ln = l >= 0 && DATA.layers[l] ? DATA.layers[l].name : "?";
+    if (S.lab === "layer") { return ln; }
+    if (S.lab === "name") { return name; }
+    return name + " (" + ln + ")";
+  }
+  function collectLabels() {
+    LAB = []; labTrunc = 0;
+    if (S.lab === "off" || !curFocusReady()) { return; }
+    var picked = S.labWhich === "picked", pinsOnly = S.labWhich === "pins";
+    var cand = [];
+    shownObjs().forEach(function (o) {
+      if (S.labWhich === "focus" && o.i !== S.focus) { return; }
+      var nd = o.n.nodes;
+      if (nd && o.nVis && (S.show.nodes || picked || pinsOnly)) {
+        var names = nodeNames(nd), x = arr(nd, "x"), y = arr(nd, "y"), z = arr(nd, "z"), l = arr(nd, "l", "i2");
+        var pinSet = null;
+        if (pinsOnly) {
+          pinSet = {};
+          (o.pinList || []).forEach(function (pe) { pinSet[pe.node] = 1; });
+        }
+        o.nVis.forEach(function (j) {
+          if (picked && !S.labPicked[o.n.name + "|n|" + j]) { return; }
+          if (pinSet && !pinSet[j]) { return; }
+          if (S.labRx && !S.labRx.test(names[j])) { return; }
+          cand.push({ x: x[j], y: y[j], z: z[j], t: labelText(names[j], l[j]), p: pinSet ? 1 : 0 });
+        });
+      }
+      if (o.cnVis && o.cnVis.length && S.show.nodes && !pinsOnly) {
+        var cc = o.n.cc, on = cc._on || (cc._on = (cc.on || "").split("\n"));
+        var x2 = arr(cc, "x2"), y2 = arr(cc, "y2"), z2 = arr(cc, "z2"), la = arr(cc, "la", "i2");
+        o.cnVis.forEach(function (i) {
+          if (picked && !S.labPicked[o.n.name + "|c|" + i]) { return; }
+          if (S.labRx && !S.labRx.test(on[i])) { return; }
+          cand.push({ x: x2[i], y: y2[i], z: z2[i], t: labelText(on[i], la[i]), p: 0 });
+        });
+      }
+    });
+    LAB = cand;
+  }
+  function curFocusReady() { return !!(DATA.datasets[S.ds] && nets3d().length); }
+  function drawLabels() {
+    if (!labCanvas) { return; }
+    var el = $("view3d"), w = el.clientWidth, h = el.clientHeight, dpr = window.devicePixelRatio || 1;
+    if (labCanvas.width !== Math.round(w * dpr) || labCanvas.height !== Math.round(h * dpr)) {
+      labCanvas.width = Math.round(w * dpr); labCanvas.height = Math.round(h * dpr);
+      labCanvas.style.width = w + "px"; labCanvas.style.height = h + "px";
+    }
+    var ctx = labCanvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (!LAB.length) { $("lab-n").textContent = "0"; return; }
+    ctx.font = "11px system-ui, -apple-system, Segoe UI, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = cssv("--surface-1");
+    ctx.fillStyle = cssv("--text-primary");
+    var v = new T3.Vector3(), cell = 6, occ = {}, r = S.region, drawn = 0, inView = 0;
+    for (var k = 0; k < LAB.length; k++) {
+      var L = LAB[k];
+      if (drawn >= S.labMax) { inView = -1; break; }
+      if (r && (L.x < r.x[0] || L.x > r.x[1] || L.y < r.y[0] || L.y > r.y[1] || L.z < r.z[0] || L.z > r.z[1])) { continue; }
+      v.set(L.x * S.xs, L.y * S.ys, L.z * S.zs).project(camera);
+      if (v.z > 1 || v.x < -1 || v.x > 1 || v.y < -1 || v.y > 1) { continue; }
+      inView++;
+      var sx = (v.x + 1) * 0.5 * w + 6, sy = (1 - v.y) * 0.5 * h;
+      var tw = ctx.measureText(L.t).width;
+      if (S.labOverlap) {
+        var c0 = Math.floor(sx / cell), c1 = Math.floor((sx + tw) / cell), r0 = Math.floor((sy - 6) / cell), r1 = Math.floor((sy + 6) / cell);
+        var free = true, cx, cy;
+        for (cx = c0; cx <= c1 && free; cx++) { for (cy = r0; cy <= r1; cy++) { if (occ[cx + "," + cy]) { free = false; break; } } }
+        if (!free) { continue; }
+        for (cx = c0; cx <= c1; cx++) { for (cy = r0; cy <= r1; cy++) { occ[cx + "," + cy] = 1; } }
+      }
+      ctx.strokeText(L.t, sx, sy);
+      ctx.fillText(L.t, sx, sy);
+      drawn++;
+    }
+    $("lab-n").textContent = drawn + " drawn of " + LAB.length + (inView < 0 ? " (maximum reached: zoom in or filter)" : "");
+  }
+
   // ---------------------------------------------------------- legend / status
   function rampBar() {
     var stops = [];
@@ -1412,6 +1576,7 @@
       if (o.cl.visible) { objs.push(o.cl); }
       if (o.gp.visible) { objs.push(o.gp); }
       if (o.nodes && o.nodes.visible) { objs.push(o.nodes); }
+      if (o.cn.visible) { objs.push(o.cn); }
       if (o.pins.visible && o.pins.count) { objs.push(o.pins); }
       if (o.fm.visible) { objs.push(o.fm); }
     });
@@ -1452,13 +1617,30 @@
       }
       return { title: pe.drv ? "Driver" : "Sink", rows: rws, o: o };
     }
-    if (u.kind === "node") {
-      var nd = o.n.nodes, i = h.index, names = nd._names || (nd._names = nd.names.split("\n"));
-      return { title: "Node of " + o.n.name, o: o, rows: [["node", names[i]],
-        ["x, y", fmt(arr(nd, "x")[i], 6) + ", " + fmt(arr(nd, "y")[i], 6)],
-        ["capacitance", fmt(arr(nd, "c")[i], 4) + " fF"]] };
+    if (u.kind === "node") { return nodeInfo(o, o.nVis[h.index]); }
+    if (u.kind === "cnode") {
+      var cc = o.n.cc, ci = o.cnVis[h.index], on = cc._on || (cc._on = (cc.on || "").split("\n"));
+      var la = arr(cc, "la", "i2")[ci];
+      return { title: "Node of " + cc.names[arr(cc, "a", "u2")[ci]] + " (aggressor, net not shown)", o: o,
+        node: { kind: "c", o: o, i: ci }, rows: [["node", on[ci]],
+          ["x, y, z", fmt(arr(cc, "x2")[ci], 6) + ", " + fmt(arr(cc, "y2")[ci], 6) + ", " + fmt(arr(cc, "z2")[ci], 4)],
+          ["layer", la >= 0 ? DATA.layers[la].name : "?"],
+          ["coupling to", o.n.name]] };
     }
     return shapeInfo(h, u);
+  }
+  function nodeNames(nd) { return nd._names || (nd._names = nd.names.split("\n")); }
+  function nodeInfo(o, j) {
+    var nd = o.n.nodes, c = arr(nd, "cm", "i4")[j], l = arr(nd, "l", "i2")[j];
+    var focus = o.i === S.focus, a = arcOf(o.n, focus), d = detOf(o.n, focus);
+    var rows = [["node", nodeNames(nd)[j]], ["net", o.n.name],
+      ["x, y, z", fmt(arr(nd, "x")[j], 6) + ", " + fmt(arr(nd, "y")[j], 6) + ", " + fmt(arr(nd, "z")[j], 4)],
+      ["layer", l >= 0 ? DATA.layers[l].name : "?"],
+      ["capacitance", fmt(arr(nd, "c")[c], 4) + " fF" + (nd.nc < nd.n ? " (with shorted nodes)" : "")]];
+    if (a && a.nv) { rows.push(["cumulative delay", fmt(arr(a, "nv")[c], 4) + " ps"]); }
+    if (d && d.nu) { rows.push(["cumulative Reff", fmt(arr(d, "nu")[c], 4) + " ohm (path to " + d.name + ")"]); }
+    if (!a && o.n.powerres && o.n.powerres.v) { rows.push(["IR drop per A", fmt(arr(o.n.powerres, "v")[c], 4) + " ohm"]); }
+    return { title: "Node", rows: rows, o: o, row: nodeRow(l), node: { kind: "n", o: o, i: j } };
   }
   function elemInfo(o, i) {
     var g = o.g, rcl = ds().rclasses, n = o.n, focus = o.i === S.focus;
@@ -1582,6 +1764,11 @@
   function onClick(ev) {
     var h = pick(ev), info = describe(h), el = $("info");
     if (!info) { el.style.display = "none"; return; }
+    if (info.node && S.lab !== "off" && S.labWhich === "picked") {
+      var key = info.o.n.name + "|" + info.node.kind + "|" + info.node.i;
+      if (S.labPicked[key]) { delete S.labPicked[key]; } else { S.labPicked[key] = info.node; }
+      collectLabels(); render();
+    }
     S.pickPoint = { x: h.point.x / S.xs, y: h.point.y / S.ys, z: h.point.z / S.zs };
     var b = "<div class=\"btns\">";
     if (info.o && info.o.i !== S.focus) { b += "<button id=\"i-focus\">focus this net</button>"; }

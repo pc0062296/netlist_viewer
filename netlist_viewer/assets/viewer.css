@@ -254,3 +254,5 @@ table.dq td.st { white-space: nowrap; font-weight: 600; }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .st-warn { color: #fbb315; }
 }
+
+#labels { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 1; }

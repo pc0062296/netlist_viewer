@@ -161,6 +161,7 @@ state.
 | Layers | one row per layer, ordered by height, with switches for R, C and S (structure); click a layer name to see only that layer (again: back), a column head to switch the whole column |
 | Region | x / y / z range with two-handle sliders or numbers; `shown nets`, `all`, or a box of radius r around the last clicked point |
 | Colour | resistors by delay contribution, cumulative delay (Elmore at the wire), delta delay across the wire, Reff contribution, cumulative Reff (driver -> wire, 1 A into the sink), delta Reff, current share, R, R per length, capacitance, neck; capacitors by delay cost or value; nodes by cumulative delay / Reff / capacitance; other nets grey or by their own slowest arc; thresholds hide small resistors / capacitors; "only the current path" keeps the resistors that carry at least the given share of the sink current |
+| Nodes and labels | node size; labels with the layer name, the node name or both, for all shown nodes, the focus net, the drivers and sinks, or only the nodes you click; name filter (regex); overlapping labels hidden; at most N labels drawn in the visible part of the view |
 | Structure | heat of the shown nets on the shapes, or grey by layer; opacity; coupling on faces (own / aggressor / both, faces making up X % of the total) |
 | View | resistors drawn as lines (default; width in pixels, readable at any zoom) or as boxes (metal width and layer thickness); capacitor line width; x / y / z scale; 3D / top / front / side |
 
@@ -178,6 +179,13 @@ Heat colours go from blue (low) to red (high) in the 3D view and in all
 heat maps (the ramp is interpolated in OKLCH and keeps at least 3.6:1
 contrast on the light and the dark background); differences (version
 diff) use blue (faster) - grey (no change) - red (slower).
+
+Nodes: every netlist node of the shown nets with coordinates is drawn
+(`view_all_nodes`, at most `max_view_nodes` per net), and the aggressor
+end of each shown coupling capacitor whose net is not shown.  A node
+shows when its layer has R or C on in the layer table.  Values of a node
+(capacitance, cumulative delay / Reff) are those of its electrical node
+after shorts are merged.
 
 Hovering shows the values of wires, vias, nodes, capacitors, faces,
 structure shapes, drivers and sinks.  Clicking keeps them in a panel with

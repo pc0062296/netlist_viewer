@@ -482,32 +482,49 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
                             dp["fd"] = b64(w * PS)
         elif fp is not None:
             out["faces"] = fp
-    okn = np.isfinite(ng.cx) & np.isfinite(ng.cy)
-    if cfg["view_merge"]:
-        # keep branch points, chain ends and pins; the capacitance of the
-        # other nodes is shown on the wire segments
-        deg = np.bincount(np.concatenate([ng.e_a, ng.e_b]), minlength=ng.n)
-        keepn = deg != 2
-        sp = [c for c, _, _ in ng.pins] + list(ng.ports)
-        for a in nr.arcs:
-            sp += [int(c) for c in a.arc.drivers] + \
-                [int(c) for c in a.sink_nodes]
-        keepn[np.asarray(sp, dtype=np.int64)] = True
-        okn &= keepn
-    nidx = np.nonzero(okn)[0]
-    npos = np.full(ng.n, -1, dtype=np.int64)
-    npos[nidx] = np.arange(len(nidx))
+    # ---- nodes: every netlist node of the net with coordinates (with
+    # view_all_nodes off: branch points, chain ends and pins only).  Values
+    # are per compressed node (shorts merged), looked up through "cm".
+    gn = ng.gnodes
+    lok = np.isfinite(nl.node_x[gn]) & np.isfinite(nl.node_y[gn])
+    deg = np.bincount(np.concatenate([ng.e_a, ng.e_b]), minlength=ng.n)
+    keepc = deg != 2
+    sp = [c for c, _, _ in ng.pins] + list(ng.ports)
+    for a in nr.arcs:
+        sp += [int(c) for c in a.arc.drivers] + [int(c) for c in a.sink_nodes]
+    keepc[np.asarray(sp, dtype=np.int64)] = True
+    if not cfg["view_all_nodes"]:
+        lok &= keepc[ng.comp]
+    li = np.nonzero(lok)[0]
+    out["nodes_dropped"] = 0
+    if len(li) > cfg["max_view_nodes"]:
+        imp = li[keepc[ng.comp[li]]]
+        rest = li[~keepc[ng.comp[li]]]
+        room = max(0, cfg["max_view_nodes"] - len(imp))
+        if len(rest) > room:
+            rest = rest[np.linspace(0, len(rest) - 1, room).astype(int)] \
+                if room else rest[:0]
+        out["nodes_dropped"] = int(len(li) - len(imp) - len(rest))
+        li = np.sort(np.concatenate([imp, rest]))
+    g = gn[li]
+    cm = ng.comp[li]
     zm = np.append(0.5 * (layers.zb + layers.zt), 0.0)
+    lay = rc.node_canon[g]
+    lay = np.where(lay >= 0, lay, ng.clayer[cm])
+    npos = np.full(ng.n, -1, dtype=np.int64)
+    npos[cm[::-1]] = np.arange(len(li))[::-1]
     ccap = np.bincount(ng.cap_node, weights=np.where(ng.cap_kind == 3, 0.0,
                                                      ng.cap_val),
                        minlength=ng.n)
     out["nodes"] = {
-        "n": int(len(nidx)),
-        "x": b64(ng.cx[nidx]), "y": b64(ng.cy[nidx]),
-        "z": b64(zm[ng.clayer[nidx]]),
-        "c": b64(ccap[nidx] * FF),
-        "names": "\n".join(nl.node_names[i] for i in ng.rep_global[nidx]),
+        "n": int(len(li)), "nc": int(ng.n),
+        "x": b64(nl.node_x[g]), "y": b64(nl.node_y[g]), "z": b64(zm[lay]),
+        "l": b64(lay, "<i2"), "cm": b64(cm, "<i4"),
+        "c": b64(ccap * FF),
+        "names": "\n".join(nl.node_names[i] for i in g),
     }
+    ndet = sum(len(ap["details"]) for ap in arcs)
+    all_nu = ng.n * max(ndet, 1) <= 400000
     for ap, a in zip(arcs, nr.arcs):
         ap["drv"] = [int(npos[c]) for c in a.arc.drivers]
         for s in ap["sinks"]:
@@ -517,8 +534,8 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
         ap["vlo"] = b64(ev.agg(np.minimum(va, vb), "min"))
         ap["vhi"] = b64(ev.agg(np.maximum(va, vb), "max"))
         ap["dv"] = b64(ev.agg(np.abs(va - vb)))
-        ap["nv"] = b64(v[nidx])
-        for dp in ap["details"]:
+        ap["nv"] = b64(v)
+        for j, dp in enumerate(ap["details"]):
             d = a.details[dp["sink_index"]]
             dp["cc"] = b64(ev.agg_caps(ng, d.contrib_c) * PS)
             u = d.R_kj
@@ -526,7 +543,8 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
             dp["ulo"] = b64(ev.agg(np.minimum(ua, ub), "min"))
             dp["uhi"] = b64(ev.agg(np.maximum(ua, ub), "max"))
             dp["du"] = b64(ev.agg(np.abs(ua - ub)))
-            dp["nu"] = b64(u[nidx])
+            if all_nu or j == 0:
+                dp["nu"] = b64(u)
             dp["cgd"] = b64(ev.agg_caps(ng, np.where(
                 ng.cap_kind == 0, d.contrib_c, 0.0)) * PS)
     if "powerres" in out:
@@ -535,7 +553,7 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
             s["node"] = int(npos[s["cnode"]])
         p["drv"] = [int(npos[c]) for c in ng.ports]
         if nr.power.ok:
-            p["v"] = b64(nr.power.ir_v[nidx])
+            p["v"] = b64(np.nan_to_num(nr.power.ir_v))
     return out, (ev, shape, width)
 
 

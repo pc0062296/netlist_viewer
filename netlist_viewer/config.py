@@ -127,6 +127,12 @@ SETTINGS = [
     ("matrix_nets", 30,
      "coupling page: besides the report nets, the nets with the largest "
      "coupling capacitance are victims in the coupling matrix too"),
+    ("view_all_nodes", True,
+     "3D view: embed every node of the viewed nets (with coordinates); "
+     "false: only branch points, chain ends and pins (smaller page)"),
+    ("max_view_nodes", 300000,
+     "3D view: at most this many nodes per net (pins and branch points "
+     "first, the others evenly sampled)"),
     ("max_view_elems", 300000,
      "3D view: at most this many resistors per net are embedded (the "
      "smallest contributions are dropped beyond)"),

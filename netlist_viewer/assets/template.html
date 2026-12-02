@@ -92,6 +92,30 @@
       <label>Colour max at <span id="cmax-v">100%</span>
         <input type="range" id="cmax" min="5" max="100" step="1" value="100"></label>
     </details>
+    <details id="d-labels"><summary>Nodes and labels<span class="sum" id="sum-lab">off</span></summary>
+      <label>Node size <span id="node-size-v">6</span> px
+        <input type="range" id="node-size" min="2" max="16" step="1" value="6"></label>
+      <label>Label text <select id="lab-show">
+        <option value="off">off</option>
+        <option value="layer">layer name</option>
+        <option value="name">node name</option>
+        <option value="both">node name and layer</option>
+      </select></label>
+      <label>Label which nodes <select id="lab-which">
+        <option value="all">all shown nodes</option>
+        <option value="focus">nodes of the focus net</option>
+        <option value="pins">drivers and sinks</option>
+        <option value="picked">nodes I click (click again to remove)</option>
+      </select></label>
+      <input type="search" id="lab-rx" class="q" placeholder="node name filter (regex)">
+      <div class="row">
+        <label class="cb"><input type="checkbox" id="lab-overlap" checked> hide overlapping</label>
+        <label class="cb">max <input type="number" id="lab-max" class="num" value="2000" min="1"></label>
+      </div>
+      <div class="row"><span class="hint">labels: <span id="lab-n">0</span></span>
+        <button id="lab-clear" class="mini">clear clicked</button></div>
+      <div class="hint">Labels follow the layer table (a node shows when its layer has R or C on) and the region.</div>
+    </details>
     <details id="d-struct"><summary>Structure<span class="sum" id="sum-st"></span></summary>
       <label>Colour <select id="st-mode">
         <option value="heat">heat of the shown nets (others grey)</option>
