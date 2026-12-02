@@ -108,11 +108,24 @@
         <input type="range" id="face-cov" min="5" max="100" step="1" value="80"></label>
     </details>
     <details id="d-view"><summary>View<span class="sum" id="sum-view"></span></summary>
-      <label>Z scale <span id="zs-v">1</span>
-        <input type="range" id="zs" min="0" max="2" step="0.02" value="0.7"></label>
-      <label>Wire width x<span id="ws-v">1</span>
+      <label>Resistors drawn as <select id="draw-r">
+        <option value="lines">lines</option>
+        <option value="boxes">boxes (metal width and layer thickness)</option>
+      </select></label>
+      <label>Resistor line width <span id="lw-r-v">3</span> px
+        <input type="range" id="lw-r" min="1" max="10" step="0.5" value="3"></label>
+      <label>Capacitor line width <span id="lw-c-v">1.5</span> px
+        <input type="range" id="lw-c" min="0.5" max="8" step="0.5" value="1.5"></label>
+      <label id="ws-row">Box width x<span id="ws-v">1</span>
         <input type="range" id="ws" min="-1" max="1" step="0.02" value="0"></label>
+      <label>X scale <span id="xs-v">1</span>
+        <input type="range" id="xs" min="-1" max="2" step="0.02" value="0"></label>
+      <label>Y scale <span id="ys-v">1</span>
+        <input type="range" id="ys" min="-1" max="2" step="0.02" value="0"></label>
+      <label>Z scale <span id="zs-v">1</span>
+        <input type="range" id="zs" min="-1" max="2" step="0.02" value="0.7"></label>
       <div class="btns">
+        <button id="scale-reset">reset scales</button>
         <button id="v-iso">3D</button><button id="v-top">top</button>
         <button id="v-front">front</button><button id="v-side">side</button>
       </div>

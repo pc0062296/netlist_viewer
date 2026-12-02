@@ -51,10 +51,11 @@
     return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
   }
 
-  // sequential blue ramp (light -> dark); dark mode flips the anchor
-  var RAMP = ["#cce3fd", "#b6d5f8", "#9dc8f7", "#84b9f3", "#6aabf1",
-    "#519ced", "#338ced", "#257de0", "#2370cd", "#1b64be", "#1757ac",
-    "#0f4a96", "#0e3d7e"];
+  // heat ramp blue (low) -> red (high), interpolated in OKLCH; >= 3.6:1
+  // contrast on the light and the dark surface, no white end
+  var RAMP = ["#386dd5", "#5467d9", "#6b61da", "#7f5bd7", "#9255d1",
+    "#a34fc8", "#b248bb", "#c142ac", "#ce3c9a", "#d93786", "#e2336f",
+    "#e93255", "#ee3533"];
   var RAMP_RGB = RAMP.map(hexRgb);
   var DIVERGING = [[0, "#1b64be"], [0.25, "#84b9f3"], [0.5, "#efefef"],
     [0.75, "#f5a0a0"], [1, "#ec4647"]];
@@ -63,7 +64,6 @@
   function rampAt(t, out) {
     if (!(t >= 0)) { t = 0; }
     if (t > 1) { t = 1; }
-    if (isDark()) { t = 1 - t; }
     var x = t * (RAMP_RGB.length - 1), i = Math.floor(x), f = x - i;
     if (i >= RAMP_RGB.length - 1) { i = RAMP_RGB.length - 2; f = 1; }
     var a = RAMP_RGB[i], b = RAMP_RGB[i + 1];
@@ -74,7 +74,6 @@
   }
   function seqScale() {
     var r = RAMP.slice();
-    if (isDark()) { r.reverse(); }
     return r.map(function (c, i) { return [i / (r.length - 1), c]; });
   }
 
@@ -129,7 +128,8 @@
   var S = {
     ds: 0, focus: 0, arc: 0, det: 0, shown: {},
     metric: "delay", cmetric: "cdelay", nmetric: "none", others: "grey",
-    scale: "lin", thrR: 0, thrC: 0, cmax: 1, zs: 5, ws: 1,
+    scale: "lin", thrR: 0, thrC: 0, cmax: 1, xs: 1, ys: 1, zs: 5, ws: 1,
+    drawR: "lines", lwR: 3, lwC: 1.5,
     show: { r: true, cc: false, cg: false, cf: false, nodes: false, pins: true, st: true },
     rows: {}, region: null, ccShownOnly: false, pickPoint: null, path: 0,
     faceSide: "both", faceCover: 0.8
@@ -179,6 +179,7 @@
     var el = $("view3d"), w = el.clientWidth, h = el.clientHeight;
     if (w < 10 || h < 10) { return; }
     renderer.setSize(w, h);
+    lineMats.forEach(function (m) { m.resolution.set(w, h); });
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     render();
@@ -193,6 +194,15 @@
     });
   }
   function clipMat(m) { m.clippingPlanes = planes; return m; }
+  var lineMats = [];
+  function lineMat(w) {
+    var m = new T3.LineMaterial({ vertexColors: true, linewidth: w, worldUnits: false });
+    clipMat(m);
+    var el = $("view3d");
+    m.resolution.set(el.clientWidth || 1, el.clientHeight || 1);
+    lineMats.push(m);
+    return m;
+  }
 
   // ---------------------------------------------------------- data access
   function ds() { return DATA.datasets[S.ds]; }
@@ -501,10 +511,26 @@
       $("sum-st").textContent = "opacity " + this.value;
       render();
     });
-    $("zs").addEventListener("input", function () {
-      S.zs = Math.pow(10, +this.value);
-      $("zs-v").textContent = fmt(S.zs, 3); $("sum-view").textContent = "z x" + fmt(S.zs, 2);
-      root.scale.z = S.zs; updateClip(); refilter(); render();
+    ["xs", "ys", "zs"].forEach(function (id) {
+      $(id).addEventListener("input", function () { readScales(); updateClip(); refilter(); render(); });
+    });
+    $("scale-reset").addEventListener("click", function () {
+      $("xs").value = 0; $("ys").value = 0; $("zs").value = 0.7;
+      readScales(); updateClip(); refilter(); fitView(lastMode); render();
+    });
+    $("draw-r").addEventListener("change", function () {
+      S.drawR = this.value; $("ws-row").style.display = S.drawR === "boxes" ? "" : "none";
+      refilter(); render();
+    });
+    $("lw-r").addEventListener("input", function () {
+      S.lwR = +this.value; $("lw-r-v").textContent = this.value;
+      shownObjs().forEach(function (o) { o.rl.material.linewidth = S.lwR; });
+      render();
+    });
+    $("lw-c").addEventListener("input", function () {
+      S.lwC = +this.value; $("lw-c-v").textContent = this.value;
+      shownObjs().forEach(function (o) { o.cl.material.linewidth = S.lwC; });
+      render();
     });
     $("ws").addEventListener("input", function () {
       S.ws = Math.pow(10, +this.value);
@@ -527,10 +553,15 @@
       this.innerHTML = s.classList.contains("hidden") ? "&raquo;" : "&laquo;";
       resize();
     });
-    S.zs = Math.pow(10, +$("zs").value);
-    root.scale.z = S.zs;
-    $("zs-v").textContent = fmt(S.zs, 3); $("sum-view").textContent = "z x" + fmt(S.zs, 2);
+    readScales();
+    $("ws-row").style.display = "none";
     $("sum-st").textContent = "opacity " + $("st-op").value;
+  }
+  function readScales() {
+    S.xs = Math.pow(10, +$("xs").value); S.ys = Math.pow(10, +$("ys").value); S.zs = Math.pow(10, +$("zs").value);
+    root.scale.set(S.xs, S.ys, S.zs);
+    $("xs-v").textContent = fmt(S.xs, 3); $("ys-v").textContent = fmt(S.ys, 3); $("zs-v").textContent = fmt(S.zs, 3);
+    $("sum-view").textContent = "x" + fmt(S.xs, 2) + " y" + fmt(S.ys, 2) + " z" + fmt(S.zs, 2);
   }
   function fillFocusList() {
     opt($("sel-net"), nets3d().map(function (n, i) {
@@ -644,12 +675,15 @@
     o.elem.count = 0;
     o.elem.userData = { o: o, kind: "elem" };
     o.grp.add(o.elem);
-    o.cl = new T3.InstancedMesh(boxGeo, clipMat(new T3.MeshLambertMaterial({ color: 0xffffff })),
-      Math.max(1, n.cc ? n.cc.n : 1));
-    o.cl.instanceMatrix.setUsage(T3.DynamicDrawUsage);
+    o.rl = new T3.LineSegments2(new T3.LineSegmentsGeometry(), lineMat(S.lwR));
+    o.rl.frustumCulled = false;
+    o.rl.userData = { o: o, kind: "rline" };
+    o.rl.visible = false;
+    o.grp.add(o.rl);
+    o.cl = new T3.LineSegments2(new T3.LineSegmentsGeometry(), lineMat(S.lwC));
     o.cl.frustumCulled = false;
-    o.cl.count = 0;
     o.cl.userData = { o: o, kind: "cc" };
+    o.cl.visible = false;
     o.grp.add(o.cl);
     o.gp = new T3.Points(new T3.BufferGeometry(), clipMat(new T3.PointsMaterial({ size: 6, sizeAttenuation: false, vertexColors: true })));
     o.gp.frustumCulled = false;
@@ -815,6 +849,8 @@
     var bb = g.bb, wmin = 0.0015 * Math.max(bb[3] - bb[0], bb[4] - bb[1]);
     o.vis = [];
     o.nVisReg = 0;
+    var lines = S.drawR === "lines";
+    var lpos = lines ? [] : null;
     if (S.show.r) {
       for (var i = 0; i < g.n; i++) {
         if (!rowOn(clsRow[g.cls[i]], "r")) { continue; }
@@ -822,6 +858,10 @@
         if (pcur && !(pcur[i] >= S.path)) { continue; }
         o.vis.push(i);
         if (inRegion(g.cx[i], g.cy[i], g.cz[i])) { o.nVisReg++; }
+        if (lines) {
+          lpos.push(g.x1[i], g.y1[i], g.z1[i], g.x2[i], g.y2[i], g.z2[i]);
+          continue;
+        }
         var w = Math.max(g.w[i] * (g.kind[i] ? 1.5 : 1), wmin) * S.ws;
         tmpV.set(g.cx[i], g.cy[i], g.cz[i]);
         if (g.vert[i]) { tmpQ.identity(); tmpS.set(w, w, Math.max(g.h[i], 1e-6)); }
@@ -837,6 +877,29 @@
     o.elem.count = k;
     o.elem.instanceMatrix.needsUpdate = true;
     if (k) { o.elem.computeBoundingSphere(); }
+    o.elem.visible = !lines;
+    o.rl.visible = lines && o.vis.length > 0;
+    if (lines) { setLines(o.rl, lpos); }
+  }
+  function setLines(obj, pos) {
+    var geo = new T3.LineSegmentsGeometry();
+    if (pos.length) {
+      geo.setPositions(new Float32Array(pos));
+      geo.setColors(new Float32Array(pos.length));
+    }
+    obj.geometry.dispose();
+    obj.geometry = geo;
+  }
+  function lineColors(obj, n, colorOf) {
+    if (!n) { return; }
+    var c = new Float32Array(n * 6);
+    for (var k = 0; k < n; k++) {
+      var col = colorOf(k);
+      c[6 * k] = c[6 * k + 3] = col[0];
+      c[6 * k + 1] = c[6 * k + 4] = col[1];
+      c[6 * k + 2] = c[6 * k + 5] = col[2];
+    }
+    obj.geometry.setColors(c);
   }
   function filterCaps(o, shownNames) {
     var n = o.n, g = o.g, clsRow = ds()._clsRow, layRow = ds()._layRow;
@@ -853,26 +916,12 @@
         o.ccVis.push(i);
       }
     }
-    var m = o.ccVis.length;
+    var m = o.ccVis.length, cpos = [];
     if (m) {
       var x1 = arr(cc, "x1"), y1 = arr(cc, "y1"), z1 = arr(cc, "z1"), x2 = arr(cc, "x2"), y2 = arr(cc, "y2"), z2 = arr(cc, "z2");
-      var bb = g.bb, t = 0.0008 * Math.max(bb[3] - bb[0], bb[4] - bb[1]) * S.ws;
-      t = Math.max(t, (n.elems.dflt_w || 0.05) * 0.35 * S.ws);
-      var dir = new T3.Vector3(), xAxis = new T3.Vector3(1, 0, 0);
-      o.ccVis.forEach(function (i, k) {
-        dir.set(x2[i] - x1[i], y2[i] - y1[i], z2[i] - z1[i]);
-        var len = dir.length();
-        if (len < 1e-9) { dir.set(0, 0, 1); len = t; } else { dir.multiplyScalar(1 / len); }
-        tmpQ.setFromUnitVectors(xAxis, dir);
-        tmpV.set(0.5 * (x1[i] + x2[i]), 0.5 * (y1[i] + y2[i]), 0.5 * (z1[i] + z2[i]));
-        tmpS.set(len, t, t);
-        tmpM.compose(tmpV, tmpQ, tmpS);
-        o.cl.setMatrixAt(k, tmpM);
-      });
+      o.ccVis.forEach(function (i) { cpos.push(x1[i], y1[i], z1[i], x2[i], y2[i], z2[i]); });
     }
-    o.cl.count = m;
-    o.cl.instanceMatrix.needsUpdate = true;
-    if (m) { o.cl.computeBoundingSphere(); }
+    setLines(o.cl, cpos);
     o.cl.visible = m > 0;
     // ground capacitance points at the wire midpoints
     o.cgVis = [];
@@ -969,7 +1018,7 @@
       drv = n.powerres.drv || [];
       snk = (n.powerres.pins || []).map(function (s) { return s.node; });
     }
-    var bb = o.g.bb, size = Math.max((n.elems.dflt_w || 0.05) * 2.5, 0.004 * Math.max(bb[3] - bb[0], bb[4] - bb[1])) * S.ws;
+    var bb = o.g.bb, size = Math.max((n.elems.dflt_w || 0.05) * 2.5, 0.004 * Math.max((bb[3] - bb[0]) * S.xs, (bb[4] - bb[1]) * S.ys));
     var c2 = new T3.Color(cssv("--series-2")), c3 = new T3.Color(cssv("--series-3")), k = 0;
     o.pinList = [];
     var sinkInfo = {};
@@ -980,7 +1029,7 @@
         if (i < 0 || k >= 4096) { return; }
         o.pinList.push({ node: i, drv: col === c2, info: sinkInfo[i] });
         tmpV.set(x[i], y[i], z[i]);
-        tmpS.set(size, size, size / Math.max(S.zs, 1e-6));
+        tmpS.set(size / S.xs, size / S.ys, size / Math.max(S.zs, 1e-6));
         tmpM.compose(tmpV, tmpQ.identity(), tmpS);
         o.pins.setMatrixAt(k, tmpM);
         o.pins.setColorAt(k, col);
@@ -1000,6 +1049,7 @@
     var neutral = new T3.Color(cssv("--neutral")), one = new T3.Color(cssv("--series-1")), grey = otherGrey();
     shownObjs().forEach(function (o) {
       var v = o.val.v, m = o.val.m, g = o.g;
+      var rcol = [];
       for (var k = 0; k < o.vis.length; k++) {
         var i = o.vis[k];
         if (!o.colour) { tmpC.copy(grey); }
@@ -1007,9 +1057,10 @@
         else if (m === "neck") { if (g.neck[i]) { rampAt(1, rgb); tmpC.setRGB(rgb[0], rgb[1], rgb[2]); } else { tmpC.copy(neutral); } }
         else if (v[i] <= 0) { tmpC.copy(neutral); }
         else { rampAt(norm(v[i], vmaxR), rgb); tmpC.setRGB(rgb[0], rgb[1], rgb[2]); }
-        o.elem.setColorAt(k, tmpC);
+        if (S.drawR === "lines") { rcol.push([tmpC.r, tmpC.g, tmpC.b]); } else { o.elem.setColorAt(k, tmpC); }
       }
-      if (o.elem.instanceColor) { o.elem.instanceColor.needsUpdate = true; }
+      if (S.drawR === "lines") { lineColors(o.rl, rcol.length, function (q) { return rcol[q]; }); }
+      else if (o.elem.instanceColor) { o.elem.instanceColor.needsUpdate = true; }
       function paint(attr, list, vals, stride) {
         list.forEach(function (i, k) {
           var c;
@@ -1020,14 +1071,13 @@
         });
         attr.needsUpdate = true;
       }
-      o.ccVis.forEach(function (i, k) {
-        var vals = o.cval.cc;
-        if (!o.colour || !vals) { tmpC.copy(grey); }
-        else if (!(vals[i] > 0)) { tmpC.copy(neutral); }
-        else { rampAt(norm(vals[i], vmaxC), rgb); tmpC.setRGB(rgb[0], rgb[1], rgb[2]); }
-        o.cl.setColorAt(k, tmpC);
+      lineColors(o.cl, o.ccVis.length, function (k) {
+        var i = o.ccVis[k], vals = o.cval.cc;
+        if (!o.colour || !vals) { return [grey.r, grey.g, grey.b]; }
+        if (!(vals[i] > 0)) { return [neutral.r, neutral.g, neutral.b]; }
+        rampAt(norm(vals[i], vmaxC), rgb);
+        return rgb.slice();
       });
-      if (o.cl.instanceColor) { o.cl.instanceColor.needsUpdate = true; }
       paint(o.gp.geometry.attributes.color, o.cgVis, o.cval.cg, 1);
       if (o.fVis && o.fVis.length) {
         var fc = o.fm.geometry.attributes.color, fv = o.cval.cf;
@@ -1254,12 +1304,12 @@
     render();
   }
   function updateClip() {
-    var c = S.region, zs = S.zs;
+    var c = S.region, zs = S.zs, xs = S.xs, ys = S.ys;
     if (!c) { return; }
-    planes[0].normal.set(1, 0, 0); planes[0].constant = -c.x[0];
-    planes[1].normal.set(-1, 0, 0); planes[1].constant = c.x[1];
-    planes[2].normal.set(0, 1, 0); planes[2].constant = -c.y[0];
-    planes[3].normal.set(0, -1, 0); planes[3].constant = c.y[1];
+    planes[0].normal.set(1, 0, 0); planes[0].constant = -c.x[0] * xs;
+    planes[1].normal.set(-1, 0, 0); planes[1].constant = c.x[1] * xs;
+    planes[2].normal.set(0, 1, 0); planes[2].constant = -c.y[0] * ys;
+    planes[3].normal.set(0, -1, 0); planes[3].constant = c.y[1] * ys;
     planes[4].normal.set(0, 0, 1); planes[4].constant = -c.z[0] * zs;
     planes[5].normal.set(0, 0, -1); planes[5].constant = c.z[1] * zs;
   }
@@ -1273,8 +1323,8 @@
       bb[0] = Math.max(bb[0], S.region.x[0]); bb[3] = Math.min(bb[3], S.region.x[1]);
       bb[1] = Math.max(bb[1], S.region.y[0]); bb[4] = Math.min(bb[4], S.region.y[1]);
     }
-    var cx = 0.5 * (bb[0] + bb[3]), cy = 0.5 * (bb[1] + bb[4]), cz = 0.5 * (bb[2] + bb[5]) * S.zs;
-    var size = Math.max(bb[3] - bb[0], bb[4] - bb[1], (bb[5] - bb[2]) * S.zs, 1e-3);
+    var cx = 0.5 * (bb[0] + bb[3]) * S.xs, cy = 0.5 * (bb[1] + bb[4]) * S.ys, cz = 0.5 * (bb[2] + bb[5]) * S.zs;
+    var size = Math.max((bb[3] - bb[0]) * S.xs, (bb[4] - bb[1]) * S.ys, (bb[5] - bb[2]) * S.zs, 1e-3);
     var d = size * 1.15;
     controls.target.set(cx, cy, cz);
     if (lastMode === "top") { camera.position.set(cx, cy - d * 1e-3, cz + d); }
@@ -1317,7 +1367,7 @@
     }
     if ((S.show.cc || S.show.cg) && S.cleg) {
       h += "<div class=\"lt row2\">C: " + esc(S.cleg.label) + " (" + esc(S.cleg.unit) + ")</div>" + rampBar() + ticks(vmaxC, S.cleg.unit);
-      h += "<div class=\"keys\">sticks: coupling, victim node to aggressor node; dots: ground capacitance of a wire</div>";
+      h += "<div class=\"keys\">lines: coupling, victim node to aggressor node; dots: ground capacitance of a wire</div>";
     }
     if (S.show.cf && S.cleg) {
       var cov = "", fo = shownObjs().filter(function (o) { return o.i === S.focus; })[0];
@@ -1357,14 +1407,16 @@
     var objs = [], wpick = 0.05;
     shownObjs().forEach(function (o) {
       wpick = Math.max(wpick, 0.004 * Math.max(o.g.bb[3] - o.g.bb[0], o.g.bb[4] - o.g.bb[1]));
-      if (o.elem.count) { objs.push(o.elem); }
-      if (o.cl.visible && o.cl.count) { objs.push(o.cl); }
+      if (o.elem.visible && o.elem.count) { objs.push(o.elem); }
+      if (o.rl.visible) { objs.push(o.rl); }
+      if (o.cl.visible) { objs.push(o.cl); }
       if (o.gp.visible) { objs.push(o.gp); }
       if (o.nodes && o.nodes.visible) { objs.push(o.nodes); }
       if (o.pins.visible && o.pins.count) { objs.push(o.pins); }
       if (o.fm.visible) { objs.push(o.fm); }
     });
     ray.params.Points.threshold = wpick;
+    ray.params.Line2 = { threshold: 4 };
 
     if (stGroup && stGroup.visible) {
       stGroup.children.forEach(function (m) { if (m.visible) { objs.push(m); } });
@@ -1377,14 +1429,15 @@
   }
   function regionOk(p) {
     var c = S.region;
-    return !c || (p.x >= c.x[0] && p.x <= c.x[1] && p.y >= c.y[0] && p.y <= c.y[1] &&
+    return !c || (p.x >= c.x[0] * S.xs && p.x <= c.x[1] * S.xs && p.y >= c.y[0] * S.ys && p.y <= c.y[1] * S.ys &&
       p.z >= c.z[0] * S.zs && p.z <= c.z[1] * S.zs);
   }
   function describe(h) {
     if (!h) { return null; }
     var u = h.object.userData, o = u.o;
     if (u.kind === "elem") { return elemInfo(o, o.vis[h.instanceId]); }
-    if (u.kind === "cc") { return ccInfo(o, o.ccVis[h.instanceId]); }
+    if (u.kind === "rline") { return elemInfo(o, o.vis[h.faceIndex]); }
+    if (u.kind === "cc") { return ccInfo(o, o.ccVis[h.faceIndex]); }
     if (u.kind === "cg") { return cgInfo(o, o.cgVis[h.index]); }
     if (u.kind === "face") { return faceInfo(o, o.fVis[o.faceOfTri[h.faceIndex]]); }
     if (u.kind === "pin") {
@@ -1524,7 +1577,7 @@
   function onClick(ev) {
     var h = pick(ev), info = describe(h), el = $("info");
     if (!info) { el.style.display = "none"; return; }
-    S.pickPoint = { x: h.point.x, y: h.point.y, z: h.point.z / S.zs };
+    S.pickPoint = { x: h.point.x / S.xs, y: h.point.y / S.ys, z: h.point.z / S.zs };
     var b = "<div class=\"btns\">";
     if (info.o && info.o.i !== S.focus) { b += "<button id=\"i-focus\">focus this net</button>"; }
     b += "<button id=\"i-region\">region around here (r " + fmt(+$("reg-r").value, 3) + ")</button>";
