@@ -1501,10 +1501,15 @@
   }
   function ccInfo(o, i) {
     var cc = o.n.cc, d = detOf(o.n, o.i === S.focus), lv = arr(cc, "lv", "i2")[i], la = arr(cc, "la", "i2")[i];
-    var rows = [["victim net", o.n.name], ["aggressor net", cc.names[arr(cc, "a", "u2")[i]] + (arr(cc, "pw", "u1")[i] ? " (power)" : "")],
-      ["layers", (lv >= 0 ? DATA.layers[lv].name : "?") + " -> " + (la >= 0 ? DATA.layers[la].name : "?")],
-      ["capacitance", fmt(arr(cc, "c")[i], 4) + " fF"],
-      ["victim node", fmt(arr(cc, "x1")[i], 6) + ", " + fmt(arr(cc, "y1")[i], 6)]];
+    var vn = cc._vn || (cc._vn = (cc.vn || "").split("\n")), on = cc._on || (cc._on = (cc.on || "").split("\n"));
+    var el = cc._el || (cc._el = (cc.el || "").split("\n")), cnt = cc.cnt ? arr(cc, "cnt", "i4")[i] : 1;
+    var rows = [["capacitor", (el[i] || "?") + (cnt > 1 ? " (+" + (cnt - 1) + " more between the same nodes)" : "")],
+      ["node 1 (" + o.n.name + ")", (vn[i] || "?") + " at " + fmt(arr(cc, "x1")[i], 6) + ", " + fmt(arr(cc, "y1")[i], 6) +
+        " on " + (lv >= 0 ? DATA.layers[lv].name : "?")],
+      ["node 2 (" + cc.names[arr(cc, "a", "u2")[i]] + (arr(cc, "pw", "u1")[i] ? ", power" : "") + ")",
+        (on[i] || "?") + " at " + fmt(arr(cc, "x2")[i], 6) + ", " + fmt(arr(cc, "y2")[i], 6) +
+        " on " + (la >= 0 ? DATA.layers[la].name : "?")],
+      ["capacitance", fmt(arr(cc, "c")[i], 4) + " fF"]];
     if (d && d.ccw) { var w = arr(d, "ccw")[i]; rows.push(["delay cost", fmt(w, 4) + " ps (" + pct(w / d.T) + " of " + d.name + ")"]); }
     return { title: "Coupling capacitance", rows: rows, o: o, row: lv >= 0 ? ds()._layRow[lv] : null };
   }

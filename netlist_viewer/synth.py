@@ -58,15 +58,26 @@ class Builder(object):
         return self._info[nm]
 
     def wire(self, net, layer, x1, y1, x2, y2, w, rmul=1.0):
+        """Straight wire split at a global grid of pitch seg (as an
+        extractor fractures parallel wires at the same places, so that
+        facing nodes line up)."""
         L = math.hypot(x2 - x1, y2 - y1)
-        n = max(1, int(math.ceil(L / self.seg - 1e-9)))
         rs = LAY[layer][3]
+        horiz = abs(x2 - x1) >= abs(y2 - y1)
+        a0, a1 = (x1, x2) if horiz else (y1, y2)
+        lo, hi = min(a0, a1), max(a0, a1)
+        cuts = [k * self.seg for k in range(int(math.ceil(lo / self.seg)),
+                                            int(math.floor(hi / self.seg)) + 1)
+                if lo + 1e-6 < k * self.seg < hi - 1e-6]
+        ts = [0.0] + [(c - a0) / (a1 - a0) for c in cuts] + [1.0] \
+            if a1 != a0 else [0.0, 1.0]
+        ts.sort()
         prev = self.node(net, x1, y1, layer)
-        for k in range(1, n + 1):
-            xa = x1 + (x2 - x1) * k / n
-            ya = y1 + (y2 - y1) * k / n
+        for k in range(1, len(ts)):
+            xa = x1 + (x2 - x1) * ts[k]
+            ya = y1 + (y2 - y1) * ts[k]
             cur = self.node(net, xa, ya, layer)
-            r = rs * (L / n) / w * rmul
+            r = rs * (L * (ts[k] - ts[k - 1])) / w * rmul
             self.res.append((net, prev, cur, r, layer))
             px, py = self.info(prev)[1:3]
             self.pieces.append((net, layer, px, py, xa, ya, w, prev, cur))
@@ -255,14 +266,41 @@ def build(variant="a", loads=3, seg=0.25):
                 if li == lj:
                     cc = _parallel(xa, ya, xb, yb, xc, yc, xd, yd, wi, wj)
                     if cc > 0:
-                        b.caps.append((P[i][7], P[j][8], cc * 1e-15, li, lj))
+                        # the nodes of both pieces nearest to the middle of
+                        # their overlap: the capacitor joins facing points
+                        if abs(ya - yb) < 1e-9:
+                            m = 0.5 * (max(min(xa, xb), min(xc, xd)) +
+                                       min(max(xa, xb), max(xc, xd)))
+                            pt = (m, ya, m, yc)
+                        else:
+                            m = 0.5 * (max(min(ya, yb), min(yc, yd)) +
+                                       min(max(ya, yb), max(yc, yd)))
+                            pt = (xa, m, xc, m)
+                        b.caps.append((_near(P[i], pt[0], pt[1]),
+                                       _near(P[j], pt[2], pt[3]),
+                                       cc * 1e-15, li, lj))
                 elif abs(LAY[li][1] - LAY[lj][1]) < 0.5 and \
                         LAY[li][3] > 0 and LAY[lj][3] > 0 and \
                         LAY[lj][0] != "OD":
                     cc = _cross(xa, ya, xb, yb, xc, yc, xd, yd)
                     if cc > 0:
-                        b.caps.append((P[i][7], P[j][7], cc * 1e-15, li, lj))
+                        # crossing point of the horizontal and vertical piece
+                        if abs(ya - yb) < 1e-9:
+                            cx_, cy_ = xc, ya
+                        else:
+                            cx_, cy_ = xa, yc
+                        b.caps.append((_near(P[i], cx_, cy_),
+                                       _near(P[j], cx_, cy_),
+                                       cc * 1e-15, li, lj))
     return b
+
+
+def _near(piece, x, y):
+    """End node of a piece nearest to (x, y)."""
+    xa, ya, xb, yb = piece[2:6]
+    da = (xa - x) ** 2 + (ya - y) ** 2
+    db = (xb - x) ** 2 + (yb - y) ** 2
+    return piece[7] if da <= db else piece[8]
 
 
 def _parallel(xa, ya, xb, yb, xc, yc, xd, yd, wi, wj):

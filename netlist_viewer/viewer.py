@@ -216,7 +216,8 @@ def _cap_groups(run, nr):
     oth = ng.cap_other[idx]
     key = vic * (len(nl.node_names) + 1) + oth
     _, first, inv = np.unique(key, return_index=True, return_inverse=True)
-    G = {"val": np.bincount(inv, weights=ng.cap_val[idx])}
+    G = {"val": np.bincount(inv, weights=ng.cap_val[idx]),
+         "cnt": np.bincount(inv)}
     dets = []
     for a in nr.arcs:
         for k in a.detail_order:
@@ -242,7 +243,8 @@ def _cap_groups(run, nr):
               "ox": np.where(nopos, vx, ox), "oy": np.where(nopos, vy, oy),
               "oz": np.where(np.isfinite(oz), oz, vz + 0.05),
               "nopos": nopos, "aggr": ng.cap_aggr[g0],
-              "pw": ng.cap_kind[g0] == 2})
+              "pw": ng.cap_kind[g0] == 2,
+              "vnode": ng.rep_global[vn], "onode": o, "elem": ng.cap_glob[g0]})
     return G
 
 
@@ -277,7 +279,11 @@ def _pack_caps(run, nr, cfg, spec, G):
            "pw": b64(G["pw"][sel].astype(np.uint8), "u1"),
            "a": b64(np.array([nidx[nl.nets[a]] for a in aggr]), "<u2"),
            "lv": b64(G["lv"][sel], "<i2"), "la": b64(G["la"][sel], "<i2"),
-           "names": names, "nopos": int(G["nopos"][sel].sum())}
+           "names": names, "nopos": int(G["nopos"][sel].sum()),
+           "cnt": b64(G["cnt"][sel], "<i4"),
+           "vn": "\n".join(nl.node_names[i] for i in G["vnode"][sel]),
+           "on": "\n".join(nl.node_names[i] for i in G["onode"][sel]),
+           "el": "\n".join(nl.c_name[i] for i in G["elem"][sel])}
     return out, sel
 
 
