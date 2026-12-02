@@ -1,0 +1,245 @@
+# netlist_viewer
+
+RC netlist analysis for layout and process sensitivity work, with a
+self-contained 3D HTML viewer (works offline: three.js and plotly.js are
+embedded in the page).
+
+For one netlist (SPICE + .pos or DSPF) and an optional structure file:
+
+* **Elmore delay** of every driver -> sink arc, exact on RC meshes, with the
+  **contribution of every resistor and every capacitor** (heat map in 3D)
+* **Effective resistance** driver -> sink with the contribution of every
+  resistor; for power nets port -> every device pin and an IR map
+* **Capacitance by layer**: own layer / other layer / ground matrix, in fF
+  and weighted by delay (which capacitance actually costs delay), aggressor
+  nets ranked by delay cost
+* **Sensitivities**: dT/dR of every resistor, dT/dC of every capacitor,
+  per-layer elasticities and a **process ranking** (delay change at
+  +sigma of each layer's R and C, R also recomputed exactly)
+* **Neck / single-via detection**: wires with a high resistance per length
+  for their layer, vias with a high resistance or carrying the whole sink
+  current, ranked by their share of the delay
+* **Complexity / coupling metrics** of every net (portfolio chart)
+* **Version diff** of two netlists: the delay difference split exactly by
+  resistor class, by capacitance (ground layer / aggressor net) and by
+  region
+* **3D view** of the net (wires and vias) and of the structure shapes
+  (metal, via, poly ... boxes and polygons), coloured by any of the above,
+  with layer toggles, clip box, z scale and picking
+
+## Install
+
+```
+pip install numpy scipy pyyaml          # required (python 3.8+)
+pip install scikit-sparse               # optional: CHOLMOD, faster on big nets
+```
+
+Run from the source tree with `python -m netlist_viewer ...` or with the
+csh wrapper `bin/netlist_viewer` (set `NETLIST_VIEWER_PYTHON` to choose the
+interpreter).
+
+## Quick start
+
+```
+python -m netlist_viewer synth -o demo
+python -m netlist_viewer analyze demo/cell_a.spf -s demo/cell_a.struct -o demo_out
+python -m netlist_viewer diff demo/cell_a.spf demo/cell_b.sp -s demo/cell_a.struct -o demo_diff
+python -m netlist_viewer stack demo/cell_a.struct --netlist demo/cell_a.spf -o layer_map.yaml
+python -m netlist_viewer config            # every setting with its default and meaning
+```
+
+Open `demo_out/index.html` in a browser.  Each run also writes
+`summary.txt` and CSV tables (see Outputs).
+
+Options of `analyze` and `diff`:
+
+| option | meaning |
+|---|---|
+| `-s FILE` | structure file (3D shapes and the layer z stack) |
+| `-c FILE` | YAML settings (only the keys that differ from the defaults) |
+| `--net REGEX` | analyze only these nets |
+| `--view-net REGEX` | nets embedded in the 3D view (default: the `view_nets` slowest) |
+| `--bbox x1,y1,x2,y2` | 3D view region in um |
+| `--layers M1,M2,VIA1` | layers shown in 3D |
+| `--min-share 0.001` | 3D: drop resistors whose largest delay share is below this |
+| `--pos FILE` | .pos file of a SPICE netlist (default `<netlist>.pos`) |
+
+The analysis always uses whole nets: the region, layer and share filters
+only decide what is drawn (cutting a net before solving would change its
+delay).
+
+## Input formats
+
+SPICE netlist + .pos (as in netlist_cmp):
+
+```
+.SUBCKT block I ZN VSS VDD
+Rp1 ZN&p1 ZN&p2 100 $lvl=M1        node "<net>&<suffix>"; $lvl optional
+C1 ZN&p1 0 1e-17 $lvl1=M1
+C2 ZN&p1 A&3 2e-17 $lvl1=M1 $lvl2=M2
+XM1 d g s b nch L=...              instance; terminals = instance pins
+.ENDS
+N ZN&p1 0.02 0.03 M1               .pos: N <node> <x> <y> <layer>
+```
+
+DSPF:
+
+```
+*|DELIMITER #
+*LAYER_MAP
+*1 M1
+*|NET ZN 9e-17
+*|P (ZN X 0 0.1 0.2) // $lvl=1
+*|I (XM0#d XM0 d X 0 0.03 0.04) // $lvl=19
+*|S (ZN#1 0.2 0.5) // $lvl=5
+RA1 ZN#1 ZN#2 15566 $lvl=14
+C1 ZN#1 A#3 1e-17 $lvl1=5 $lvl2=7
+XM0 XM0#d XM0#g XM0#s XM0#b nmos
+```
+
+Layer attributes: a resistor reads `$lvl` or `$layer`; a capacitor reads
+`$lvl1/$lvl2` or `$layer1/$layer2` (a single `$lvl` applies to both ends).
+Without them the layers of the nodes are used.
+
+Structure file:
+
+```
+; INTERCONNECT/VIA STACK (FROM THE TECHNOLOGY FILE)...
+; z=10.22
+;  M13
+; z=7.3
+; VIA12
+; z=7.12
+; VIA12, layerx
+; z=6
+; M12, M12a, M12b
+; z=5
+; LAYERS (FROM THE TECHNOLOGY FILE)...
+layer M1 ... ID=1 ...
+conformalLayer n_gpoly_var:qwer ... ID=333 ...
+;*************** BODY ******************
+(setLayer 41
+100 20 110 30)                     rectangle x1 y1 x2 y2, z from the stack
+(setLayer 2
+200 40 220 50
+200 60 220 70)                     one rectangle per line
+(setLayer 55
+poly 2.2 3.2
+(123 20
+125 21
+123 21))                           polygon, z from 2.2 to 3.2
+(setLayer 33
+200 40 1 220 44 3)                 box x1 y1 z1 x2 y2 z2
+```
+
+A layer listed in several slabs of the stack spans all of them (VIA12
+above: 6 .. 7.3).  x/y are scaled by `struct_xy_scale` (`auto` matches the
+structure extent to the netlist extent by a power of ten), z by
+`struct_z_scale`.  Netlist layer names are matched to stack names
+directly (case-insensitive) or through `layer_map`; `stack --netlist`
+lists the matches and writes a template.
+
+## Drivers and sinks (same rules as netlist_cmp rc)
+
+| net | arcs | drivers | sinks |
+|---|---|---|---|
+| with P/N diffusion pins | `rise` / `fall` | P / N drain+source pins (held together) | gate pins, other device pins, ports |
+| input (port, gates only) | `in` | the port | gate pins, other device pins |
+| power (`power_nets`) | `power` | port | every device pin (Reff, IR map) |
+
+## The math
+
+With the drivers at 0, G the conductance matrix of the other nodes and c
+their capacitances (coupling to signal nets times `miller_factor`):
+
+```
+G v = c          v_k = Elmore delay at sink k
+G u = e_k        u_j = R_kj, transfer resistance between sink k and node j
+i_e(k) = (u_a - u_b) / R_e     current in resistor e for 1 A into sink k
+i_e(C) = (v_a - v_b) / R_e     capacitor charging current in e
+
+T_k  = sum_e R_e i_e(k) i_e(C)     delay contribution of each resistor
+     = sum_j c_j R_kj              delay contribution of each capacitor
+dT_k/dR_e = i_e(k) i_e(C)          dT_k/dc_j = R_kj
+Reff_k = u_k = sum_e R_e i_e(k)^2  dReff_k/dR_e = i_e(k)^2
+D2M_k = ln2 * m1^2 / sqrt(m2),  G m2 = c * v
+```
+
+Both splits are exact on meshes (loops of via arrays and parallel straps)
+and reduce to `sum R_i * C_downstream` on trees.  Each sink costs one
+sparse solve.  In a mesh a few resistors can have a small negative
+contribution (circulating current); they are shown grey.
+
+Process ranking: the elasticity of the delay to all resistors of a class is
+`E_R = sum_class R_e i_e(k) i_e(C) / T`, to all capacitors that touch a
+layer `E_C = sum c_j R_kj / T`; the delay change at +sigma is `E * sigma`
+(linear, first order).  For resistance the change is also recomputed
+exactly (`process_exact`).  Sigmas: `process_sigma_r`, `process_sigma_c`,
+per layer in `process_sigma`.
+
+Necks: resistance per length of each wire against the median of its layer
+over the signal nets (`neck_factor`), via resistance against the median of
+its class, and vias carrying `single_via_share` of the sink current; only
+reported when the element holds `neck_min_share` of the delay or Reff.
+With a structure file the drawn width of each wire and an estimated sheet
+resistance per layer (R * W / L) are reported too.
+
+Version diff: B - A of every matched arc (net, transition, sink) is split
+by resistor class, by capacitance category and by region tile; every split
+adds up to the difference.  It is an accounting of where the delay sits in
+A and in B, not a causal attribution.
+
+## Reading the results
+
+* **Where the delay builds up** (resistor classes): a dominant metal class
+  -> widen / strap / move to a thicker layer; a dominant via class -> more
+  cuts.  Click the 3D elements to see dT/dR of each one.
+* **Which capacitance costs delay**: capacitance far from the driver costs
+  much more than capacitance near it.  Aggressor nets with a large delay
+  cost are spacing or shielding targets (signal coupling counts up to
+  twice with opposite switching: see Miller swing in the portfolio).
+* **Neck / single-via candidates**: narrow wire pieces and single cuts on
+  the main current path.
+* **Process sensitivity**: which layer's resistance or capacitance
+  variation moves this delay most.
+* **Portfolio**: all nets by delay, coupling delay share, effective number
+  of layers / aggressors, loops, vias on the main path.
+
+## Outputs
+
+| file | content |
+|---|---|
+| `index.html` | 3D view, net report, portfolio, version diff, summary |
+| `summary.txt` | the main tables as text |
+| `arcs.csv` | every sink: Elmore, D2M, Reff, load term, Ctot |
+| `delay_by_class.csv` | delay and Reff split by resistor class (worst sink) |
+| `cap_matrix.csv` | capacitance and its delay cost by own / other layer |
+| `aggressors.csv` | coupling per neighbour net and its delay cost |
+| `top_elements.csv` | the 50 largest resistor contributions per arc |
+| `necks.csv` | neck / single-via candidates |
+| `process.csv` | per layer elasticities and delay change at +sigma |
+| `complexity.csv` | complexity and coupling metrics per net |
+| `power_pins.csv` | power nets: Reff and IR drop per device pin |
+| `diff_*.csv` | version diff: arcs, splits, net capacitances |
+
+Units: R ohm, C fF, delay ps, coordinates um.
+
+## Performance
+
+Measured on the synthetic generator (`synth --loads 1500 --seg 0.05`):
+479k nodes, 479k R, 1.0M C, 1506 nets, one net with 3000 sinks: parse 10
+s, analysis 20 s, total 40 s, HTML 9 MB.  The 3D view merges straight
+series chains into one segment (`view_merge`), keeps branch points and
+pins as nodes and embeds at most `max_view_elems` segments per net; use
+`--view-net`, `--bbox`, `--layers` and `--min-share` to look at a part of
+a big design.
+
+## Tests
+
+```
+python -m unittest discover -s tests
+```
+
+## Licenses of embedded libraries
+
+three.js (MIT) and plotly.js (MIT), see `netlist_viewer/assets/LICENSE.*`.

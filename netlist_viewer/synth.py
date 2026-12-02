@@ -1,0 +1,444 @@
+"""Synthetic test data: a small cell with a driver, a routed output net
+with loads, neighbours, power rails, a narrow wire piece, a single via
+and a loop, written as SPICE + .pos, SPF and a structure file.
+
+Variant 'b' is an edited layout (neck widened, the neighbour moved away,
+M1 resistance +10 %) for the version diff.
+"""
+
+import math
+import os
+
+# layer: (z_bottom, z_top, sheet ohm/sq, ground cap fF/um, lvl id)
+STACK = [
+    ("OD", 0.00, 0.05, 50.0, 0.00, 1),
+    ("PO", 0.05, 0.10, 8.0, 0.06, 2),
+    ("CO", 0.10, 0.20, 0.0, 0.00, 3),
+    ("M1", 0.20, 0.30, 0.25, 0.08, 4),
+    ("VIA1", 0.30, 0.40, 0.0, 0.00, 5),
+    ("M2", 0.40, 0.52, 0.20, 0.07, 6),
+    ("VIA2", 0.52, 0.64, 0.0, 0.00, 7),
+    ("M3", 0.64, 0.80, 0.12, 0.06, 8),
+]
+LAY = dict((s[0], s) for s in STACK)
+VIA_R = {"CO": 40.0, "VIA1": 18.0, "VIA2": 12.0}
+CUT = {"CO": ("PO", "M1"), "VIA1": ("M1", "M2"), "VIA2": ("M2", "M3")}
+STRUCT_ID = {"OD": 11, "PO": 12, "CO": 13, "M1": 21, "VIA1": 22, "M2": 31,
+             "VIA2": 32, "M3": 41}
+
+
+class Builder(object):
+    def __init__(self, variant, seg=0.25, loads=3):
+        self.variant = variant
+        self.seg = seg
+        self.nodes = {}       # name -> (net, x, y, layer)
+        self.cnt = {}
+        self.res = []         # (net, n1, n2, R, layer)
+        self.caps = []        # (n1, n2 or '0', C, l1, l2)
+        self.pieces = []      # (net, layer, x1, y1, x2, y2, w, n1, n2)
+        self.shapes = []      # (layer, kind, data)
+        self.insts = []       # (name, model, {term: node})
+        self.pins = {}        # node -> (inst, term)
+        self.ports = {}       # net -> node
+        self.loads = loads
+
+    def node(self, net, x, y, layer):
+        key = (net, round(x, 6), round(y, 6), layer)
+        nm = self.nodes.get(key)
+        if nm is None:
+            k = self.cnt.get(net, 0) + 1
+            self.cnt[net] = k
+            nm = "%s#%d" % (net, k)
+            self.nodes[key] = nm
+            self._info = getattr(self, "_info", {})
+            self._info[nm] = (net, x, y, layer)
+        return nm
+
+    def info(self, nm):
+        return self._info[nm]
+
+    def wire(self, net, layer, x1, y1, x2, y2, w, rmul=1.0):
+        L = math.hypot(x2 - x1, y2 - y1)
+        n = max(1, int(math.ceil(L / self.seg - 1e-9)))
+        rs = LAY[layer][3]
+        prev = self.node(net, x1, y1, layer)
+        for k in range(1, n + 1):
+            xa = x1 + (x2 - x1) * k / n
+            ya = y1 + (y2 - y1) * k / n
+            cur = self.node(net, xa, ya, layer)
+            r = rs * (L / n) / w * rmul
+            self.res.append((net, prev, cur, r, layer))
+            px, py = self.info(prev)[1:3]
+            self.pieces.append((net, layer, px, py, xa, ya, w, prev, cur))
+            prev = cur
+        if abs(x2 - x1) > abs(y2 - y1):
+            self.shapes.append((layer, "rect", (min(x1, x2), y1 - w / 2,
+                                                max(x1, x2), y1 + w / 2)))
+        else:
+            self.shapes.append((layer, "rect", (x1 - w / 2, min(y1, y2),
+                                                x1 + w / 2, max(y1, y2))))
+
+    def via(self, net, cut, x, y, ncut=1, dx=0.0):
+        lo, hi = CUT[cut]
+        a = self.node(net, x, y, lo)
+        b = self.node(net, x, y, hi)
+        for k in range(ncut):
+            ox = x + (k - (ncut - 1) / 2.0) * 0.06 if ncut > 1 else x
+            if ncut > 1:
+                # each cut between its own sub nodes: a loop through the
+                # parallel cuts
+                a2 = self.node(net, ox, y, lo)
+                b2 = self.node(net, ox, y, hi)
+                if a2 != a:
+                    self.res.append((net, a, a2, 0.05, lo))
+                if b2 != b:
+                    self.res.append((net, b, b2, 0.05, hi))
+                self.res.append((net, a2, b2, VIA_R[cut], cut))
+            else:
+                self.res.append((net, a, b, VIA_R[cut], cut))
+            self.shapes.append((cut, "box", (ox - 0.02, y - 0.02,
+                                             LAY[cut][1], ox + 0.02,
+                                             y + 0.02, LAY[cut][2])))
+        return a, b
+
+    def device(self, name, model, d, g, s, x, y):
+        """Transistor at (x, y): terminal nodes on PO (gate) and OD."""
+        nodes = {}
+        for term, net, lay, ox in (("d", d, "OD", -0.1), ("g", g, "PO", 0.0),
+                                   ("s", s, "OD", 0.1)):
+            nm = "%s#%s" % (name, term)
+            self._info = getattr(self, "_info", {})
+            self._info[nm] = (net, x + ox, y, lay)
+            self.nodes[("pin", name, term)] = nm
+            nodes[term] = nm
+            self.pins[nm] = (name, term)
+        nodes["b"] = s
+        self.insts.append((name, model, nodes))
+        self.shapes.append(("OD", "rect", (x - 0.15, y - 0.1, x + 0.15,
+                                           y + 0.1)))
+        self.shapes.append(("PO", "poly", [(x - 0.01, y - 0.15),
+                                           (x + 0.01, y - 0.15),
+                                           (x + 0.01, y + 0.15),
+                                           (x - 0.01, y + 0.15)]))
+        return nodes
+
+    def attach(self, pin, net, layer, x, y, r):
+        """Connect a device pin node to a routing node."""
+        nm = self.node(net, x, y, layer)
+        self.res.append((net, pin, nm, r, "CO" if layer == "M1" else layer))
+        return nm
+
+
+def build(variant="a", loads=3, seg=0.25):
+    b = Builder(variant, seg, loads)
+    W1, W2, W3 = 0.05, 0.05, 0.08
+    neck_w = 0.018 if variant == "a" else W2
+    m1mul = 1.0 if variant == "a" else 1.1
+    agg_y = 1.12 if variant == "a" else 1.25
+    xend = 2.5 + 2.4 * loads
+    # ---- devices -------------------------------------------------------
+    pd = b.device("XMP0", "pch", "ZN", "I", "VDD", 0.6, 1.8)
+    nd = b.device("XMN0", "nch", "ZN", "I", "VSS", 0.6, 0.2)
+    loads_xy = [2.5 + 2.4 * k for k in range(loads)]
+    gates = []
+    for k, x in enumerate(loads_xy):
+        p = b.device("XMP%d" % (k + 1), "pch", "Z%d" % k, "ZN", "VDD", x, 1.8)
+        n = b.device("XMN%d" % (k + 1), "nch", "Z%d" % k, "ZN", "VSS", x, 0.2)
+        gates.append((x, p, n))
+    ad = b.device("XMPA", "pch", "A1", "IA", "VDD", 0.9, 2.3)
+    an = b.device("XMNA", "nch", "A1", "IA", "VSS", 0.9, -0.3)
+    # ---- ZN: drains -> M1 vertical -> VIA1 -> M2 trunk -> loads ---------
+    b.attach(pd["d"], "ZN", "M1", 0.5, 1.8, 30.0)
+    b.attach(nd["d"], "ZN", "M1", 0.5, 0.2, 30.0)
+    b.wire("ZN", "M1", 0.5, 0.2, 0.5, 1.0, W1, m1mul)
+    b.wire("ZN", "M1", 0.5, 1.0, 0.5, 1.8, W1, m1mul)
+    b.via("ZN", "VIA1", 0.5, 1.0, ncut=2)
+    xs = [0.5] + loads_xy
+    for k in range(len(xs) - 1):
+        xa, xb = xs[k], xs[k + 1]
+        if k == 0:
+            xm = (xa + xb) / 2.0
+            b.wire("ZN", "M2", xa, 1.0, xm, 1.0, W2)
+            b.wire("ZN", "M2", xm, 1.0, xm + 0.25, 1.0, neck_w)
+            b.wire("ZN", "M2", xm + 0.25, 1.0, xb, 1.0, W2)
+        else:
+            b.wire("ZN", "M2", xa, 1.0, xb, 1.0, W2)
+    for k, (x, p, n) in enumerate(gates):
+        # M2 -> VIA1 -> M1 down to the gates (poly contact at y = 1.0)
+        b.via("ZN", "VIA1", x, 1.0, ncut=1 if k == 0 else 2)
+        b.wire("ZN", "M1", x, 1.0, x - 0.2, 1.0, W1, m1mul)
+        b.via("ZN", "CO", x - 0.2, 1.0)
+        b.wire("ZN", "PO", x - 0.2, 1.0, x, 1.0, 0.04)
+        b.wire("ZN", "PO", x, 1.0, x, 1.65, 0.02)
+        b.wire("ZN", "PO", x, 1.0, x, 0.35, 0.02)
+        b.res.append(("ZN", b.node("ZN", x, 1.65, "PO"), p["g"], 5.0, "PO"))
+        b.res.append(("ZN", b.node("ZN", x, 0.35, "PO"), n["g"], 5.0, "PO"))
+    # M3 strap over the trunk (loop) and the port
+    x0, x1 = loads_xy[0], loads_xy[-1]
+    b.via("ZN", "VIA2", x0, 1.0)
+    b.via("ZN", "VIA2", x1, 1.0)
+    b.wire("ZN", "M3", x0, 1.0, x1, 1.0, W3)
+    b.wire("ZN", "M3", x1, 1.0, xend + 0.6, 1.0, W3)
+    b.ports["ZN"] = b.node("ZN", xend + 0.6, 1.0, "M3")
+    # ---- input net I: port -> M1 -> CO -> poly gates -------------------
+    b.wire("I", "M1", -0.4, 1.0, 0.3, 1.0, W1)
+    b.via("I", "CO", 0.3, 1.0)
+    b.wire("I", "PO", 0.3, 1.0, 0.6, 1.0, 0.04)
+    b.wire("I", "PO", 0.6, 1.0, 0.6, 1.65, 0.02)
+    b.wire("I", "PO", 0.6, 1.0, 0.6, 0.35, 0.02)
+    b.res.append(("I", b.node("I", 0.6, 1.65, "PO"), pd["g"], 5.0, "PO"))
+    b.res.append(("I", b.node("I", 0.6, 0.35, "PO"), nd["g"], 5.0, "PO"))
+    b.ports["I"] = b.node("I", -0.4, 1.0, "M1")
+    # ---- aggressor A1 parallel to the ZN trunk on M2 -------------------
+    b.attach(ad["d"], "A1", "M1", 1.0, 2.3, 30.0)
+    b.attach(an["d"], "A1", "M1", 1.0, -0.3, 30.0)
+    b.wire("A1", "M1", 1.0, -0.3, 1.0, agg_y, W1)
+    b.wire("A1", "M1", 1.0, agg_y, 1.0, 2.3, W1)
+    b.via("A1", "VIA1", 1.0, agg_y)
+    b.wire("A1", "M2", 1.0, agg_y, xend - 1.0, agg_y, W2)
+    b.ports["A1"] = b.node("A1", xend - 1.0, agg_y, "M2")
+    b.wire("IA", "M1", 0.7, -0.6, 0.9, -0.6, W1)
+    b.res.append(("IA", b.node("IA", 0.9, -0.6, "M1"), an["g"], 20.0, "CO"))
+    b.res.append(("IA", b.node("IA", 0.7, -0.6, "M1"), ad["g"], 60.0, "CO"))
+    b.ports["IA"] = b.node("IA", 0.7, -0.6, "M1")
+    # ---- outputs of the loads (short stubs to ports) -------------------
+    for k, (x, p, n) in enumerate(gates):
+        net = "Z%d" % k
+        b.attach(p["d"], net, "M1", x + 0.3, 1.8, 30.0)
+        b.attach(n["d"], net, "M1", x + 0.3, 0.2, 30.0)
+        b.wire(net, "M1", x + 0.3, 0.2, x + 0.3, 1.8, W1)
+        b.ports[net] = b.node(net, x + 0.3, 1.8, "M1")
+    # ---- power rails ---------------------------------------------------
+    for net, y, devs in (("VDD", 2.0, "p"), ("VSS", 0.0, "n")):
+        xs_att = []
+        for inst, model, nodes in b.insts:
+            if (model == "pch") == (devs == "p"):
+                xs_att.append((b.info(nodes["s"])[1], nodes["s"]))
+        pts = sorted(set([-0.4, xend + 0.6] + [x for x, _ in xs_att]))
+        for xa, xb in zip(pts[:-1], pts[1:]):
+            b.wire(net, "M1", xa, y, xb, y, 0.12)
+        for x, pin in xs_att:
+            b.attach(pin, net, "M1", x, y, 25.0)
+        b.ports[net] = b.node(net, -0.4, y, "M1")
+    # ---- capacitances ----------------------------------------------------
+    for (net, lay, xa, ya, xb, yb, w, n1, n2) in b.pieces:
+        L = math.hypot(xb - xa, yb - ya)
+        cg = LAY[lay][4] * L * 1e-15
+        if cg > 0:
+            b.caps.append((n1, "0", cg / 2, lay, None))
+            b.caps.append((n2, "0", cg / 2, lay, None))
+    P = b.pieces
+    cell = 0.5
+    grid = {}
+    for i, pc in enumerate(P):
+        x0, x1 = min(pc[2], pc[4]), max(pc[2], pc[4])
+        y0, y1 = min(pc[3], pc[5]), max(pc[3], pc[5])
+        for gx in range(int(math.floor(x0 / cell)), int(math.floor(x1 / cell)) + 1):
+            for gy in range(int(math.floor(y0 / cell)), int(math.floor(y1 / cell)) + 1):
+                grid.setdefault((gx, gy), []).append(i)
+    done = set()
+    for (gx, gy), members in grid.items():
+        cand = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                cand += grid.get((gx + dx, gy + dy), [])
+        cand = sorted(set(cand))
+        for i in members:
+            ni, li, xa, ya, xb, yb, wi = P[i][:7]
+            for j in cand:
+                if j <= i or (i, j) in done:
+                    continue
+                nj, lj, xc, yc, xd, yd, wj = P[j][:7]
+                if ni == nj:
+                    continue
+                done.add((i, j))
+                if li == lj:
+                    cc = _parallel(xa, ya, xb, yb, xc, yc, xd, yd, wi, wj)
+                    if cc > 0:
+                        b.caps.append((P[i][7], P[j][8], cc * 1e-15, li, lj))
+                elif abs(LAY[li][1] - LAY[lj][1]) < 0.5 and \
+                        LAY[li][3] > 0 and LAY[lj][3] > 0 and \
+                        LAY[lj][0] != "OD":
+                    cc = _cross(xa, ya, xb, yb, xc, yc, xd, yd)
+                    if cc > 0:
+                        b.caps.append((P[i][7], P[j][7], cc * 1e-15, li, lj))
+    return b
+
+
+def _parallel(xa, ya, xb, yb, xc, yc, xd, yd, wi, wj):
+    """Sidewall coupling of two parallel pieces (fF)."""
+    if abs(ya - yb) < 1e-9 and abs(yc - yd) < 1e-9:
+        s = abs(ya - yc) - (wi + wj) / 2
+        ov = min(max(xa, xb), max(xc, xd)) - max(min(xa, xb), min(xc, xd))
+    elif abs(xa - xb) < 1e-9 and abs(xc - xd) < 1e-9:
+        s = abs(xa - xc) - (wi + wj) / 2
+        ov = min(max(ya, yb), max(yc, yd)) - max(min(ya, yb), min(yc, yd))
+    else:
+        return 0.0
+    if ov <= 0 or s <= 0.005 or s > 0.4:
+        return 0.0
+    return 0.012 * ov / s
+
+
+def _cross(xa, ya, xb, yb, xc, yc, xd, yd):
+    """Crossing of a horizontal and a vertical piece on adjacent layers."""
+    h1 = abs(ya - yb) < 1e-9
+    h2 = abs(yc - yd) < 1e-9
+    if h1 == h2:
+        return 0.0
+    if not h1:
+        xa, ya, xb, yb, xc, yc, xd, yd = xc, yc, xd, yd, xa, ya, xb, yb
+    if min(xa, xb) <= xc <= max(xa, xb) and min(yc, yd) <= ya <= max(yc, yd):
+        return 0.01
+    return 0.0
+
+
+def write(b, outdir, name="cell", struct_unit=0.001):
+    if not os.path.isdir(outdir):
+        os.makedirs(outdir)
+    lvl = dict((s[0], s[5]) for s in STACK)
+    nets = []
+    for nm, info in sorted(b._info.items()):
+        if info[0] not in nets:
+            nets.append(info[0])
+    ports = sorted(b.ports)
+    by_net = dict((n, []) for n in nets)
+    for nm, info in b._info.items():
+        by_net[info[0]].append(nm)
+    res_by_net = dict((n, []) for n in nets)
+    for r in b.res:
+        res_by_net[r[0]].append(r)
+    cap_by_net = dict((n, []) for n in nets)
+    for c in b.caps:
+        cap_by_net[b.info(c[0])[0]].append(c)
+    # ---- SPF -------------------------------------------------------------
+    p = os.path.join(outdir, name + ".spf")
+    with open(p, "w") as f:
+        f.write("*|DSPF 1.3\n*|DESIGN \"%s\"\n*|DELIMITER #\n"
+                "*|GROUND_NET 0\n" % name)
+        f.write("*LAYER_MAP\n")
+        for s in STACK:
+            f.write("*%d %s\n" % (s[5], s[0]))
+        f.write("\n.SUBCKT %s %s\n" % (name, " ".join(ports)))
+        rk = ck = 0
+        for net in nets:
+            ctot = sum(c[2] for c in cap_by_net[net])
+            f.write("\n*|NET %s %.6g\n" % (net, ctot))
+            for nm in sorted(by_net[net]):
+                _, x, y, lay = b.info(nm)
+                if nm in b.pins:
+                    inst, term = b.pins[nm]
+                    f.write("*|I (%s %s %s B 0 %.4f %.4f) // $lvl=%d\n" % (
+                        nm, inst, term, x, y, lvl[lay]))
+                elif b.ports.get(net) == nm:
+                    f.write("*|P (%s B 0 %.4f %.4f) // $lvl=%d\n" % (
+                        net, x, y, lvl[lay]))
+                else:
+                    f.write("*|S (%s %.4f %.4f) // $lvl=%d\n" % (
+                        nm, x, y, lvl[lay]))
+            for (_, n1, n2, r, lay) in res_by_net[net]:
+                rk += 1
+                f.write("R%d %s %s %.6g $lvl=%d\n" % (
+                    rk, _spf(b, n1), _spf(b, n2), r, lvl[lay]))
+            for (n1, n2, c, l1, l2) in cap_by_net[net]:
+                ck += 1
+                if n2 == "0":
+                    f.write("C%d %s 0 %.6g $lvl1=%d\n" % (
+                        ck, _spf(b, n1), c, lvl[l1]))
+                else:
+                    f.write("C%d %s %s %.6g $lvl1=%d $lvl2=%d\n" % (
+                        ck, _spf(b, n1), _spf(b, n2), c, lvl[l1], lvl[l2]))
+        f.write("\n* Instance Section\n")
+        for inst, model, nodes in b.insts:
+            f.write("%s %s %s %s %s %s\n" % (
+                inst, nodes["d"], nodes["g"], nodes["s"],
+                _spf(b, nodes["b"]), model))
+        f.write(".ENDS\n")
+    # ---- SPICE + .pos ----------------------------------------------------
+    p = os.path.join(outdir, name + ".sp")
+
+    def sp(nm):
+        if nm == "0" or nm not in b._info:
+            return nm
+        net = b.info(nm)[0]
+        if nm in b.pins:
+            return "%s&%s_%s" % (net, b.pins[nm][0], b.pins[nm][1])
+        if b.ports.get(net) == nm:
+            return net
+        return nm.replace("#", "&")
+    with open(p, "w") as f:
+        f.write("* synthetic %s\n.SUBCKT %s %s\n" % (name, name,
+                                                     " ".join(ports)))
+        rk = ck = 0
+        for net in nets:
+            for (_, n1, n2, r, lay) in res_by_net[net]:
+                rk += 1
+                f.write("R%d %s %s %.6g $lvl=%s\n" % (rk, sp(n1), sp(n2), r,
+                                                      lay))
+        for net in nets:
+            for (n1, n2, c, l1, l2) in cap_by_net[net]:
+                ck += 1
+                if n2 == "0":
+                    f.write("C%d %s 0 %.6g $lvl1=%s\n" % (ck, sp(n1), c, l1))
+                else:
+                    f.write("C%d %s %s %.6g $lvl1=%s $lvl2=%s\n" % (
+                        ck, sp(n1), sp(n2), c, l1, l2))
+        for inst, model, nodes in b.insts:
+            f.write("%s %s %s %s %s %s L=0.02u\n" % (
+                inst, sp(nodes["d"]), sp(nodes["g"]), sp(nodes["s"]),
+                nodes["b"], model))
+        f.write(".ENDS\n")
+    with open(os.path.join(outdir, name + ".pos"), "w") as f:
+        for nm, (net, x, y, lay) in sorted(b._info.items()):
+            f.write("N %s %.4f %.4f %s\n" % (sp(nm), x, y, lay))
+    # ---- structure file --------------------------------------------------
+    s = 1.0 / struct_unit
+    with open(os.path.join(outdir, name + ".struct"), "w") as f:
+        f.write("; synthetic structure file\n")
+        f.write("; INTERCONNECT/VIA STACK (FROM THE TECHNOLOGY FILE)...\n")
+        # top down: z boundaries and the layers in each slab
+        for st in reversed(STACK):
+            f.write("; z=%g\n;  %s\n" % (st[2], st[0]))
+        f.write("; z=0\n;\n")
+        f.write("; LAYERS (FROM THE TECHNOLOGY FILE)...\n")
+        for st in STACK:
+            kind = "layer" if st[0] not in VIA_R else "viaLayer"
+            f.write("%s %s thickness=%g ID=%d color=auto\n" % (
+                kind, st[0], st[2] - st[1], STRUCT_ID[st[0]]))
+        f.write(";*************** BODY ******************\n")
+        for lay, kind, data in b.shapes:
+            lid = STRUCT_ID[lay]
+            if kind == "rect":
+                f.write("(setLayer %d\n%d %d %d %d)\n\n" % (
+                    lid, round(data[0] * s), round(data[1] * s),
+                    round(data[2] * s), round(data[3] * s)))
+            elif kind == "box":
+                f.write("(setLayer %d\n%d %d %g %d %d %g)\n\n" % (
+                    lid, round(data[0] * s), round(data[1] * s), data[2],
+                    round(data[3] * s), round(data[4] * s), data[5]))
+            else:
+                z0, z1 = LAY[lay][1], LAY[lay][2]
+                pts = "\n".join("%d %d" % (round(x * s), round(y * s))
+                                for x, y in data)
+                f.write("(setLayer %d\npoly %g %g\n(%s))\n\n" % (
+                    lid, z0, z1, pts))
+    with open(os.path.join(outdir, name + "_cfg.yaml"), "w") as f:
+        f.write("# settings for the synthetic cell (only non-defaults)\n"
+                "struct_xy_scale: %g\n" % struct_unit)
+
+
+def _spf(b, nm):
+    if nm == "0" or nm not in b._info:
+        return nm
+    net = b.info(nm)[0]
+    if b.ports.get(net) == nm:
+        return net
+    return nm
+
+
+def make(outdir, loads=3, seg=0.25):
+    for v in ("a", "b"):
+        b = build(v, loads=loads, seg=seg)
+        write(b, outdir, "cell_" + v)
+    return [os.path.join(outdir, "cell_%s.%s" % (v, e))
+            for v in ("a", "b") for e in ("sp", "spf", "struct")]

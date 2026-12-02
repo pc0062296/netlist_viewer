@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@@TITLE@@</title>
+<style>
+@@CSS@@
+</style>
+</head>
+<body class="viz-root">
+<header id="top">
+  <div class="brand">@@TITLE@@</div>
+  <nav id="tabs">
+    <button data-tab="t3d" class="on">3D view</button>
+    <button data-tab="trep">Net report</button>
+    <button data-tab="tport">Portfolio</button>
+    <button data-tab="tdiff" id="tab-diff-btn">Version diff</button>
+    <button data-tab="tsum">Summary</button>
+  </nav>
+  <div class="spacer"></div>
+  <label class="theme">Theme
+    <select id="theme-sel">
+      <option value="auto">auto</option>
+      <option value="light">light</option>
+      <option value="dark">dark</option>
+    </select>
+  </label>
+</header>
+
+<section id="t3d" class="tab on">
+  <aside id="side">
+    <div class="grp">
+      <label>Dataset <select id="sel-ds"></select></label>
+      <label>Net <select id="sel-net"></select></label>
+      <label>Arc <select id="sel-arc"></select></label>
+      <label>Sink <select id="sel-sink"></select></label>
+    </div>
+    <div class="grp">
+      <label>Colour wires by <select id="sel-metric"></select></label>
+      <label>Colour nodes by <select id="sel-nmetric"></select></label>
+      <div class="row">
+        <label><input type="radio" name="scale" value="lin" checked> linear</label>
+        <label><input type="radio" name="scale" value="log"> log</label>
+      </div>
+      <label>Hide below <span id="thr-v">0%</span> of max
+        <input type="range" id="thr" min="0" max="50" step="0.5" value="0"></label>
+      <label>Colour max at <span id="cmax-v">100%</span>
+        <input type="range" id="cmax" min="5" max="100" step="1" value="100"></label>
+    </div>
+    <div class="grp">
+      <div class="row wrap">
+        <label><input type="checkbox" id="show-el" checked> wires/vias</label>
+        <label><input type="checkbox" id="show-nodes"> nodes</label>
+        <label><input type="checkbox" id="show-pins" checked> drivers/sinks</label>
+        <label><input type="checkbox" id="show-st" checked> structure</label>
+      </div>
+      <label>Structure colour <select id="st-mode">
+        <option value="heat">heat of this net (others grey)</option>
+        <option value="layer">grey by layer</option>
+      </select></label>
+      <label>Structure opacity <span id="st-op-v">0.25</span>
+        <input type="range" id="st-op" min="0.02" max="1" step="0.01" value="0.25"></label>
+      <label>Z scale <span id="zs-v">1</span>
+        <input type="range" id="zs" min="0" max="2" step="0.02" value="0.7"></label>
+      <label>Wire width x<span id="ws-v">1</span>
+        <input type="range" id="ws" min="-1" max="1" step="0.02" value="0"></label>
+    </div>
+    <div class="grp">
+      <div class="ghead">Clip box (um)</div>
+      <div id="clip"></div>
+      <button id="clip-reset">reset clip</button>
+    </div>
+    <div class="grp">
+      <div class="ghead">Layers <button id="lay-all" class="mini">all</button>
+        <button id="lay-none" class="mini">none</button></div>
+      <div id="layers"></div>
+    </div>
+    <div class="grp">
+      <div class="row wrap">
+        <button id="v-iso">3D</button><button id="v-top">top</button>
+        <button id="v-front">front</button><button id="v-side">side</button>
+      </div>
+    </div>
+  </aside>
+  <div id="view-wrap">
+    <div id="view3d"></div>
+    <div id="legend"></div>
+    <div id="hover" class="tip"></div>
+    <div id="info"></div>
+    <div id="msg"></div>
+  </div>
+</section>
+
+<section id="trep" class="tab">
+  <div class="bar">
+    <label>Dataset <select id="r-ds"></select></label>
+    <label>Net <select id="r-net"></select></label>
+    <label>Arc <select id="r-arc"></select></label>
+    <label>Sink <select id="r-sink"></select></label>
+  </div>
+  <div id="r-tiles" class="tiles"></div>
+  <div id="r-body"></div>
+</section>
+
+<section id="tport" class="tab">
+  <div class="bar">
+    <label>Dataset <select id="p-ds"></select></label>
+    <label>x <select id="p-x"></select></label>
+    <label>y <select id="p-y"></select></label>
+    <label>size <select id="p-s"></select></label>
+    <label>colour <select id="p-c"></select></label>
+  </div>
+  <div class="card"><div id="p-plot" class="plot tall"></div></div>
+  <div class="card"><div class="ctitle">All nets (click a header to sort,
+    a row to open its report)</div><div id="p-table" class="tblwrap"></div></div>
+  <div class="card"><div class="ctitle">Power nets</div>
+    <div id="p-power" class="tblwrap"></div></div>
+</section>
+
+<section id="tdiff" class="tab">
+  <div class="bar">
+    <label>Arc <select id="d-arc"></select></label>
+  </div>
+  <div id="d-body"></div>
+</section>
+
+<section id="tsum" class="tab">
+  <div id="s-body"></div>
+</section>
+
+<script>
+@@THREE@@
+</script>
+<script>
+@@PLOTLY@@
+</script>
+<script id="nlv-data" type="application/json">@@DATA@@</script>
+<script>
+@@APP@@
+</script>
+</body>
+</html>

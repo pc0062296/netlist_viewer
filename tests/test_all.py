@@ -1,0 +1,344 @@
+"""Unit tests: python -m unittest discover -s tests"""
+
+import io
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+
+from netlist_viewer import config, synth  # noqa: E402
+from netlist_viewer.analysis import Solved, analyze_netlist  # noqa: E402
+from netlist_viewer.cli import main  # noqa: E402
+from netlist_viewer.diff import diff_runs  # noqa: E402
+from netlist_viewer.layers import Layers, ResClasses  # noqa: E402
+from netlist_viewer.netlist import read_netlist, spice_number  # noqa: E402
+from netlist_viewer.structure import read_structure  # noqa: E402
+
+USER_STRUCT = """\
+; INTERCONNECT/VIA STACK (FROM THE TECHNOLOGY FILE)...
+; z=10.22
+;  M13
+; z=7.3
+; VIA12
+; z=7.12
+; VIA12, layerx
+; z=6
+; M12, M12a. M12b, xxx
+; z=5
+; LAYERS (FROM THE TECHNOLOGY FILE)...
+layer M13 ... ID=41 ...
+layer M12 ... ID=2 ...
+conformalLayer n_gpoly_var:qwer ... ID=333 ...
+layer VIA12 ... ID=55 ...
+layer layerx ... ID=33 ...
+;*************** BODY ******************
+(setLayer 41
+100 20 110 30)
+
+(setLayer 2
+200 40 220 50
+200 60 220 70
+220 100 220 110)
+
+(setLayer 55
+poly 2.2 3.2
+(123 20
+125 21
+123 21))
+
+(setLayer 33
+200 40 1 220 44 3)
+"""
+
+MESH_SPF = """\
+*|DSPF 1.3
+*|DELIMITER #
+*LAYER_MAP
+*1 M1
+*2 VIA1
+*3 M2
+.SUBCKT t IN OUT
+*|NET N 0
+*|P (N I 0 0 0) // $lvl=1
+*|I (XL#g XL g I 0 4 0) // $lvl=1
+*|I (XL2#g XL2 g I 0 2 2) // $lvl=1
+*|S (N#1 1 0) // $lvl=1
+*|S (N#2 2 0) // $lvl=1
+*|S (N#3 3 0) // $lvl=1
+*|S (N#4 1 1) // $lvl=3
+*|S (N#5 2 1) // $lvl=3
+*|S (N#6 3 1) // $lvl=3
+R1 N N#1 10 $lvl=1
+R2 N#1 N#2 12 $lvl=1
+R3 N#2 N#3 7 $lvl=1
+R4 N#3 XL#g 5 $lvl=1
+R5 N#1 N#4 20 $lvl=2
+R6 N#4 N#5 3 $lvl=3
+R7 N#5 N#6 4 $lvl=3
+R8 N#6 N#3 25 $lvl=2
+R9 N#5 N#2 30 $lvl=2
+R10 N#5 XL2#g 9 $lvl=3
+C1 N#1 0 1e-15 $lvl1=1
+C2 N#2 0 2e-15 $lvl1=1
+C3 N#3 0 1.5e-15 $lvl1=1
+C4 N#4 A#1 0.7e-15 $lvl1=3 $lvl2=3
+C5 N#6 0 0.4e-15 $lvl1=3
+C6 XL#g 0 3e-15 $lvl1=1
+C7 XL2#g VDD 1e-15 $lvl1=1 $lvl2=1
+*|NET A 0
+*|P (A I 0 0 5) // $lvl=3
+*|S (A#1 1 1.1) // $lvl=3
+R11 A A#1 50 $lvl=3
+XL XL#d XL#g XL#s XL#b nch
+XL2 XL2#d XL2#g XL2#s XL2#b nch
+.ENDS
+"""
+
+
+def _write(d, name, text):
+    p = os.path.join(d, name)
+    with io.open(p, "w") as f:
+        f.write(text)
+    return p
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="nlv_test_")
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+
+class TestNumbers(unittest.TestCase):
+    def test_spice_number(self):
+        self.assertAlmostEqual(spice_number("1.5k"), 1500.0)
+        self.assertAlmostEqual(spice_number("2meg"), 2e6)
+        self.assertAlmostEqual(spice_number("3f"), 3e-15)
+        self.assertAlmostEqual(spice_number("1e-15F"), 1e-15)
+        self.assertAlmostEqual(spice_number("10"), 10.0)
+
+
+class TestStructure(Tmp):
+    def test_user_example(self):
+        st = read_structure(_write(self.d, "s.txt", USER_STRUCT))
+        self.assertEqual(st.stack["M13"], (7.3, 10.22))
+        # VIA12 is listed in two slabs: it spans both
+        self.assertEqual(st.stack["VIA12"], (6.0, 7.3))
+        self.assertEqual(st.stack["layerx"], (6.0, 7.12))
+        self.assertEqual(st.stack["M12b"], (5.0, 6.0))
+        self.assertEqual(st.layer_name[333], "n_gpoly_var:qwer")
+        self.assertEqual(list(st.b_lid), [41, 2, 2, 2, 33])
+        self.assertEqual(len(st.polys), 1)
+        self.assertEqual(st.polys[0][1:3], (2.2, 3.2))
+        sh = st.shapes()
+        # rectangle on M13 takes its z from the stack, the box its own z
+        self.assertAlmostEqual(sh["z1"][0], 7.3)
+        self.assertAlmostEqual(sh["z2"][0], 10.22)
+        self.assertAlmostEqual(sh["z1"][4], 1.0)
+        self.assertAlmostEqual(sh["z2"][4], 3.0)
+        self.assertEqual(st.warnings, [])
+
+
+def _analyze(path, cfg):
+    nl = read_netlist(path, cfg)
+    layers = Layers([nl], cfg)
+    rc = ResClasses(nl, layers)
+    res, _ = analyze_netlist(nl, layers, rc, cfg)
+    return {"nl": nl, "layers": layers, "rc": rc, "results": res}
+
+
+class TestMeshMath(Tmp):
+    def setUp(self):
+        Tmp.setUp(self)
+        self.cfg = config.load()
+        self.run = _analyze(_write(self.d, "m.spf", MESH_SPF), self.cfg)
+        self.net = [r for r in self.run["results"] if r.name == "N"][0]
+
+    def test_decompositions_add_up(self):
+        a = self.net.arcs[0]
+        self.assertEqual(a.trans, "in")
+        self.assertTrue(self.net.graph.loops() >= 2)
+        for k, d in a.details.items():
+            self.assertAlmostEqual(d.contrib_r.sum() / d.T, 1.0, places=10)
+            self.assertAlmostEqual(d.contrib_c.sum() / d.T, 1.0, places=10)
+            self.assertAlmostEqual(d.reff_r.sum() / d.reff, 1.0, places=10)
+
+    def test_against_dense_solution(self):
+        ng = self.net.graph
+        a = self.net.arcs[0]
+        n = ng.n
+        G = np.zeros((n, n))
+        for p, q, g in zip(ng.e_a, ng.e_b, ng.e_g):
+            G[p, p] += g
+            G[q, q] += g
+            G[p, q] -= g
+            G[q, p] -= g
+        keep = [i for i in range(n) if i not in set(a.arc.drivers)]
+        c = ng.node_cap(1.0)
+        v = np.zeros(n)
+        v[keep] = np.linalg.solve(G[np.ix_(keep, keep)], c[keep])
+        for k, node in enumerate(a.sink_nodes):
+            self.assertAlmostEqual(a.T[k] / v[node], 1.0, places=10)
+            u = np.zeros(n)
+            e = np.zeros(n)
+            e[node] = 1.0
+            u[keep] = np.linalg.solve(G[np.ix_(keep, keep)], e[keep])
+            self.assertAlmostEqual(a.reff[k] / u[node], 1.0, places=10)
+
+    def test_sensitivity_matches_finite_difference(self):
+        ng = self.net.graph
+        a = self.net.arcs[0]
+        d = a.details[a.worst]
+        c = ng.node_cap(1.0)
+        node = a.sink_nodes[a.worst]
+        for e in range(len(ng.e_r)):
+            h = 1e-6
+            scale = np.ones(len(ng.e_r))
+            scale[e] += h
+            v = Solved(ng, a.arc.drivers, r_scale=scale).potentials(c)
+            fd = (v[node] - d.T) / (h * ng.e_r[e])
+            exact = d.contrib_r[e] / ng.e_r[e]
+            self.assertAlmostEqual(fd, exact, delta=1e-5 * abs(d.T) / ng.e_r[e]
+                                   + 1e-9 * abs(exact))
+
+    def test_tree_formula(self):
+        # single chain: T = sum_i R_i * C_downstream(i)
+        text = MESH_SPF.split("R5 ")[0] + "R4b XL#g N#9 1 $lvl=1\n" \
+            "C1 N#1 0 1e-15 $lvl1=1\nC6 XL#g 0 3e-15 $lvl1=1\n" \
+            "XL XL#d XL#g XL#s XL#b nch\n.ENDS\n"
+        run = _analyze(_write(self.d, "t.spf", text), self.cfg)
+        net = [r for r in run["results"] if r.name == "N"][0]
+        a = net.arcs[0]
+        k = a.sink_names.index("XL:g")
+        T = 10 * 4e-15 + 12 * 3e-15 + 7 * 3e-15 + 5 * 3e-15
+        self.assertAlmostEqual(a.T[k] / T, 1.0, places=10)
+
+    def test_miller_and_power_coupling(self):
+        cfg = config.load()
+        cfg["miller_factor"] = 2.0
+        run2 = _analyze(_write(self.d, "m2.spf", MESH_SPF), cfg)
+        net2 = [r for r in run2["results"] if r.name == "N"][0]
+        g = self.net.graph
+        kinds = sorted(set(int(k) for k in g.cap_kind))
+        self.assertEqual(kinds, [0, 1, 2])
+        # only the signal coupling (to A) grows with the Miller factor
+        t1 = self.net.arcs[0].T
+        t2 = net2.arcs[0].T
+        self.assertTrue(np.all(t2 > t1))
+
+
+class TestFormatsAndDiff(Tmp):
+    def setUp(self):
+        Tmp.setUp(self)
+        synth.make(self.d)
+        self.cfg = config.load()
+
+    def test_spice_equals_spf(self):
+        ra = _analyze(os.path.join(self.d, "cell_a.spf"), self.cfg)
+        rb = _analyze(os.path.join(self.d, "cell_a.sp"), self.cfg)
+        ta = dict((r.name, r) for r in ra["results"])
+        tb = dict((r.name, r) for r in rb["results"])
+        self.assertEqual(sorted(ta), sorted(tb))
+        for name in ta:
+            for x, y in zip(ta[name].arcs, tb[name].arcs):
+                self.assertEqual(x.trans, y.trans)
+                self.assertEqual(x.sink_names, y.sink_names)
+                np.testing.assert_allclose(x.T, y.T, rtol=1e-9)
+
+    def test_neck_found(self):
+        ra = _analyze(os.path.join(self.d, "cell_a.spf"), self.cfg)
+        zn = [r for r in ra["results"] if r.name == "ZN"][0]
+        kinds = [(n["class"], n["kind"]) for n in zn.necks]
+        self.assertIn(("M2", "narrow_wire"), kinds)
+        # the widened version has no narrow M2 wire
+        rb = _analyze(os.path.join(self.d, "cell_b.spf"), self.cfg)
+        zb = [r for r in rb["results"] if r.name == "ZN"][0]
+        self.assertNotIn(("M2", "narrow_wire"),
+                         [(n["class"], n["kind"]) for n in zb.necks])
+
+    def test_process_exact_close_to_linear(self):
+        ra = _analyze(os.path.join(self.d, "cell_a.spf"), self.cfg)
+        zn = [r for r in ra["results"] if r.name == "ZN"][0]
+        rows = zn.process["rise"]
+        self.assertTrue(rows)
+        for r in rows:
+            if r["what"] == "R" and r["dT_exact_pct"] is not None:
+                self.assertAlmostEqual(r["dT_exact_pct"], r["dT_lin_pct"],
+                                       delta=0.1 * abs(r["dT_lin_pct"]) +
+                                       1e-6)
+
+    def test_diff_splits_add_up(self):
+        ra = _analyze(os.path.join(self.d, "cell_a.spf"), self.cfg)
+        rb = _analyze(os.path.join(self.d, "cell_b.sp"), self.cfg)
+        d = diff_runs(ra, rb, self.cfg)
+        self.assertTrue(d["arcs"])
+        top = d["arcs"][0]
+        self.assertLess(top.dT, 0)          # B is faster
+        for arc in d["arcs"]:
+            sr = sum(r[3] for r in arc.by_rclass)
+            sc = sum(r[3] for r in arc.by_cap)
+            self.assertAlmostEqual(sr, arc.dT, delta=1e-9 * abs(arc.T_a) +
+                                   1e-24)
+            self.assertAlmostEqual(sc, arc.dT, delta=1e-9 * abs(arc.T_a) +
+                                   1e-24)
+            t = arc.tiles
+            st = t["dr"].sum() + t["unplaced_r"]
+            self.assertAlmostEqual(st, arc.dT, delta=1e-9 * abs(arc.T_a) +
+                                   1e-24)
+        # ZN got faster mostly because the neighbour A1 moved away
+        zn = [a for a in d["arcs"] if a.net == "ZN"][0]
+        self.assertEqual(zn.by_cap[0][0], "cc:A1")
+
+
+class TestCommandLine(Tmp):
+    def test_analyze_and_diff(self):
+        synth.make(self.d)
+        a = os.path.join(self.d, "cell_a.spf")
+        b = os.path.join(self.d, "cell_b.sp")
+        s = os.path.join(self.d, "cell_a.struct")
+        out = os.path.join(self.d, "out")
+        self.assertEqual(main(["analyze", a, "-s", s, "-o", out]), 0)
+        self.assertEqual(main(["diff", a, b, "-s", s, "-o", out + "2",
+                               "--bbox", "0,0,6,2"]), 0)
+        for o in (out, out + "2"):
+            with io.open(os.path.join(o, "index.html"), "rb") as f:
+                data = f.read()
+            self.assertTrue(len(data) > 100000)
+            self.assertEqual(data.decode("ascii").count("@@DATA@@"), 0)
+            for name in ("summary.txt",):
+                self.assertTrue(os.path.exists(os.path.join(o, name)))
+
+    def test_stack_command(self):
+        p = _write(self.d, "s.txt", USER_STRUCT)
+        self.assertEqual(main(["stack", p]), 0)
+
+
+class TestAscii(unittest.TestCase):
+    def test_sources_are_ascii(self):
+        bad = []
+        for base, _, files in os.walk(ROOT):
+            if ".git" in base:
+                continue
+            for f in files:
+                if f.endswith((".py", ".js", ".css", ".html", ".md", ".txt",
+                               ".yaml", ".csh")) or f == "netlist_viewer":
+                    p = os.path.join(base, f)
+                    with io.open(p, "rb") as fh:
+                        data = fh.read()
+                    try:
+                        data.decode("ascii")
+                    except UnicodeDecodeError:
+                        bad.append(p)
+        self.assertEqual(bad, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

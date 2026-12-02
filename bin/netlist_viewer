@@ -1,0 +1,29 @@
+#!/bin/csh -f
+# netlist_viewer wrapper: runs the package from this source tree.
+# NETLIST_VIEWER_PYTHON selects the interpreter (python 3.8+ with numpy,
+# scipy and pyyaml); default: python3 on the PATH.
+
+set here = `dirname $0`
+set root = `cd $here/.. && pwd`
+if ( $?NETLIST_VIEWER_PYTHON ) then
+    set py = "$NETLIST_VIEWER_PYTHON"
+else
+    set py = python3
+endif
+set found = 0
+which "$py" >& /dev/null
+if ( $status == 0 ) set found = 1
+if ( ! $found ) then
+    if ( -X "$py" ) set found = 1
+endif
+if ( ! $found ) then
+    echo "netlist_viewer: python interpreter '$py' not found" >> /dev/stderr
+    echo "netlist_viewer: set NETLIST_VIEWER_PYTHON to a python 3.8+ with numpy, scipy and pyyaml" >> /dev/stderr
+    exit 2
+endif
+if ( $?PYTHONPATH ) then
+    setenv PYTHONPATH "${root}:${PYTHONPATH}"
+else
+    setenv PYTHONPATH "${root}"
+endif
+exec "$py" -m netlist_viewer $argv:q
