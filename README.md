@@ -148,6 +148,28 @@ structure extent to the netlist extent by a power of ten), z by
 directly (case-insensitive) or through `layer_map`; `stack --netlist`
 lists the matches and writes a template.
 
+## The 3D view
+
+The side panel has collapsible sections; each header shows its current
+state.
+
+| section | what it does |
+|---|---|
+| Focus | dataset, the net coloured by the analysis, its arc and sink |
+| Show | switches: R network, C coupling (sticks from the victim node to the aggressor node), C to ground (dots on the wires), nodes, drivers / sinks, structure |
+| Nets | every net embedded in the page: show several at once (check box), pick the focus (radio), filter by name, `+ aggressors` adds the aggressor nets of the focus net |
+| Layers | one row per layer, ordered by height, with switches for R, C and S (structure); click a layer name to see only that layer (again: back), a column head to switch the whole column |
+| Region | x / y / z range with two-handle sliders or numbers; `shown nets`, `all`, or a box of radius r around the last clicked point |
+| Colour | resistors by delay / Reff / current / R / R per length / capacitance / neck; capacitors by delay cost or value; other nets grey or by their own slowest arc on the same scale; thresholds hide small resistors / capacitors |
+| Structure | heat of the shown nets on the shapes, or grey by layer; opacity |
+| View | z scale, wire width, 3D / top / front / side |
+
+Clicking an element shows its values with buttons to focus its net, to
+cut the region around it, or to see only its layer.  The page embeds the
+`view_nets` slowest nets (or `--view-net`) plus `view_aggressors`
+aggressor nets of each; `max_view_caps` limits the coupling capacitors
+per net.
+
 ## Drivers and sinks (same rules as netlist_cmp rc)
 
 | net | arcs | drivers | sinks |

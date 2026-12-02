@@ -107,6 +107,17 @@ SETTINGS = [
      "3D view: resistors in series (same layer, straight, no branch, pin "
      "or via in between) are drawn as one segment; their delay and Reff "
      "contributions are summed (exact for a series chain)"),
+    ("view_aggressors", 3,
+     "3D view: for every net of the view, this many of its aggressor "
+     "nets (largest delay cost) are embedded too, so they can be shown "
+     "next to it"),
+    ("view_power_aggressors", False,
+     "3D view: also embed power nets as aggressors (power grids can be "
+     "large)"),
+    ("max_view_caps", 20000,
+     "3D view: at most this many coupling capacitor groups (per victim "
+     "node and aggressor node) per net are embedded (largest delay cost "
+     "first)"),
     ("max_view_elems", 300000,
      "3D view: at most this many resistors per net are embedded (the "
      "smallest contributions are dropped beyond)"),

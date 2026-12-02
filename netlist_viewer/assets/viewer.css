@@ -83,23 +83,10 @@ aside#side {
   background: var(--surface-1); border-right: 1px solid var(--border);
   padding: 8px 10px;
 }
-.grp { border-bottom: 1px solid var(--border); padding: 6px 0 8px; }
-.grp label { display: block; margin: 4px 0; color: var(--text-secondary); }
-.grp label select { width: 100%; margin-top: 2px; }
-.grp .row label { display: inline-block; margin-right: 10px; }
 .row { display: flex; gap: 6px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
 .ghead { font-weight: 600; margin: 2px 0 6px; }
 input[type=range] { width: 100%; }
-#layers .lay { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
-#layers .lay span.z { margin-left: auto; color: var(--text-secondary);
-  font-variant-numeric: tabular-nums; font-size: 11px; }
-#layers .sub { color: var(--text-secondary); font-size: 11px;
-  margin: 6px 0 2px; }
-#clip .cl { display: grid; grid-template-columns: 18px 1fr 1fr; gap: 4px;
-  align-items: center; margin: 2px 0; }
-#clip input[type=number] { width: 100%; background: var(--surface-1);
-  border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; }
 #view-wrap { position: relative; flex: 1; min-width: 0; }
 #view3d { position: absolute; inset: 0; }
 #legend {
@@ -167,3 +154,82 @@ pre.sum { background: var(--surface-1); border: 1px solid var(--border);
   font-size: 12px; }
 .note { color: var(--text-secondary); padding: 0 14px; }
 .flag { color: var(--text-primary); font-weight: 600; }
+
+/* ---- 3D side panel ---------------------------------------------------- */
+aside#side { padding: 6px 10px 16px; }
+aside#side.hidden { display: none; }
+.status { color: var(--text-secondary); font-size: 12px; padding: 4px 0 6px;
+  border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+aside#side details { border-bottom: 1px solid var(--border); padding: 4px 0 8px; }
+aside#side summary { cursor: pointer; font-weight: 600; padding: 4px 0;
+  list-style: none; display: flex; align-items: baseline; gap: 6px; }
+aside#side summary::-webkit-details-marker { display: none; }
+aside#side summary::before { content: "+"; width: 10px; color: var(--text-secondary);
+  font-weight: 400; }
+aside#side details[open] > summary::before { content: "-"; }
+aside#side summary .sum { margin-left: auto; font-weight: 400; font-size: 11px;
+  color: var(--text-secondary); max-width: 170px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+aside#side label { display: block; margin: 4px 0; color: var(--text-secondary); }
+aside#side label select { width: 100%; margin-top: 2px; }
+aside#side label.cb { display: inline-flex; align-items: center; gap: 4px;
+  margin-right: 10px; }
+.hint { color: var(--text-secondary); font-size: 11px; margin-top: 4px; }
+.btns { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0; }
+.btns button { font-size: 12px; padding: 2px 8px; }
+input.q { width: 100%; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 4px; padding: 3px 6px; margin: 2px 0; }
+input.num { width: 60px; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 4px; padding: 1px 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { border: 1px solid var(--border); border-radius: 12px; padding: 2px 10px;
+  font-size: 12px; background: var(--surface-1); color: var(--text-secondary); }
+.chip.on { background: var(--series-1); border-color: var(--series-1); color: #ffffff; }
+.chip:disabled { opacity: 0.4; cursor: default; }
+.netlist { max-height: 190px; overflow-y: auto; border: 1px solid var(--border);
+  border-radius: 4px; margin: 4px 0; }
+.netrow { display: grid; grid-template-columns: 18px 18px 1fr auto; gap: 4px;
+  align-items: center; padding: 2px 6px; border-bottom: 1px solid var(--grid); }
+.netrow:last-child { border-bottom: 0; }
+.netrow .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.netrow .tg { color: var(--text-secondary); font-size: 11px;
+  font-variant-numeric: tabular-nums; }
+.netrow.focus .nm { font-weight: 600; }
+table.lt { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.lt th { color: var(--text-secondary); font-weight: 600; text-align: center;
+  padding: 2px; cursor: pointer; user-select: none; }
+table.lt th.l { text-align: left; cursor: default; }
+table.lt td { padding: 1px 2px; text-align: center; border-top: 1px solid var(--grid); }
+table.lt td.nm { text-align: left; cursor: pointer; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
+table.lt td.nm:hover { color: var(--series-1); }
+table.lt td.z { text-align: right; color: var(--text-secondary);
+  font-variant-numeric: tabular-nums; font-size: 11px; white-space: nowrap; }
+button.tg3 { width: 18px; height: 18px; padding: 0; border-radius: 4px;
+  border: 1px solid var(--axis); background: var(--surface-1); color: #ffffff;
+  font-size: 11px; line-height: 16px; }
+button.tg3.on { background: var(--series-1); border-color: var(--series-1); }
+button.tg3:disabled { border-style: dashed; opacity: 0.35; cursor: default; }
+.rg { display: grid; grid-template-columns: 12px 66px 1fr 66px; gap: 4px;
+  align-items: center; margin: 3px 0; }
+.rg input.num { width: 100%; font-size: 11px; padding: 1px 2px; }
+.dr { position: relative; height: 18px; }
+.dr .track, .dr .fill { position: absolute; top: 8px; height: 3px; border-radius: 2px; }
+.dr .track { left: 0; right: 0; background: var(--grid); }
+.dr .fill { background: var(--series-1); }
+.dr input[type=range] { position: absolute; left: 0; top: 0; width: 100%; height: 18px;
+  margin: 0; background: none; pointer-events: none; -webkit-appearance: none;
+  appearance: none; }
+.dr input[type=range]::-webkit-slider-runnable-track { background: none; }
+.dr input[type=range]::-moz-range-track { background: none; }
+.dr input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; pointer-events: auto;
+  width: 13px; height: 13px; border-radius: 50%; background: var(--series-1);
+  border: 2px solid var(--surface-1); cursor: pointer; margin-top: 0; }
+.dr input[type=range]::-moz-range-thumb { pointer-events: auto; width: 11px; height: 11px;
+  border-radius: 50%; background: var(--series-1); border: 2px solid var(--surface-1);
+  cursor: pointer; }
+#side-toggle { position: absolute; left: 6px; top: 50%; z-index: 4; padding: 6px 4px;
+  font-size: 12px; transform: translateY(-50%); }
+#legend { left: 30px; }
+#legend .row2 { margin-top: 8px; }
+#info .btns { margin-top: 6px; }

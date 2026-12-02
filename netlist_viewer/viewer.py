@@ -175,6 +175,94 @@ class ElemView(object):
         return int(self.pos[self.lab[e]])
 
 
+def _aggressor_nets(run, nets, cfg):
+    """The view_aggressors largest-delay-cost aggressors of every view
+    net that are not in the view yet."""
+    n = cfg["view_aggressors"]
+    if n <= 0:
+        return []
+    byname = dict((r.name, r) for r in run["results"])
+    have = set(id(r) for r in nets)
+    extra = []
+    for nr in nets:
+        a = worst_arc(nr)
+        w = a.details[a.worst].contrib_c if a is not None else None
+        rows = [r for r in aggressors(nr.graph, run["nl"], w)
+                if cfg["view_power_aggressors"] or not r[1]]
+        rows.sort(key=lambda r: -(r[3] if w is not None else r[2]))
+        for name, pw, c, wd in rows[:n]:
+            r = byname.get(name)
+            if r is not None and id(r) not in have:
+                have.add(id(r))
+                extra.append(r)
+    return extra
+
+
+def _pack_caps(run, nr, cfg, spec, ev):
+    """Coupling capacitors of a net for the 3D view, summed per (victim
+    node, aggressor node): end points, value, aggressor, layers, and the
+    delay cost for every embedded sink."""
+    nl, rc, layers = run["nl"], run["rc"], run["layers"]
+    ng = nr.graph
+    m = (ng.cap_kind == 1) | (ng.cap_kind == 2)
+    idx = np.nonzero(m)[0]
+    if len(idx) == 0:
+        return None
+    vic = ng.cap_node[idx]
+    oth = ng.cap_other[idx]
+    key = vic * (len(nl.node_names) + 1) + oth
+    uniq, first, inv = np.unique(key, return_index=True, return_inverse=True)
+    val = np.bincount(inv, weights=ng.cap_val[idx])
+    score = val / max(val.max(), 1e-300)
+    dets = []
+    for a in nr.arcs:
+        for k in a.detail_order:
+            d = a.details.get(k)
+            if d is not None:
+                w = np.bincount(inv, weights=d.contrib_c[idx])
+                dets.append((a, k, w))
+                mx = np.abs(w).max()
+                if mx > 0:
+                    score = np.maximum(score, np.abs(w) / mx)
+    g0 = idx[first]                      # one capacitor side per group
+    vx, vy = ng.cx[vic[first]], ng.cy[vic[first]]
+    ok = np.isfinite(vx) & np.isfinite(vy)
+    if spec.bbox is not None:
+        x1, y1, x2, y2 = spec.bbox
+        ok &= (vx >= x1) & (vx <= x2) & (vy >= y1) & (vy <= y2)
+    sel = np.nonzero(ok)[0]
+    if len(sel) > cfg["max_view_caps"]:
+        sel = np.sort(sel[np.argsort(-score[sel])[:cfg["max_view_caps"]]])
+    if len(sel) == 0:
+        return None
+    zm = np.append(0.5 * (layers.zb + layers.zt), np.nan)
+    lv = ng.cap_lown[g0][sel]
+    lv = np.where(lv >= 0, lv, ng.clayer[vic[first][sel]])
+    la = ng.cap_loth[g0][sel]
+    o = oth[first][sel]
+    la = np.where(la >= 0, la, rc.node_canon[o])
+    vz = zm[lv]
+    vz = np.where(np.isfinite(vz), vz, 0.0)
+    ox, oy = nl.node_x[o], nl.node_y[o]
+    oz = zm[la]
+    nopos = ~(np.isfinite(ox) & np.isfinite(oy))
+    ox = np.where(nopos, vx[sel], ox)
+    oy = np.where(nopos, vy[sel], oy)
+    oz = np.where(np.isfinite(oz), oz, vz + 0.05)
+    aggr = ng.cap_aggr[g0][sel]
+    names = sorted(set(nl.nets[a] for a in aggr))
+    nidx = dict((n, i) for i, n in enumerate(names))
+    out = {"n": int(len(sel)),
+           "x1": b64(vx[sel]), "y1": b64(vy[sel]), "z1": b64(vz),
+           "x2": b64(ox), "y2": b64(oy), "z2": b64(oz),
+           "c": b64(val[sel] * FF),
+           "pw": b64((ng.cap_kind[g0][sel] == 2).astype(np.uint8), "u1"),
+           "a": b64(np.array([nidx[nl.nets[a]] for a in aggr]), "<u2"),
+           "lv": b64(lv, "<i2"), "la": b64(la, "<i2"),
+           "names": names, "nopos": int(nopos.sum())}
+    return out, sel, dets
+
+
 def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
     nl, rc, layers = run["nl"], run["rc"], run["layers"]
     ng = nr.graph
@@ -253,7 +341,17 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
         "shape": b64(shape, "<i4"), "dflt_w": dflt,
         "C": b64(ev.agg_caps(ng, np.where(ng.cap_kind == 3, 0.0,
                                           ng.cap_val)) * FF),
+        "Cg": b64(ev.agg_caps(ng, np.where(ng.cap_kind == 0, ng.cap_val,
+                                           0.0)) * FF),
     }
+    cp = _pack_caps(run, nr, cfg, spec, ev)
+    if cp is not None:
+        out["cc"], csel, cdets = cp
+        for ap, a in zip(arcs, nr.arcs):
+            for dp in ap["details"]:
+                for a2, k2, w in cdets:
+                    if a2 is a and k2 == dp["sink_index"]:
+                        dp["ccw"] = b64(w[csel] * PS)
     okn = np.isfinite(ng.cx) & np.isfinite(ng.cy)
     if cfg["view_merge"]:
         # keep branch points, chain ends and pins; the capacitance of the
@@ -287,6 +385,8 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
         for dp in ap["details"]:
             d = a.details[dp["sink_index"]]
             dp["cc"] = b64(ev.agg_caps(ng, d.contrib_c) * PS)
+            dp["cgd"] = b64(ev.agg_caps(ng, np.where(
+                ng.cap_kind == 0, d.contrib_c, 0.0)) * PS)
     if "powerres" in out:
         p = out["powerres"]
         for s in p.get("pins", []):
@@ -476,6 +576,7 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
             forced.add(d.net)
     for label, run in runs:
         nets = choose_view_nets(run["results"], cfg, spec, forced)
+        nets = nets + _aggressor_nets(run, nets, cfg)
         view.append((run, nets))
     sidx = None
     sh = None
@@ -498,6 +599,9 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
               "rclasses": rc.names, "rvia": [bool(v) for v in rc.is_via],
               "nets": [], "portfolio": [], "power": []}
         vset = set(id(n) for n in vnets)
+        first = set(id(n) for n in choose_view_nets(run["results"], cfg,
+                                                    spec, forced))
+        aset = vset - first
         sig = sorted([r for r in run["results"] if r.metrics],
                      key=lambda r: -r.metrics.get("T_ps", 0.0))
         rep = set(id(r) for r in sig[:report_n]) | vset
@@ -520,6 +624,7 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                                           id(nr) in vset):
                 continue
             pk, extra = pack_net(run, nr, cfg, spec, sidx, id(nr) in vset)
+            pk["role"] = "aggressor" if id(nr) in aset else "view"
             if extra is not None and sidx is not None:
                 ev, shape, width = extra
                 ng = nr.graph

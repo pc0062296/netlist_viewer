@@ -166,6 +166,7 @@ class NetGraph(object):
         aggr = np.where(other >= 0, nl.node_net[np.where(other >= 0, other,
                                                          0)], -1)
         self.cap_aggr = aggr
+        self.cap_other = other
         kind = np.full(len(cs), CAP_GND, dtype=np.int64)
         if len(cs):
             pw = np.array([bool(power_re.search(nl.nets[a])) if a >= 0

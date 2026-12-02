@@ -30,60 +30,85 @@
 
 <section id="t3d" class="tab on">
   <aside id="side">
-    <div class="grp">
+    <div id="status" class="status"></div>
+    <details open id="d-focus"><summary>Focus<span class="sum" id="sum-focus"></span></summary>
       <label>Dataset <select id="sel-ds"></select></label>
-      <label>Net <select id="sel-net"></select></label>
+      <label>Net (coloured by the analysis) <select id="sel-net"></select></label>
       <label>Arc <select id="sel-arc"></select></label>
       <label>Sink <select id="sel-sink"></select></label>
-    </div>
-    <div class="grp">
-      <label>Colour wires by <select id="sel-metric"></select></label>
-      <label>Colour nodes by <select id="sel-nmetric"></select></label>
-      <div class="row">
-        <label><input type="radio" name="scale" value="lin" checked> linear</label>
-        <label><input type="radio" name="scale" value="log"> log</label>
+    </details>
+    <details open id="d-show"><summary>Show<span class="sum" id="sum-show"></span></summary>
+      <div class="chips" id="chips"></div>
+    </details>
+    <details open id="d-nets"><summary>Nets<span class="sum" id="sum-nets"></span></summary>
+      <input type="search" id="net-q" class="q" placeholder="filter by name (regex)">
+      <div class="btns">
+        <button id="n-focus" title="show only the focus net">focus only</button>
+        <button id="n-aggr" title="add the aggressor nets of the focus net">+ aggressors</button>
+        <button id="n-all" title="show every net in the list">all</button>
       </div>
-      <label>Hide below <span id="thr-v">0%</span> of max
+      <div id="netlist" class="netlist"></div>
+      <label class="cb"><input type="checkbox" id="cc-shown"> coupling lines only to shown nets</label>
+    </details>
+    <details open id="d-layers"><summary>Layers<span class="sum" id="sum-lay"></span></summary>
+      <div id="laytab"></div>
+      <div class="hint">R resistors, C capacitors, S structure.  Click a layer
+        name to see only that layer (again: all), a column head to switch
+        the column.</div>
+    </details>
+    <details open id="d-region"><summary>Region (um)<span class="sum" id="sum-reg"></span></summary>
+      <div id="region"></div>
+      <div class="btns">
+        <button id="reg-fit" title="range of the shown nets">shown nets</button>
+        <button id="reg-all" title="everything">all</button>
+      </div>
+      <div class="row">around the picked point, r
+        <input type="number" id="reg-r" value="1" step="any" min="0" class="num">
+        <button id="reg-pick">apply</button></div>
+    </details>
+    <details open id="d-colour"><summary>Colour<span class="sum" id="sum-col"></span></summary>
+      <label>Resistors by <select id="sel-metric"></select></label>
+      <label>Capacitors by <select id="sel-cmetric">
+        <option value="cdelay">delay cost (C x upstream R, ps)</option>
+        <option value="cval">capacitance (fF)</option>
+      </select></label>
+      <label>Nodes by <select id="sel-nmetric"></select></label>
+      <label>Other nets <select id="sel-others">
+        <option value="grey">grey</option>
+        <option value="own">own slowest arc, same scale</option>
+      </select></label>
+      <div class="row">
+        <label class="cb"><input type="radio" name="scale" value="lin" checked> linear</label>
+        <label class="cb"><input type="radio" name="scale" value="log"> log</label>
+      </div>
+      <label>Hide resistors below <span id="thr-v">0%</span> of max
         <input type="range" id="thr" min="0" max="50" step="0.5" value="0"></label>
+      <label>Hide capacitors below <span id="thrc-v">0%</span> of max
+        <input type="range" id="thrc" min="0" max="50" step="0.5" value="0"></label>
       <label>Colour max at <span id="cmax-v">100%</span>
         <input type="range" id="cmax" min="5" max="100" step="1" value="100"></label>
-    </div>
-    <div class="grp">
-      <div class="row wrap">
-        <label><input type="checkbox" id="show-el" checked> wires/vias</label>
-        <label><input type="checkbox" id="show-nodes"> nodes</label>
-        <label><input type="checkbox" id="show-pins" checked> drivers/sinks</label>
-        <label><input type="checkbox" id="show-st" checked> structure</label>
-      </div>
-      <label>Structure colour <select id="st-mode">
-        <option value="heat">heat of this net (others grey)</option>
+    </details>
+    <details id="d-struct"><summary>Structure<span class="sum" id="sum-st"></span></summary>
+      <label>Colour <select id="st-mode">
+        <option value="heat">heat of the shown nets (others grey)</option>
         <option value="layer">grey by layer</option>
       </select></label>
-      <label>Structure opacity <span id="st-op-v">0.25</span>
+      <label>Opacity <span id="st-op-v">0.25</span>
         <input type="range" id="st-op" min="0.02" max="1" step="0.01" value="0.25"></label>
+    </details>
+    <details id="d-view"><summary>View<span class="sum" id="sum-view"></span></summary>
       <label>Z scale <span id="zs-v">1</span>
         <input type="range" id="zs" min="0" max="2" step="0.02" value="0.7"></label>
       <label>Wire width x<span id="ws-v">1</span>
         <input type="range" id="ws" min="-1" max="1" step="0.02" value="0"></label>
-    </div>
-    <div class="grp">
-      <div class="ghead">Clip box (um)</div>
-      <div id="clip"></div>
-      <button id="clip-reset">reset clip</button>
-    </div>
-    <div class="grp">
-      <div class="ghead">Layers <button id="lay-all" class="mini">all</button>
-        <button id="lay-none" class="mini">none</button></div>
-      <div id="layers"></div>
-    </div>
-    <div class="grp">
-      <div class="row wrap">
+      <div class="btns">
         <button id="v-iso">3D</button><button id="v-top">top</button>
         <button id="v-front">front</button><button id="v-side">side</button>
       </div>
-    </div>
+    </details>
   </aside>
   <div id="view-wrap">
+    <button id="side-toggle" title="hide / show the panel">&laquo;</button>
     <div id="view3d"></div>
     <div id="legend"></div>
     <div id="hover" class="tip"></div>
