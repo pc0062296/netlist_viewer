@@ -475,6 +475,28 @@ class TestFormatsAndDiff(Tmp):
         self.assertEqual(zn.by_cap[0][0], "cc:A1")
 
 
+class TestBusDemo(Tmp):
+    def test_bus_coupling(self):
+        from netlist_viewer.report import aggressors
+        synth.make(self.d, kind="bus")
+        cfg = config.load()
+        run = _analyze(os.path.join(self.d, "bus.sp"), cfg)
+        res = dict((r.name, r) for r in run["results"])
+        nl = run["nl"]
+        top = dict((n, aggressors(res[n].graph, nl)[0][0])
+                   for n in ("S2", "S3", "S5", "X0"))
+        self.assertEqual(top["S2"], "S3")       # the close pair
+        self.assertEqual(top["S3"], "S2")
+        self.assertEqual(top["S5"], "VSS")      # shielded
+        self.assertEqual(top["X0"], "X1")
+        # area coupling between the M4 net and the M2 signal under it
+        x0 = dict((a[0], a[2]) for a in aggressors(res["X0"].graph, nl))
+        self.assertGreater(x0.get("S1", 0), x0.get("S0", 0))
+        for r in res.values():
+            for a in r.arcs:
+                self.assertFalse(a.open.any())
+
+
 class TestCommandLine(Tmp):
     def test_analyze_and_diff(self):
         synth.make(self.d)

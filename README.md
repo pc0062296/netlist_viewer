@@ -42,6 +42,7 @@ interpreter).
 
 ```
 python -m netlist_viewer synth -o demo
+python -m netlist_viewer synth --kind bus -o demo2      # dense coupling between many nets
 python -m netlist_viewer analyze demo/cell_a.spf -s demo/cell_a.struct -o demo_out
 python -m netlist_viewer diff demo/cell_a.spf demo/cell_b.sp -s demo/cell_a.struct -o demo_diff
 python -m netlist_viewer stack demo/cell_a.struct --netlist demo/cell_a.spf -o layer_map.yaml
@@ -157,7 +158,7 @@ state.
 |---|---|
 | Focus | dataset, the net coloured by the analysis, its arc and sink |
 | Show | switches: R network, C coupling (sticks from the victim node to the aggressor node), C to ground (dots on the wires), nodes, drivers / sinks, structure |
-| Nets | every net embedded in the page: show several at once (check box), pick the focus (radio), filter by name, `+ aggressors` adds the aggressor nets of the focus net |
+| Nets | every net embedded in the page: show several at once (check box), pick the focus (radio), filter by name, `+ aggressors` adds the aggressor nets of the focus net; **coupling between two nets**: pick net A and net B and show only them, only the capacitors between them (lines and faces) and a summary (total C, share of each net's coupling, delay cost on each net, C by layer pair); also from a clicked capacitor ("only this pair of nets") |
 | Layers | one row per layer, ordered by height, with switches for R, C and S (structure); click a layer name to see only that layer (again: back), a column head to switch the whole column |
 | Region | x / y / z range with two-handle sliders or numbers; `shown nets`, `all`, or a box of radius r around the last clicked point |
 | Colour | resistors by delay contribution, cumulative delay (Elmore at the wire), delta delay across the wire, Reff contribution, cumulative Reff (driver -> wire, 1 A into the sink), delta Reff, current share, R, R per length, capacitance, neck; capacitors by delay cost or value; nodes by cumulative delay / Reff / capacitance; other nets grey or by their own slowest arc; thresholds hide small resistors / capacitors; "only the current path" keeps the resistors that carry at least the given share of the sink current |
@@ -203,7 +204,8 @@ its layer.
   (victim net, victim layer, aggressor net, aggressor layer, aggressor
   type), value (delay cost or capacitance), and normalisation (% of the
   row, of the column, of the total, or absolute), ground optional, with
-  the largest couplings as a table.
+  the largest couplings as a table; victim and aggressor nets can be
+  filtered by name.
 * What-if: a multiplier for the resistance and the capacitance of every
   layer (plus all-R / all-C multipliers); the page recomputes at once the
   Elmore delay, Reff and Ctot of every embedded net and sink, with the

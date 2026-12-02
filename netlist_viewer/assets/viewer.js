@@ -132,7 +132,7 @@
     drawR: "lines", lwR: 3, lwC: 1.5, nodeSize: 6,
     lab: "off", labWhich: "all", labRx: null, labOverlap: true, labMax: 2000, labPicked: {},
     show: { r: true, cc: false, cg: false, cf: false, nodes: false, pins: true, st: true },
-    rows: {}, region: null, ccShownOnly: false, pickPoint: null, path: 0,
+    rows: {}, region: null, ccShownOnly: false, pickPoint: null, path: 0, pair: null,
     faceSide: "both", faceCover: 0.8
   };
   var renderer, scene, camera, controls, root, boxGeo;
@@ -436,10 +436,14 @@
     S.shown[i] = true;
     $("sel-net").value = i;
     fillArcs(); fillSinks(); fillMetrics();
+    if (!S.pair) { fillPair(); }
     netsChanged();
     if (!keepView) { fitView("iso"); }
   }
   function netsChanged() {
+    if (S.pair && !(S.shown[S.pair.a] && S.shown[S.pair.b] && Object.keys(S.shown).length === 2 && S.focus === S.pair.a)) {
+      S.pair = null; $("pair-sum").innerHTML = "";
+    }
     renderNetList();
     rebuildAll();
   }
@@ -449,6 +453,68 @@
     (f.aggr || []).forEach(function (a) { names[a[0]] = 1; });
     nets3d().forEach(function (n, i) { if (names[n.name]) { out.push(i); } });
     return out;
+  }
+
+  // ---------------------------------------------------------- coupling pair
+  function fillPair() {
+    var items = nets3d().map(function (n, i) { return [i, n.name]; });
+    opt($("pair-a"), items, S.focus);
+    var b = 0;
+    var f = focusNet();
+    if (f && f.aggr && f.aggr.length) {
+      var names = nets3d().map(function (n) { return n.name; });
+      for (var k = 0; k < f.aggr.length; k++) {
+        var j = names.indexOf(f.aggr[k][0]);
+        if (j >= 0 && j !== S.focus) { b = j; break; }
+      }
+    }
+    opt($("pair-b"), items, b);
+  }
+  function setPair(ia, ib) {
+    if (ia === ib) { alert("Pick two different nets."); return; }
+    S.pair = { a: ia, b: ib, bn: nets3d()[ib].name };
+    S.shown = {}; S.shown[ia] = true; S.shown[ib] = true;
+    if (!S.show.cc) { S.show.cc = true; renderChips(); }
+    setFocus(ia, true);
+    pairSummary();
+    setRegion(shownBox(), true);
+  }
+  function clearPair() {
+    S.pair = null;
+    $("pair-sum").innerHTML = "";
+    netsChanged();
+  }
+  function pairSummary() {
+    var el = $("pair-sum");
+    if (!S.pair) { el.innerHTML = ""; return; }
+    var T = ds().coupling, A = nets3d()[S.pair.a], B = nets3d()[S.pair.b];
+    if (!T) { el.innerHTML = ""; return; }
+    var ia = T.names.indexOf(A.name), ib = T.names.indexOf(B.name), gi = T.names.indexOf("GND");
+    function side(v, a) {
+      var tot = 0, totc = 0, d = 0, rows = {};
+      for (var k = 0; k < T.c.length; k++) {
+        if (T.vn[k] !== v) { continue; }
+        if (T.an[k] !== gi) { totc += T.c[k]; }
+        if (T.an[k] !== a) { continue; }
+        tot += T.c[k]; d += T.d[k] || 0;
+        var key = (T.vl[k] >= 0 ? T.layers[T.vl[k]] : "?") + " - " + (T.al[k] >= 0 ? T.layers[T.al[k]] : "?");
+        rows[key] = (rows[key] || 0) + T.c[k];
+      }
+      return { c: tot, all: totc, d: d, rows: rows };
+    }
+    var ab = ia >= 0 && ib >= 0 ? side(ia, ib) : null, ba = ia >= 0 && ib >= 0 ? side(ib, ia) : null;
+    if (!ab || !(ab.c > 0 || ba.c > 0)) { el.innerHTML = "<div class=\"hint\">no coupling between " + esc(A.name) + " and " + esc(B.name) + "</div>"; return; }
+    var TA = A.metrics && A.metrics.T_ps, TB = B.metrics && B.metrics.T_ps;
+    var h = "<div><span class=\"big\">" + fmt(ab.c, 4) + " fF</span> between " + esc(A.name) + " and " + esc(B.name) + "</div>";
+    h += "<table>";
+    h += "<tr><td>share of " + esc(A.name) + "'s coupling</td><td class=\"r\">" + pct(ab.c / ab.all) + "</td></tr>";
+    if (ba.all > 0) { h += "<tr><td>share of " + esc(B.name) + "'s coupling</td><td class=\"r\">" + pct(ba.c / ba.all) + "</td></tr>"; }
+    h += "<tr><td>delay cost on " + esc(A.name) + "</td><td class=\"r\">" + fmt(ab.d, 4) + " ps" + (TA ? " (" + pct(ab.d / TA) + ")" : "") + "</td></tr>";
+    if (ba.d) { h += "<tr><td>delay cost on " + esc(B.name) + "</td><td class=\"r\">" + fmt(ba.d, 4) + " ps" + (TB ? " (" + pct(ba.d / TB) + ")" : "") + "</td></tr>"; }
+    var lr = Object.keys(ab.rows).sort(function (p, q) { return ab.rows[q] - ab.rows[p]; }).slice(0, 6);
+    lr.forEach(function (k) { h += "<tr><td>layers " + esc(A.name) + " " + esc(k) + "</td><td class=\"r\">" + fmt(ab.rows[k], 4) + " fF</td></tr>"; });
+    h += "</table><div class=\"hint\">Delay cost at the slowest sink, Miller factor " + DATA.meta.miller_factor + ".</div>";
+    el.innerHTML = h;
   }
 
   // ---------------------------------------------------------- selectors
@@ -488,6 +554,12 @@
       recolorAll(); legend(); render();
     });
     $("cc-shown").addEventListener("change", function () { S.ccShownOnly = this.checked; refilter(); status(); render(); });
+    $("pair-go").addEventListener("click", function () { setPair(+$("pair-a").value, +$("pair-b").value); });
+    $("pair-swap").addEventListener("click", function () {
+      var a = $("pair-a").value; $("pair-a").value = $("pair-b").value; $("pair-b").value = a;
+      if (S.pair) { setPair(+$("pair-a").value, +$("pair-b").value); }
+    });
+    $("pair-clear").addEventListener("click", clearPair);
     $("path").addEventListener("input", function () {
       S.path = +this.value / 100; $("path-v").textContent = +this.value ? this.value + "%" : "off";
       refilter(); recolorStructure(); status(); render();
@@ -937,13 +1009,14 @@
     // coupling lines
     o.ccVis = [];
     var cc = n.cc, cv = o.cval.cc, thr = S.thrC * vmaxC;
-    if (S.show.cc && cc && cv && o.colour) {
+    if (S.show.cc && cc && cv && o.colour && !(S.pair && o.i !== S.focus)) {
       var lv = arr(cc, "lv", "i2"), la = arr(cc, "la", "i2"), ag = arr(cc, "a", "u2");
       for (var i = 0; i < cc.n; i++) {
         if (lv[i] >= 0 && !rowOn(layRow[lv[i]], "c")) { continue; }
         if (la[i] >= 0 && !rowOn(layRow[la[i]], "c")) { continue; }
         if (thr > 0 && cv[i] < thr) { continue; }
         if (S.ccShownOnly && !shownNames[cc.names[ag[i]]]) { continue; }
+        if (S.pair && cc.names[ag[i]] !== S.pair.bn) { continue; }
         o.ccVis.push(i);
       }
     }
@@ -1008,7 +1081,12 @@
     o.fVis = []; o.faceOfTri = []; o.fTotal = 0; o.fShown = 0;
     if (S.show.cf && F && F.n && vals && DATA.structure && o.colour) {
       var sid = arr(F, "s", "i4"), side = arr(F, "side", "u1"), cand = [], tot = 0, i;
+      var fag = F.a ? arr(F, "a", "u2") : null, shownF = {};
+      shownObjs().forEach(function (q) { shownF[q.n.name] = 1; });
       for (i = 0; i < F.n; i++) {
+        if (fag && S.pair && F.anames[fag[i]] !== S.pair.bn) { continue; }
+        if (fag && S.ccShownOnly && !shownF[F.anames[fag[i]]]) { continue; }
+        if (S.pair && o.i !== S.focus) { continue; }
         if (S.faceSide === "victim" && side[i] !== 0) { continue; }
         if (S.faceSide === "aggressor" && side[i] !== 1) { continue; }
         if (!(vals[i] > 0) || !rowOn(shapeRow(sid[i]), "s")) { continue; }
@@ -1693,7 +1771,9 @@
         " on " + (la >= 0 ? DATA.layers[la].name : "?")],
       ["capacitance", fmt(arr(cc, "c")[i], 4) + " fF"]];
     if (d && d.ccw) { var w = arr(d, "ccw")[i]; rows.push(["delay cost", fmt(w, 4) + " ps (" + pct(w / d.T) + " of " + d.name + ")"]); }
-    return { title: "Coupling capacitance", rows: rows, o: o, row: lv >= 0 ? ds()._layRow[lv] : null };
+    var an = cc.names[arr(cc, "a", "u2")[i]], pw = -1;
+    nets3d().forEach(function (q, k) { if (q.name === an) { pw = k; } });
+    return { title: "Coupling capacitance", rows: rows, o: o, row: lv >= 0 ? ds()._layRow[lv] : null, pairWith: pw };
   }
   function faceInfo(o, i) {
     var F = o.n.faces, st = DATA.structure, sid = arr(F, "s", "i4")[i], f = arr(F, "f", "u1")[i];
@@ -1703,6 +1783,7 @@
     var side = arr(F, "side", "u1")[i], d = detOf(o.n, o.i === S.focus);
     var rows = [["net", o.n.name], ["face", st.layers[l].name + " " + fname],
       ["side", side ? "aggressor shape (coupling enters here)" : "own shape (coupling leaves here)"],
+      ["coupling to", F.a ? F.anames[arr(F, "a", "u2")[i]] : "-"],
       ["capacitance", fmt(arr(F, "c")[i], 4) + " fF, " + arr(F, "cnt", "i4")[i] + " capacitors"]];
     if (d && d.fd) { var w = arr(d, "fd")[i]; rows.push(["delay cost", fmt(w, 4) + " ps (" + pct(w / d.T) + " of " + d.name + ")"]); }
     if (o.fTotal) { rows.push(["shown faces", pct(o.fShown / o.fTotal) + " of the selected total"]); }
@@ -1774,6 +1855,7 @@
     if (info.o && info.o.i !== S.focus) { b += "<button id=\"i-focus\">focus this net</button>"; }
     b += "<button id=\"i-region\">region around here (r " + fmt(+$("reg-r").value, 3) + ")</button>";
     if (info.row) { b += "<button id=\"i-solo\">only this layer</button>"; }
+    if (info.pairWith !== undefined && info.pairWith >= 0) { b += "<button id=\"i-pair\">only this pair of nets</button>"; }
     b += "<button id=\"i-close\">close</button></div>";
     el.innerHTML = table(info) + b;
     el.style.display = "block";
@@ -1781,6 +1863,12 @@
     $("i-region").addEventListener("click", function () { regionAround(S.pickPoint, +$("reg-r").value); });
     if ($("i-focus")) { $("i-focus").addEventListener("click", function () { setFocus(info.o.i, true); el.style.display = "none"; }); }
     if ($("i-solo")) { $("i-solo").addEventListener("click", function () { soloRow(info.row); }); }
+    if ($("i-pair")) {
+      $("i-pair").addEventListener("click", function () {
+        $("pair-a").value = info.o.i; $("pair-b").value = info.pairWith;
+        setPair(info.o.i, info.pairWith); el.style.display = "none";
+      });
+    }
   }
 
   // ---------------------------------------------------------- startup
@@ -1791,7 +1879,7 @@
     }
     $("msg").textContent = "";
     S.shown = {}; S.shown[S.focus] = true;
-    fillFocusList(); fillArcs(); fillSinks(); fillMetrics();
+    fillFocusList(); fillArcs(); fillSinks(); fillMetrics(); fillPair();
     buildRows(); renderLayerTable(); renderChips();
     EXT = extent();
     S.region = null;
@@ -2133,6 +2221,7 @@
       $(id).addEventListener("change", renderCoupling);
     });
     $("c-q").addEventListener("input", renderCoupling);
+    $("c-qa").addEventListener("input", renderCoupling);
     C.init = true;
   }
   function renderCoupling() {
@@ -2142,6 +2231,8 @@
     var rd = $("c-rows").value, cd = $("c-cols").value, vk = $("c-val").value, nm = $("c-norm").value;
     var gnd = $("c-gnd").checked, mx = Math.max(2, +$("c-max").value || 25), rx = null;
     try { rx = $("c-q").value ? new RegExp($("c-q").value, "i") : null; } catch (e) { rx = null; }
+    var rxa = null;
+    try { rxa = $("c-qa").value ? new RegExp($("c-qa").value, "i") : null; } catch (e) { rxa = null; }
     var gi = T.names.indexOf("GND");
     function label(dim, k) {
       if (dim === "vn") { return T.names[T.vn[k]]; }
@@ -2154,6 +2245,7 @@
     for (var k = 0; k < T.c.length; k++) {
       if (!gnd && T.an[k] === gi) { continue; }
       if (rx && !rx.test(T.names[T.vn[k]])) { continue; }
+      if (rxa && !rxa.test(T.names[T.an[k]])) { continue; }
       var val = vk === "d" ? (T.d[k] || 0) : (T.c[k] || 0);
       if (!(val > 0)) { continue; }
       var r = label(rd, k), c = label(cd, k);

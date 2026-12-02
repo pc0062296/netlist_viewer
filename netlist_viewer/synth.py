@@ -19,12 +19,15 @@ STACK = [
     ("M2", 0.40, 0.52, 0.20, 0.07, 6),
     ("VIA2", 0.52, 0.64, 0.0, 0.00, 7),
     ("M3", 0.64, 0.80, 0.12, 0.06, 8),
+    ("VIA3", 0.80, 0.92, 0.0, 0.00, 9),
+    ("M4", 0.92, 1.10, 0.08, 0.05, 10),
 ]
 LAY = dict((s[0], s) for s in STACK)
-VIA_R = {"CO": 40.0, "VIA1": 18.0, "VIA2": 12.0}
-CUT = {"CO": ("PO", "M1"), "VIA1": ("M1", "M2"), "VIA2": ("M2", "M3")}
+VIA_R = {"CO": 40.0, "VIA1": 18.0, "VIA2": 12.0, "VIA3": 8.0}
+CUT = {"CO": ("PO", "M1"), "VIA1": ("M1", "M2"), "VIA2": ("M2", "M3"),
+       "VIA3": ("M3", "M4")}
 STRUCT_ID = {"OD": 11, "PO": 12, "CO": 13, "M1": 21, "VIA1": 22, "M2": 31,
-             "VIA2": 32, "M3": 41}
+             "VIA2": 32, "M3": 41, "VIA3": 42, "M4": 51}
 
 
 class Builder(object):
@@ -231,7 +234,14 @@ def build(variant="a", loads=3, seg=0.25):
         for x, pin in xs_att:
             b.attach(pin, net, "M1", x, y, 25.0)
         b.ports[net] = b.node(net, -0.4, y, "M1")
-    # ---- capacitances ----------------------------------------------------
+    extract_caps(b)
+    return b
+
+
+def extract_caps(b, area=False):
+    """Ground capacitance per piece, sidewall coupling of parallel pieces
+    on one layer, crossings on adjacent layers and (area) overlap of
+    parallel pieces on different layers."""
     for (net, lay, xa, ya, xb, yb, w, n1, n2) in b.pieces:
         L = math.hypot(xb - xa, yb - ya)
         cg = LAY[lay][4] * L * 1e-15
@@ -292,6 +302,132 @@ def build(variant="a", loads=3, seg=0.25):
                         b.caps.append((_near(P[i], cx_, cy_),
                                        _near(P[j], cx_, cy_),
                                        cc * 1e-15, li, lj))
+                if area and li != lj and LAY[li][3] > 0 and LAY[lj][3] > 0:
+                    cc = _overlap(P[i], P[j])
+                    if cc > 0:
+                        if abs(ya - yb) < 1e-9:
+                            m = 0.5 * (max(min(xa, xb), min(xc, xd)) +
+                                       min(max(xa, xb), max(xc, xd)))
+                            pa, pb = (m, ya), (m, yc)
+                        else:
+                            m = 0.5 * (max(min(ya, yb), min(yc, yd)) +
+                                       min(max(ya, yb), max(yc, yd)))
+                            pa, pb = (xa, m), (xc, m)
+                        b.caps.append((_near(P[i], pa[0], pa[1]),
+                                       _near(P[j], pb[0], pb[1]),
+                                       cc * 1e-15, li, lj))
+
+
+def _overlap(pi, pj):
+    """Area coupling (fF) of two parallel pieces on different layers whose
+    footprints overlap; falls with the vertical gap."""
+    li, xa, ya, xb, yb, wi = pi[1], pi[2], pi[3], pi[4], pi[5], pi[6]
+    lj, xc, yc, xd, yd, wj = pj[1], pj[2], pj[3], pj[4], pj[5], pj[6]
+    if abs(ya - yb) < 1e-9 and abs(yc - yd) < 1e-9:
+        off = abs(ya - yc)
+        ov = min(max(xa, xb), max(xc, xd)) - max(min(xa, xb), min(xc, xd))
+    elif abs(xa - xb) < 1e-9 and abs(xc - xd) < 1e-9:
+        off = abs(xa - xc)
+        ov = min(max(ya, yb), max(yc, yd)) - max(min(ya, yb), min(yc, yd))
+    else:
+        return 0.0
+    if ov <= 0 or off >= 0.5 * (wi + wj):
+        return 0.0
+    lo, hi = (LAY[li], LAY[lj]) if LAY[li][1] < LAY[lj][1] else \
+        (LAY[lj], LAY[li])
+    gap = max(hi[1] - lo[2], 0.05)
+    return 0.004 * ov * min(wi, wj) / 0.05 / gap
+
+
+def build_bus(seg=0.25):
+    """Coupling demo: six parallel M2 signals (S2 / S3 close, a VSS shield
+    between S4 and S5), M1 risers and M3 drops crossing the bus, two M4
+    nets over S1 and S4, VDD / VSS M3 straps across, drivers on the left,
+    two receivers per signal."""
+    b = Builder("bus", seg, 0)
+    W1, W2, W3, W4 = 0.05, 0.05, 0.07, 0.08
+    L = 9.0
+    ys = [1.00, 1.13, 1.26, 1.35, 1.48, 1.74]
+    y_sh = 1.61
+    ytop, ybot = 2.4, 0.35          # P / N device rows
+    yvdd, yvss = 2.7, 0.05
+    rx_bot, rx_top = 0.6, 2.15      # receiver connection rows
+    xs_vdd, xs_vss = 5.0, 7.0       # M3 power straps
+    for k, yk in enumerate(ys):
+        net = "S%d" % k
+        inp = "I%d" % k
+        xd = 0.4 + 0.45 * k
+        pd = b.device("XMPD%d" % k, "pch", net, inp, "VDD", xd, ytop)
+        nd = b.device("XMND%d" % k, "nch", net, inp, "VSS", xd, ybot)
+        xr = xd - 0.1
+        b.wire(net, "M1", xr, ybot, xr, yk, W1)
+        b.wire(net, "M1", xr, yk, xr, ytop, W1)
+        b.attach(pd["d"], net, "M1", xr, ytop, 30.0)
+        b.attach(nd["d"], net, "M1", xr, ybot, 30.0)
+        b.via(net, "VIA1", xr, yk)
+        b.wire(net, "M2", xr, yk, L, yk, W2)
+        # gate poly between the P and N device, input port at its bottom
+        b.wire(inp, "PO", xd, ybot + 0.15, xd, ytop - 0.15, 0.02)
+        b.res.append((inp, b.node(inp, xd, ytop - 0.15, "PO"), pd["g"], 5.0,
+                      "PO"))
+        b.res.append((inp, b.node(inp, xd, ybot + 0.15, "PO"), nd["g"], 5.0,
+                      "PO"))
+        b.ports[inp] = b.node(inp, xd, ybot + 0.15, "PO")
+        # two receivers: bottom row (N) and top row (P), M3 drops
+        for side, x, yrow, model, dev_y in (
+                ("a", 3.25 + 0.5 * k, rx_bot, "nch", ybot),
+                ("b", 6.25 + 0.5 * k, rx_top, "pch", ytop)):
+            out = "O%d%s" % (k, side)
+            dev = b.device("XMR%d%s" % (k, side), model, out, net,
+                           "VSS" if model == "nch" else "VDD", x, dev_y)
+            b.via(net, "VIA2", x, yk)
+            b.wire(net, "M3", x, yk, x, yrow, W3)
+            b.via(net, "VIA2", x, yrow)
+            b.via(net, "VIA1", x, yrow)
+            b.attach(dev["g"], net, "M1", x, yrow, 40.0)
+            yo = 0.2 if model == "nch" else 2.55
+            b.attach(dev["d"], out, "M1", x - 0.1, yo, 30.0)
+            b.wire(out, "M1", x - 0.1, yo, x - 0.35, yo, W1)
+            b.ports[out] = b.node(out, x - 0.35, yo, "M1")
+    # VSS shield track between S4 and S5, tied to the VSS strap
+    b.wire("VSS", "M2", 1.0, y_sh, L, y_sh, W2)
+    b.via("VSS", "VIA2", xs_vss, y_sh)
+    # M4 nets over S1 and S4: port on the left, receiver on the right
+    for k, (net, yk, x0, x1) in enumerate((("X0", ys[1], 2.0, 6.0),
+                                           ("X1", ys[4], 3.0, 8.0))):
+        xe = 9.5 + 0.5 * k
+        b.wire(net, "M4", x0, yk, xe, yk, W4)
+        b.ports[net] = b.node(net, x0, yk, "M4")
+        for cut in ("VIA3", "VIA2", "VIA1"):
+            b.via(net, cut, xe, yk)
+        b.wire(net, "M1", xe, yk, xe, rx_bot, W1)
+        dev = b.device("XMRX%d" % k, "nch", "OX%d" % k, net, "VSS", xe, ybot)
+        b.attach(dev["g"], net, "M1", xe, rx_bot, 40.0)
+        b.attach(dev["d"], "OX%d" % k, "M1", xe - 0.1, 0.2, 30.0)
+        b.wire("OX%d" % k, "M1", xe - 0.1, 0.2, xe - 0.35, 0.2, W1)
+        b.ports["OX%d" % k] = b.node("OX%d" % k, xe - 0.35, 0.2, "M1")
+    # M3 power straps across the bus
+    b.wire("VDD", "M3", xs_vdd, rx_bot, xs_vdd, yvdd, W3)
+    b.wire("VSS", "M3", xs_vss, yvss, xs_vss, y_sh, W3)
+    b.wire("VSS", "M3", xs_vss, y_sh, xs_vss, rx_top, W3)
+    for net, x, y in (("VDD", xs_vdd, yvdd), ("VSS", xs_vss, yvss)):
+        b.via(net, "VIA2", x, y)
+        b.via(net, "VIA1", x, y)
+    # rails, split at the device sources and the straps
+    xend = 10.6
+    for net, y, devs, extra in (("VDD", yvdd, "p", [xs_vdd]),
+                                ("VSS", yvss, "n", [xs_vss])):
+        xs_att = []
+        for inst, model, nodes in b.insts:
+            if (model == "pch") == (devs == "p"):
+                xs_att.append((b.info(nodes["s"])[1], nodes["s"]))
+        pts = sorted(set([-0.4, xend] + extra + [x for x, _ in xs_att]))
+        for xa, xb in zip(pts[:-1], pts[1:]):
+            b.wire(net, "M1", xa, y, xb, y, 0.12)
+        for x, pin in xs_att:
+            b.attach(pin, net, "M1", x, y, 25.0)
+        b.ports[net] = b.node(net, -0.4, y, "M1")
+    extract_caps(b, area=True)
     return b
 
 
@@ -474,7 +610,16 @@ def _spf(b, nm):
     return nm
 
 
-def make(outdir, loads=3, seg=0.25):
+def make(outdir, loads=3, seg=0.25, kind="cell"):
+    if kind == "bus":
+        b = build_bus(seg=seg)
+        write(b, outdir, "bus")
+        with open(os.path.join(outdir, "bus_cfg.yaml"), "a") as f:
+            f.write("# embed every signal net and its neighbours in 3D\n"
+                    "view_nets: 20\nview_aggressors: 8\n"
+                    "view_power_aggressors: true\n")
+        return [os.path.join(outdir, "bus.%s" % e)
+                for e in ("sp", "spf", "struct")]
     for v in ("a", "b"):
         b = build(v, loads=loads, seg=seg)
         write(b, outdir, "cell_" + v)

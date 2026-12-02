@@ -250,12 +250,14 @@ def cmd_config(args):
 
 def cmd_synth(args):
     from . import synth
-    files = synth.make(args.out, loads=args.loads, seg=args.seg)
+    files = synth.make(args.out, loads=args.loads, seg=args.seg,
+                       kind=args.kind)
     for f in files:
         print(f)
+    cfgf = os.path.join(args.out, "bus_cfg.yaml" if args.kind == "bus"
+                        else "cell_a_cfg.yaml")
     print("example:\n  python -m netlist_viewer analyze %s -s %s -c %s -o "
-          "%s_out" % (files[1], files[2], os.path.join(
-              args.out, "cell_a_cfg.yaml"), args.out))
+          "%s_out" % (files[0], files[2], cfgf, args.out))
     return 0
 
 
@@ -314,6 +316,9 @@ def main(argv=None):
     p.add_argument("-o", "--out", default="synth")
     p.add_argument("--loads", type=int, default=3)
     p.add_argument("--seg", type=float, default=0.25)
+    p.add_argument("--kind", choices=("cell", "bus"), default="cell",
+                   help="cell: driver, loads, neighbour (and version b); "
+                   "bus: dense coupling between many nets")
     p.set_defaults(func=cmd_synth)
     args = ap.parse_args(argv)
     if not getattr(args, "func", None):

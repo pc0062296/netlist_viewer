@@ -51,6 +51,17 @@
       </div>
       <div id="netlist" class="netlist"></div>
       <label class="cb"><input type="checkbox" id="cc-shown"> coupling lines only to shown nets</label>
+      <div class="ghead" style="margin-top:8px">Coupling between two nets</div>
+      <div class="pairsel">
+        <select id="pair-a" title="net A (coloured)"></select>
+        <button id="pair-swap" class="mini" title="swap A and B">&lt;&gt;</button>
+        <select id="pair-b" title="net B"></select>
+      </div>
+      <div class="btns">
+        <button id="pair-go">show only this pair</button>
+        <button id="pair-clear">back to all</button>
+      </div>
+      <div id="pair-sum" class="pairsum"></div>
     </details>
     <details open id="d-layers"><summary>Layers<span class="sum" id="sum-lay"></span></summary>
       <div id="laytab"></div>
@@ -192,6 +203,7 @@
       <option value="abs">absolute</option>
     </select></label>
     <label>Victim nets <input type="search" id="c-q" class="q" style="width:140px" placeholder="regex"></label>
+    <label>Aggressor nets <input type="search" id="c-qa" class="q" style="width:140px" placeholder="regex"></label>
     <label class="cb"><input type="checkbox" id="c-gnd"> ground as aggressor</label>
     <label>Max rows / columns <input type="number" id="c-max" class="num" value="25" min="2"></label>
   </div>

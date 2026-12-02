@@ -314,8 +314,11 @@ def _pack_faces(run, nr, cfg, G, sidx):
     tot = float(G["val"].sum())
     cover = [float(val[sa >= 0].sum()) / tot if tot > 0 else 0.0,
              float(val[sb >= 0].sum()) / tot if tot > 0 else 0.0]
-    key = np.concatenate([np.where(sa >= 0, (sa * 64 + fa) * 2, -1),
-                          np.where(sb >= 0, (sb * 64 + fb) * 2 + 1, -1)])
+    NA = len(run["nl"].nets) + 1
+    ag = G["aggr"][sel] + 1
+    key = np.concatenate([np.where(sa >= 0, ((sa * 64 + fa) * 2) * NA + ag, -1),
+                          np.where(sb >= 0, ((sb * 64 + fb) * 2 + 1) * NA + ag,
+                                   -1)])
     pick = np.concatenate([np.arange(len(sel)), np.arange(len(sel))])
     m = key >= 0
     if not m.any():
@@ -333,10 +336,17 @@ def _pack_faces(run, nr, cfg, G, sidx):
             score = np.maximum(score, np.abs(ws) / mx)
     keep = np.argsort(-score)[:cfg["max_view_faces"]]
     keep.sort()
-    side = uk[keep] % 2
-    sf = uk[keep] // 2
+    agg = uk[keep] % NA - 1
+    rest = uk[keep] // NA
+    side = rest % 2
+    sf = rest // 2
+    fnames = sorted(set(run["nl"].nets[a] for a in agg if a >= 0))
+    fidx = dict((nm, i) for i, nm in enumerate(fnames))
     out = {"n": int(len(keep)), "s": b64(sf // 64, "<i4"),
            "f": b64(sf % 64, "u1"), "side": b64(side, "u1"),
+           "a": b64(np.array([fidx.get(run["nl"].nets[a], 0) if a >= 0
+                              else 0 for a in agg]), "<u2"),
+           "anames": fnames,
            "c": b64(c[keep] * FF), "cnt": b64(cnt[keep], "<i4"),
            "cover": cover, "nall": int(len(uk))}
     return out, [(a, k, ws[keep]) for a, k, ws in dsum]

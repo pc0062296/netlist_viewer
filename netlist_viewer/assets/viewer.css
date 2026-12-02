@@ -256,3 +256,11 @@ table.dq td.st { white-space: nowrap; font-weight: 600; }
 }
 
 #labels { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 1; }
+
+.pairsel { display: grid; grid-template-columns: 1fr auto 1fr; gap: 4px; align-items: center; }
+.pairsel select { width: 100%; }
+.pairsum { margin-top: 4px; font-size: 12px; }
+.pairsum table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.pairsum td { padding: 1px 3px; border-top: 1px solid var(--grid); }
+.pairsum td.r { text-align: right; }
+.pairsum .big { font-size: 15px; font-weight: 600; color: var(--text-primary); }
