@@ -162,7 +162,7 @@ state.
 | Region | x / y / z range with two-handle sliders or numbers; `shown nets`, `all`, or a box of radius r around the last clicked point |
 | Colour | resistors by delay contribution, cumulative delay (Elmore at the wire), delta delay across the wire, Reff contribution, cumulative Reff (driver -> wire, 1 A into the sink), delta Reff, current share, R, R per length, capacitance, neck; capacitors by delay cost or value; nodes by cumulative delay / Reff / capacitance; other nets grey or by their own slowest arc; thresholds hide small resistors / capacitors; "only the current path" keeps the resistors that carry at least the given share of the sink current |
 | Structure | heat of the shown nets on the shapes, or grey by layer; opacity; coupling on faces (own / aggressor / both, faces making up X % of the total) |
-| View | z scale, wire width, 3D / top / front / side |
+| View | resistors drawn as lines (default; width in pixels, readable at any zoom) or as boxes (metal width and layer thickness); capacitor line width; x / y / z scale; 3D / top / front / side |
 
 Coupling on faces (Show: C on faces): every coupling capacitor between a
 victim node and an aggressor node is drawn along the ray from one to the
@@ -173,6 +173,11 @@ wires above each other their top / bottom faces.  To keep it readable
 only the largest faces that make up a chosen share of the total are drawn
 (default 80 %), optionally only the own or only the aggressor faces; the
 legend says how much of the coupling could be mapped to shapes.
+
+Heat colours go from blue (low) to red (high) in the 3D view and in all
+heat maps (the ramp is interpolated in OKLCH and keeps at least 3.6:1
+contrast on the light and the dark background); differences (version
+diff) use blue (faster) - grey (no change) - red (slower).
 
 Hovering shows the values of wires, vias, nodes, capacitors, faces,
 structure shapes, drivers and sinks.  Clicking keeps them in a panel with
