@@ -253,6 +253,47 @@ class TestFormatsAndDiff(Tmp):
                 self.assertEqual(x.sink_names, y.sink_names)
                 np.testing.assert_allclose(x.T, y.T, rtol=1e-9)
 
+    def test_spice_pos_without_layer_attributes(self):
+        """Real SPICE + .pos: no $lvl on R / C lines (layers from .pos),
+        unit suffixes, '+' continuations, ';N' internal nodes, a cap
+        inside a net, a .pos node that is not in the netlist."""
+        import re
+        src = os.path.join(self.d, "cell_a.sp")
+        lines = []
+        for k, line in enumerate(io.open(src).read().splitlines()):
+            t = line.split()
+            if t and t[0][0] in "RC":
+                t = re.sub(r"\s*\$\S+", "", line).split()
+                v = float(t[3])
+                t[3] = ("%gk" % (v / 1e3)) if t[0][0] == "R" else \
+                    ("%gf" % (v * 1e15))
+                if k % 5 == 0:
+                    lines += [" ".join(t[:3]), "+ " + " ".join(t[3:])]
+                    continue
+                line = " ".join(t)
+            lines.append(line)
+        lines.insert(-1, "Cp1 ZN&1 ZN&2 1e-22")
+        sp = _write(self.d, "blk.sp", "\n".join(lines) + "\n")
+        pos = io.open(os.path.join(self.d, "cell_a.pos")).read().splitlines()
+        pos = [(";" if i % 2 else "") + l for i, l in enumerate(pos)]
+        _write(self.d, "blk.pos", "\n".join(pos + [
+            "N VPP 0.01 0.02 NSUB"]) + "\n")
+        st = read_structure(os.path.join(self.d, "cell_a.struct"))
+        st.xy_scale = 0.001
+        nl = read_netlist(sp, self.cfg)
+        self.assertEqual(int(np.isnan(nl.node_x).sum()), 0)
+        layers = Layers([nl], self.cfg, st)
+        rc = ResClasses(nl, layers)
+        # resistors between two layers are named after the via layer of
+        # the stack between them
+        self.assertTrue(set(["CO", "VIA1", "VIA2"]) <= set(rc.names))
+        res, _ = analyze_netlist(nl, layers, rc, self.cfg)
+        ref = _analyze(os.path.join(self.d, "cell_a.spf"), self.cfg)
+        ta = dict((r.name, r) for r in res)
+        for r in ref["results"]:
+            for x, y in zip(ta[r.name].arcs, r.arcs):
+                np.testing.assert_allclose(x.T, y.T, rtol=1e-5)
+
     def test_neck_found(self):
         ra = _analyze(os.path.join(self.d, "cell_a.spf"), self.cfg)
         zn = [r for r in ra["results"] if r.name == "ZN"][0]

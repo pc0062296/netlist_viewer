@@ -99,7 +99,16 @@ XM0 XM0#d XM0#g XM0#s XM0#b nmos
 
 Layer attributes: a resistor reads `$lvl` or `$layer`; a capacitor reads
 `$lvl1/$lvl2` or `$layer1/$layer2` (a single `$lvl` applies to both ends).
-Without them the layers of the nodes are used.
+Without them the layers of the nodes are used (.pos, *|S / *|I / *|P).
+A resistor between two layers is named after the only via layer of the
+structure stack between them (e.g. `VIA1`), otherwise `M1-M2`.  So a
+SPICE + .pos netlist without any layer attribute gives the same resistor
+classes as a DSPF with `$lvl`.
+
+Layer names: the .pos layer names of the SPICE + .pos flow are the names
+of the structure stack.  The DSPF `*LAYER_MAP` names / numbers are a
+different set: map them to the stack names with `layer_map` in the
+settings file (`stack_name: [dspf names]`).
 
 Structure file:
 

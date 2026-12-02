@@ -315,10 +315,17 @@ def read_spice(path, cfg, pos_path=None):
                 term = "p%d" % (k + 1)
             pins.append((term, node(nm)))
         nl.instances.append(Instance(name, model, pins, dt))
+    noport = []
     for p in nl.port_nets:
         i = nl.node_id.get(p)
         if i is not None:
             nl.port_nodes.add(i)
+        elif p in nl.net_id:
+            noport.append(p)
+    if noport:
+        nl.warnings.append("%s: ports without a node of the same name (no "
+                           "port driver / sink for them): %s" % (
+                               path, ", ".join(sorted(noport)[:20])))
 
     if pos_path is None:
         cand = os.path.splitext(path)[0] + ".pos"

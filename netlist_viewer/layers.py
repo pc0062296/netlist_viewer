@@ -77,6 +77,26 @@ class Layers(object):
         self.is_via = np.array([bool(via_re.match(c)) for c in order],
                                dtype=bool)
         self.unknown_z = sorted(unknown)
+        # via / contact layers of the structure stack, to name resistors
+        # between two layers after the via layer between them
+        self.stack_vias = []
+        if structure is not None:
+            for nm in structure.stack:
+                if via_re.match(nm):
+                    z = structure.layer_z(nm)
+                    self.stack_vias.append((nm, z[0], z[1]))
+
+    def via_between(self, a, b):
+        """Name of the only via layer of the stack between canonical
+        layers a and b (both with known z), else None."""
+        if not self.stack_vias or not (self.known_z[a] and self.known_z[b]):
+            return None
+        lo, hi = (a, b) if self.zb[a] <= self.zb[b] else (b, a)
+        z0, z1 = self.zt[lo], self.zb[hi]
+        eps = 1e-6 * max(1.0, abs(z1))
+        found = [nm for nm, zb, zt in self.stack_vias
+                 if zb >= z0 - eps and zt <= z1 + eps]
+        return found[0] if len(found) == 1 else None
 
     def zmid(self, i):
         return 0.5 * (self.zb[i] + self.zt[i])
@@ -131,7 +151,8 @@ class ResClasses(object):
                                                      a != b)
                 elif a >= 0 and b >= 0 and a != b:
                     lo, hi = (a, b) if a < b else (b, a)
-                    nm = layers.names[lo] + "-" + layers.names[hi]
+                    nm = layers.via_between(lo, hi) or \
+                        (layers.names[lo] + "-" + layers.names[hi])
                     via = True
                 elif a >= 0 or b >= 0:
                     x = a if a >= 0 else b
