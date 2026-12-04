@@ -1931,38 +1931,81 @@
 
   // ---------------------------------------------------------- picking
   var ray = new T3.Raycaster(), mouse = new T3.Vector2(), moveReq = false, lastEv = null;
+  // Points (nodes, aggressor nodes, capacitors to ground) are drawn with a
+  // fixed size in pixels, so they are picked by their distance to the mouse
+  // on the screen: a ray threshold in um misses them when zoomed out, grabs
+  // far ones when zoomed in and prefers the one nearest the camera.
+  var _pv = new T3.Matrix4(), _pm = new T3.Matrix4();
+  function pointHit(mx, my, r) {
+    var pr = renderer.getPixelRatio ? renderer.getPixelRatio() : 1;
+    var rad = Math.max(6, 0.5 * S.nodeSize / pr + 3), best = null;
+    _pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    function scan(obj, a, stride, off, n, bonus) {
+      var w = obj.matrixWorld.elements, m = _pm.multiplyMatrices(_pv, obj.matrixWorld).elements;
+      for (var i = 0; i < n; i++) {
+        var k = i * stride + off, x = a[k], y = a[k + 1], z = a[k + 2];
+        var cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+        if (cw <= 1e-12) { continue; }
+        var sx = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / cw + 1) * 0.5 * r.width;
+        var sy = (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / cw) * 0.5 * r.height;
+        var d = Math.sqrt((sx - mx) * (sx - mx) + (sy - my) * (sy - my)) - bonus;
+        if (d > rad) { continue; }
+        var cz = (m[2] * x + m[6] * y + m[10] * z + m[14]) / cw;
+        if (cz < -1 || cz > 1) { continue; }
+        if (best && !(d < best.d - 1 || (d <= best.d + 1 && cz < best.depth))) { continue; }
+        var wp = new T3.Vector3(w[0] * x + w[4] * y + w[8] * z + w[12], w[1] * x + w[5] * y + w[9] * z + w[13],
+          w[2] * x + w[6] * y + w[10] * z + w[14]);
+        if (!regionOk(wp)) { continue; }
+        best = { d: d, depth: cz, object: obj, index: i, instanceId: i, faceIndex: i, point: wp, distance: 0 };
+      }
+    }
+    function pts(obj) {
+      var at = obj && obj.visible && obj.geometry.attributes.position;
+      if (at && at.count) { scan(obj, at.array, 3, 0, at.count, 0); }
+    }
+    shownObjs().forEach(function (o) {
+      if (!o.grp.visible) { return; }
+      pts(o.nodes); pts(o.cn); pts(o.gp);
+      if (o.pins.visible && o.pins.count) { scan(o.pins, o.pins.instanceMatrix.array, 16, 12, o.pins.count, 3); }
+    });
+    return best;
+  }
   function pick(ev) {
     var r = renderer.domElement.getBoundingClientRect();
-    mouse.x = ((ev.clientX - r.left) / r.width) * 2 - 1;
-    mouse.y = -((ev.clientY - r.top) / r.height) * 2 + 1;
+    var mx = ev.clientX - r.left, my = ev.clientY - r.top;
+    var ph = pointHit(mx, my, r);
+    if (ph) { return ph; }
+    mouse.x = (mx / r.width) * 2 - 1;
+    mouse.y = -(my / r.height) * 2 + 1;
     ray.setFromCamera(mouse, camera);
-    var objs = [], wpick = 0.05;
+    ray.params.Line2 = { threshold: 4 };
+    var objs = [];
     shownObjs().forEach(function (o) {
-      wpick = Math.max(wpick, 0.004 * Math.max(o.g.bb[3] - o.g.bb[0], o.g.bb[4] - o.g.bb[1]));
       if (o.elem.visible && o.elem.count) { objs.push(o.elem); }
       if (o.rl.visible) { objs.push(o.rl); }
       if (o.cl.visible) { objs.push(o.cl); }
-      if (o.gp.visible) { objs.push(o.gp); }
-      if (o.nodes && o.nodes.visible) { objs.push(o.nodes); }
-      if (o.cn.visible) { objs.push(o.cn); }
       if (o.pins.visible && o.pins.count) { objs.push(o.pins); }
       if (o.fm.visible) { objs.push(o.fm); }
     });
-    ray.params.Points.threshold = wpick;
-    ray.params.Line2 = { threshold: 4 };
-
     if (spLines) { objs.push(spLines); }
-    if (stGroup && stGroup.visible) {
-      stGroup.children.forEach(function (m) { if (m.visible) { objs.push(m); } });
-    }
-    var hits = ray.intersectObjects(objs, false);
-    for (var i = 0; i < hits.length; i++) {
-      var hu = hits[i].object.userData;
-      if (hu.kind === "box" && hu.entry !== undefined) {
-        var he = stLayers[hu.entry];
-        if (he.hid && he.hid[hits[i].instanceId]) { continue; }
-      }
+    // wires, capacitors, faces and devices first; structure shapes only when
+    // nothing else is under the mouse (they are large and in front)
+    var hits = ray.intersectObjects(objs, false), i;
+    for (i = 0; i < hits.length; i++) {
       if (regionOk(hits[i].point)) { return hits[i]; }
+    }
+    if (stGroup && stGroup.visible) {
+      var sobjs = [];
+      stGroup.children.forEach(function (m) { if (m.visible) { sobjs.push(m); } });
+      hits = ray.intersectObjects(sobjs, false);
+      for (i = 0; i < hits.length; i++) {
+        var hu = hits[i].object.userData;
+        if (hu.kind === "box" && hu.entry !== undefined) {
+          var he = stLayers[hu.entry];
+          if (he.hid && he.hid[hits[i].instanceId]) { continue; }
+        }
+        if (regionOk(hits[i].point)) { return hits[i]; }
+      }
     }
     return null;
   }
@@ -2005,13 +2048,37 @@
     return shapeInfo(h, u);
   }
   function nodeNames(nd) { return nd._names || (nd._names = nd.names.split("\n")); }
+  // other nodes of the net drawn at exactly the same point
+  function samePoint(nd, j) {
+    if (!nd._same) {
+      var x = arr(nd, "x"), y = arr(nd, "y"), z = arr(nd, "z"), m = {};
+      for (var k = 0; k < nd.n; k++) {
+        var key = x[k] + "," + y[k] + "," + z[k];
+        (m[key] || (m[key] = [])).push(k);
+      }
+      nd._same = m;
+      nd._sx = x; nd._sy = y; nd._sz = z;
+    }
+    return (nd._same[nd._sx[j] + "," + nd._sy[j] + "," + nd._sz[j]] || []).filter(function (k) { return k !== j; });
+  }
+  function layerZText(l) {
+    if (l < 0 || !DATA.layers[l]) { return "? (z from the connected nodes)"; }
+    var L = DATA.layers[l];
+    return L.known ? L.name : L.name + " (not in the structure stack; z " + (L.zsrc || "fallback order") + ")";
+  }
   function nodeInfo(o, j) {
     var nd = o.n.nodes, c = arr(nd, "cm", "i4")[j], l = arr(nd, "l", "i2")[j];
     var focus = o.i === S.focus, a = arcOf(o.n, focus), d = detOf(o.n, focus);
-    var rows = [["node", nodeNames(nd)[j]], ["net", o.n.name],
+    var rows = [["node", nodeNames(nd)[j]]], same = samePoint(nd, j);
+    if (same.length) {
+      var cmA = arr(nd, "cm", "i4"), shorted = same.every(function (k) { return cmA[k] === c; });
+      rows.push(["same point", same.length + " more node" + (same.length > 1 ? "s" : "") + (shorted ? " (shorted)" : "") + ": " +
+        same.slice(0, 3).map(function (k) { return nodeNames(nd)[k]; }).join(", ") + (same.length > 3 ? ", ..." : "")]);
+    }
+    rows.push(["net", o.n.name],
       ["x, y, z", fmt(arr(nd, "x")[j], 6) + ", " + fmt(arr(nd, "y")[j], 6) + ", " + fmt(arr(nd, "z")[j], 4)],
-      ["layer", l >= 0 ? DATA.layers[l].name : "?"],
-      ["capacitance", fmt(arr(nd, "c")[c], 4) + " fF" + (nd.nc < nd.n ? " (with shorted nodes)" : "")]];
+      ["layer", layerZText(l)],
+      ["capacitance", fmt(arr(nd, "c")[c], 4) + " fF" + (nd.nc < nd.n ? " (with shorted nodes)" : "")]);
     if (a && a.nv) { rows.push(["cumulative delay", fmt(arr(a, "nv")[c], 4) + " ps"]); }
     if (d && d.nu) { rows.push(["cumulative Reff", fmt(arr(d, "nu")[c], 4) + " ohm (path to " + d.name + ")"]); }
     if (!a && o.n.powerres && o.n.powerres.v) { rows.push(["IR drop per A", fmt(arr(o.n.powerres, "v")[c], 4) + " ohm"]); }
@@ -2143,7 +2210,7 @@
       moveReq = false;
       var info = describe(pick(lastEv)), tip = $("hover");
       if (!info) { tip.style.display = "none"; return; }
-      tip.innerHTML = table({ title: info.title, rows: info.rows.slice(0, 8) });
+      tip.innerHTML = table({ title: info.title, rows: info.rows.slice(0, 10) });
       var r = $("view-wrap").getBoundingClientRect();
       var x = lastEv.clientX - r.left + 14, y = lastEv.clientY - r.top + 14;
       tip.style.display = "block";
@@ -3006,7 +3073,7 @@
   function renderSummary() {
     var h = dataCheck();
     h += "<div class=\"card\"><div class=\"ctitle\">Layers (z in um)</div>" + tbl(["layer", "z bottom", "z top", "kind", "z source"],
-      DATA.layers.map(function (l) { return [l.name, fmt(l.zb, 4), fmt(l.zt, 4), l.via ? "via" : "wire", l.known ? "structure" : "fallback order"]; })) + "</div>";
+      DATA.layers.map(function (l) { return [l.name, fmt(l.zb, 4), fmt(l.zt, 4), l.via ? "via" : "wire", l.known ? "structure" : (l.zsrc || "fallback order")]; })) + "</div>";
     if (DATA.sheet && DATA.sheet.length) {
       h += "<div class=\"card\"><div class=\"ctitle\">Estimated sheet resistance (R x W / L with W from the structure)</div>" +
         tbl(["dataset", "layer", "ohm/sq (median)", "resistors", "median width um"], DATA.sheet.map(function (s) {

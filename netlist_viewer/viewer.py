@@ -60,16 +60,16 @@ def choose_view_nets(results, cfg, spec, forced=None):
 def _elem_z(run, ng, sel):
     nl, rc, lay = run["nl"], run["rc"], run["layers"]
     g = ng.e_glob[sel]
-    zm = np.append(0.5 * (lay.zb + lay.zt), 0.0)
+    nz = lay.node_z(nl, rc)
     la = rc.node_canon[nl.r_a[g]]
     lb = rc.node_canon[nl.r_b[g]]
     cls_layer = np.array([lay.index.get(n, -1) for n in rc.names] + [-1],
                          dtype=np.int64)
     cl = cls_layer[ng.e_cls[sel]]
+    za = nz[nl.r_a[g]]
+    zb = nz[nl.r_b[g]]
     la = np.where(la >= 0, la, cl)
     lb = np.where(lb >= 0, lb, cl)
-    za = zm[la]
-    zb = zm[lb]
     # a via whose two ends sit on the same layer (or unknown): span its own
     # layer
     via = rc.is_via[ng.e_cls[sel]]
@@ -229,16 +229,18 @@ def _cap_groups(run, nr):
     vn = vic[first]
     o = oth[first]
     zm = np.append(0.5 * (layers.zb + layers.zt), np.nan)
+    nz = layers.node_z(nl, rc)
     lv = ng.cap_lown[g0]
     lv = np.where(lv >= 0, lv, ng.clayer[vn])
     la = ng.cap_loth[g0]
     la = np.where(la >= 0, la, rc.node_canon[o])
     vx, vy = ng.cx[vn], ng.cy[vn]
     vz = zm[lv]
-    vz = np.where(np.isfinite(vz), vz, 0.0)
+    vz = np.where(np.isfinite(vz), vz, nz[ng.rep_global[vn]])
     ox, oy = nl.node_x[o], nl.node_y[o]
     nopos = ~(np.isfinite(ox) & np.isfinite(oy))
     oz = zm[la]
+    oz = np.where(np.isfinite(oz) | nopos, oz, nz[o])
     G.update({"vx": vx, "vy": vy, "vz": vz, "lv": lv, "la": la,
               "ox": np.where(nopos, vx, ox), "oy": np.where(nopos, vy, oy),
               "oz": np.where(np.isfinite(oz), oz, vz + 0.05),
@@ -520,9 +522,11 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
         li = np.sort(np.concatenate([imp, rest]))
     g = gn[li]
     cm = ng.comp[li]
-    zm = np.append(0.5 * (layers.zb + layers.zt), 0.0)
+    zm = np.append(0.5 * (layers.zb + layers.zt), np.nan)
     lay = rc.node_canon[g]
     lay = np.where(lay >= 0, lay, ng.clayer[cm])
+    nzg = zm[lay]
+    nzg = np.where(np.isfinite(nzg), nzg, layers.node_z(nl, rc)[g])
     npos = np.full(ng.n, -1, dtype=np.int64)
     npos[cm[::-1]] = np.arange(len(li))[::-1]
     ccap = np.bincount(ng.cap_node, weights=np.where(ng.cap_kind == 3, 0.0,
@@ -530,7 +534,7 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
                        minlength=ng.n)
     out["nodes"] = {
         "n": int(len(li)), "nc": int(ng.n),
-        "x": b64(nl.node_x[g]), "y": b64(nl.node_y[g]), "z": b64(zm[lay]),
+        "x": b64(nl.node_x[g]), "y": b64(nl.node_y[g]), "z": b64(nzg),
         "l": b64(lay, "<i2"), "cm": b64(cm, "<i4"),
         "c": b64(ccap * FF),
         "names": "\n".join(nl.node_names[i] for i in g),
@@ -664,11 +668,11 @@ def _pack_signal_path(run, sp, evs):
     the drawn segments and the main current path, the devices with the
     positions of their pins."""
     nl, rc, layers = run["nl"], run["rc"], run["layers"]
-    zm = np.append(0.5 * (layers.zb + layers.zt), 0.0)
+    nz = layers.node_z(nl, rc)
 
     def pt(node):
         return [_num(nl.node_x[node], 7), _num(nl.node_y[node], 7),
-                _num(zm[rc.node_canon[node]], 5)]
+                _num(nz[node], 5)]
     nets = []
     for pn in sp.nets:
         e = {"net": pn.name, "role": pn.role, "trans": pn.trans,
@@ -864,7 +868,8 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
     data["layers"] = [{"name": n, "zb": _num(layers.zb[i]),
                        "zt": _num(layers.zt[i]),
                        "via": bool(layers.is_via[i]),
-                       "known": bool(layers.known_z[i])}
+                       "known": bool(layers.known_z[i]),
+                       "zsrc": layers.z_src.get(n, "")}
                       for i, n in enumerate(layers.names)]
     view = []
     forced = None

@@ -345,6 +345,8 @@ def read_spice(path, cfg, pos_path=None):
 
 def read_pos(nl, path):
     unknown = 0
+    twice = 0
+    seen = {}
     with io.open(path, "r", errors="replace") as fh:
         for no, line in enumerate(fh, 1):
             s = line.strip()
@@ -365,10 +367,18 @@ def read_pos(nl, path):
             except ValueError:
                 raise ParseError("%s:%d: bad coordinates %r" % (path, no, s))
             lay = nl.layer(t[4]) if len(t) >= 5 else -1
+            prev = seen.get(i)
+            if prev is not None and prev != (x, y, lay):
+                twice += 1
+            seen[i] = (x, y, lay)
             nl.set_pos(i, x, y, lay)
     if unknown:
         nl.warnings.append("%s: %d nodes not in the netlist were skipped"
                            % (path, unknown))
+    if twice:
+        nl.warnings.append("%s: %d nodes are listed again with another "
+                           "position or layer (the last line is used)"
+                           % (path, twice))
 
 
 def _add_cap(nl, name, a, b, val, attrs, grounds, node):

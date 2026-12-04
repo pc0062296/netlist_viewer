@@ -115,8 +115,9 @@ def cmd_analyze(args):
     st, notes = _load_structure(args.structure, cfg, [nl])
     layers = Layers([nl], cfg, st)
     if layers.unknown_z:
-        notes.append("layers without z in the structure stack (fallback "
-                     "order used): " + ", ".join(layers.unknown_z))
+        notes.append("layers without z in the structure stack: " +
+                     ", ".join("%s (z %s)" % (c, layers.z_src.get(c, ""))
+                               for c in layers.unknown_z))
     run = _analyze(nl, layers, cfg, args.net)
     out = args.out
     if not os.path.isdir(out):

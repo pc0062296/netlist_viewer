@@ -24,6 +24,27 @@ def _examples(names, n=5):
     return s + (", ..." if len(names) > n else "")
 
 
+def same_point_groups(nl, rc):
+    """Groups of nodes (lists of node ids) of one net at the same x, y on
+    the same layer, largest first."""
+    ok = np.nonzero(np.isfinite(nl.node_x) & np.isfinite(nl.node_y))[0]
+    if len(ok) < 2:
+        return []
+    key = np.stack([nl.node_net[ok].astype(float), nl.node_x[ok],
+                    nl.node_y[ok], rc.node_canon[ok].astype(float)], axis=1)
+    _, inv, cnt = np.unique(key, axis=0, return_inverse=True,
+                            return_counts=True)
+    inv = inv.reshape(-1)
+    multi = np.nonzero(cnt > 1)[0]
+    if not len(multi):
+        return []
+    order = np.argsort(inv, kind="stable")
+    starts = np.concatenate([[0], np.cumsum(cnt)])
+    groups = [list(ok[order[starts[k]:starts[k + 1]]]) for k in multi]
+    groups.sort(key=lambda g: -len(g))
+    return groups
+
+
 class Check(object):
     def __init__(self):
         self.rows = []
@@ -50,9 +71,25 @@ def check_run(run, label, cfg, structure=None, mapping=None, faces=None):
               n - int(xy.sum()), _examples(np.array(nl.node_names)[~xy])))
     lay = nl.node_layer >= 0
     f = float(lay.sum()) / n if n else 1.0
+    zsrc = ""
+    if f < 1:
+        layers.node_z(nl, rc)
+        zc = getattr(nl, "node_z_src", {})
+        zsrc = "; z from " + ", ".join(
+            "%s %d" % (k, zc[k]) for k in ("wire layer", "neighbours",
+                                           "median") if zc.get(k))
     c.add(_share_status(f), a, "nodes with a layer", _pct(f),
-          "" if f >= 1 else "%d without, e.g. %s" % (
-              n - int(lay.sum()), _examples(np.array(nl.node_names)[~lay])))
+          "" if f >= 1 else "%d without, e.g. %s%s" % (
+              n - int(lay.sum()), _examples(np.array(nl.node_names)[~lay]),
+              zsrc))
+    dup = same_point_groups(nl, rc)
+    if dup:
+        nn = sum(len(g) for g in dup)
+        c.add(INFO, a, "nodes at the same point", "%d at %d points" % (
+            nn, len(dup)), "same net, x, y and layer, drawn on top of each "
+            "other (the hover lists them all), e.g. %s" % "; ".join(
+                "/".join(nl.node_names[i] for i in g[:3]) +
+                ("/..." if len(g) > 3 else "") for g in dup[:3]))
     unk = [k for k, nm in enumerate(rc.names) if nm == "?"]
     nq = int(np.isin(rc.cls, unk).sum()) if unk else 0
     c.add(OK if nq == 0 else WARN, a, "resistors with a layer class",
@@ -136,9 +173,10 @@ def check_run(run, label, cfg, structure=None, mapping=None, faces=None):
               "netlist layers found in the stack",
               "%d of %d" % (len(layers.names) - len(unknown),
                             len(layers.names)),
-              "" if not unknown else "not in the stack (fallback z, not "
-              "drawn on shapes): %s; map them with layer_map" %
-              _examples(unknown, 10))
+              "" if not unknown else "not in the stack (not drawn on "
+              "shapes; map them with layer_map), z %s" % _examples(
+                  ["%s %s" % (u, layers.z_src.get(u, "")) for u in unknown],
+                  10))
         for w in structure.warnings:
             c.add(WARN, a, "structure file", "", w)
         tc = structure.tag_counts()

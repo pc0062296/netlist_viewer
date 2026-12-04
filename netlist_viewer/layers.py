@@ -31,6 +31,84 @@ def _fallback_level(name):
     return 2.0 * k + 0.5
 
 
+def _layer_neighbours(netlists, lmap, wanted):
+    """Canonical layers next to each wanted layer: the layers of the
+    other end of its resistors (node layers) and, for a resistor with a
+    layer attribute, the layers of its two nodes."""
+    near = dict((c, set()) for c in wanted)
+    for nl in netlists:
+        if not len(nl.r_a):
+            continue
+        canon = [lmap(r) for r in nl.layers]
+        la = nl.node_layer[nl.r_a]
+        lb = nl.node_layer[nl.r_b]
+        rl = nl.r_layer
+        pairs = []
+        for u, v in ((la, lb), (rl, la), (rl, lb)):
+            m = (u >= 0) & (v >= 0) & (u != v)
+            if m.any():
+                pairs.append(np.stack([u[m], v[m]], axis=1))
+        if not pairs:
+            continue
+        for u, v in np.unique(np.concatenate(pairs), axis=0):
+            cu, cv = canon[u], canon[v]
+            if cu == cv:
+                continue
+            if cu in near:
+                near[cu].add(cv)
+            if cv in near:
+                near[cv].add(cu)
+    return near
+
+
+def _place_between(unknown, near, zinfo, step, src, is_via):
+    """z of layers without a stack entry from the layers they connect to.
+    Between the lowest and the highest of them: a via layer fills the gap
+    from the top of the lower one to the bottom of the upper one, a wire
+    layer gets the usual thickness in the middle of the gap.  Layers with
+    known layers on both sides are placed first, round by round (a chain
+    of unknown layers); a layer with a single known neighbour goes next to
+    it, above or below as the name order says, only when no layer with
+    two sides is left.  Returns the layers left over."""
+    pending = list(unknown)
+    while pending:
+        snap = dict(zinfo)
+        cand = {}
+        for c in pending:
+            zs = sorted((0.5 * (snap[m][0] + snap[m][1]), m)
+                        for m in near.get(c, ()) if snap.get(m) is not None)
+            if zs:
+                cand[c] = zs
+        two = [c for c in pending if c in cand and
+               cand[c][-1][0] - cand[c][0][0] > 1e-9]
+        todo = two or [c for c in pending if c in cand]
+        if not todo:
+            break
+        for c in todo:
+            zs = cand[c]
+            (z0, lo), (z1, hi) = zs[0], zs[-1]
+            if z1 - z0 > 1e-9:
+                g0, g1 = snap[lo][1], snap[hi][0]
+                if g1 - g0 < 0.1 * step:
+                    mid, gap = 0.5 * (z0 + z1), 0.5 * min(step, z1 - z0)
+                else:
+                    mid, gap = 0.5 * (g0 + g1), g1 - g0
+                h = 0.5 * (gap if is_via(c) else min(step, gap))
+                zb, zt = mid - h, mid + h
+                src[c] = "between %s and %s" % (lo, hi)
+            else:
+                zb0, zt0 = snap[lo]
+                if _fallback_level(c) >= _fallback_level(lo):
+                    zb, zt = zt0, zt0 + step
+                    src[c] = "above %s (only connection)" % lo
+                else:
+                    zb, zt = zb0 - step, zb0
+                    src[c] = "below %s (only connection)" % lo
+            zinfo[c] = (zb, zt)
+        pending = [c for c in pending if c not in todo]
+    return pending
+
+
 class Layers(object):
     """Canonical layer table shared by all netlists of a run.
 
@@ -53,21 +131,32 @@ class Layers(object):
         for c in names:
             z = structure.layer_z(c) if structure is not None else None
             zinfo[c] = z
-        # fallback z for layers without stack entry
+        # layers without a stack entry: between the known layers they
+        # connect to (through resistors), else a fallback order by name
         unknown = [c for c in names if zinfo[c] is None]
-        if unknown:
-            known = [zinfo[c] for c in names if zinfo[c] is not None]
-            if known:
-                base = max(z[1] for z in known)
-                step = max(0.05, np.median([z[1] - z[0] for z in known]))
-            else:
-                base, step = 0.0, 0.1
-            levels = sorted(set(_fallback_level(c) for c in unknown))
+        self.z_src = dict((c, "structure") for c in names
+                          if zinfo[c] is not None)
+        known = [zinfo[c] for c in names if zinfo[c] is not None]
+        if known:
+            base = max(z[1] for z in known)
+            step = max(0.05, np.median([z[1] - z[0] for z in known]))
+        else:
+            base, step = 0.0, 0.1
+        if unknown and known:
+            near = _layer_neighbours(netlists, self.lmap, set(unknown))
+            rest = _place_between(unknown, near, zinfo, step, self.z_src,
+                                  lambda c: bool(via_re.match(c)))
+        else:
+            rest = list(unknown)
+        if rest:
+            levels = sorted(set(_fallback_level(c) for c in rest))
             lpos = dict((lv, k) for k, lv in enumerate(levels))
-            for c in unknown:
+            for c in rest:
                 k = lpos[_fallback_level(c)]
                 zb = base + (2 * k + (1 if known else 0)) * step
                 zinfo[c] = (zb, zb + step)
+                self.z_src[c] = "name order (no connection to a " \
+                    "stack layer)" if known else "name order"
         order = sorted(names, key=lambda c: (zinfo[c][0], zinfo[c][1], c))
         self.names = order
         self.index = dict((c, i) for i, c in enumerate(order))
@@ -101,6 +190,62 @@ class Layers(object):
     def zmid(self, i):
         return 0.5 * (self.zb[i] + self.zt[i])
 
+    def node_z(self, nl, rc):
+        """z (um) of every node of nl.  A node with a layer: the middle of
+        that layer.  Without a layer: the layer of its wire resistors,
+        else the middle between the lowest and the highest z of the nodes
+        it connects to (repeated through chains of such nodes), else the
+        median z of the netlist.  Cached on nl; nl.node_z_src counts the
+        nodes per source."""
+        c = getattr(nl, "_node_z", None)
+        if c is not None and c[0] is self:
+            return c[1]
+        zm = np.append(0.5 * (self.zb + self.zt), np.nan)
+        z = zm[rc.node_canon]
+        n = len(z)
+        miss = ~np.isfinite(z)
+        cnt = {"layer": int(n - miss.sum()), "wire layer": 0,
+               "neighbours": 0, "median": 0}
+        if miss.any() and len(nl.r_a):
+            a, b = nl.r_a, nl.r_b
+            cls_layer = np.array([self.index.get(nm, -1) for nm in rc.names]
+                                 + [-1], dtype=np.int64)
+            wl = cls_layer[rc.cls]
+            wire = (wl >= 0) & ~rc.is_via[rc.cls]
+            wz = zm[wl]
+            lo = np.full(n, np.inf)
+            hi = np.full(n, -np.inf)
+            for e in (a, b):
+                m = wire & miss[e]
+                np.minimum.at(lo, e[m], wz[m])
+                np.maximum.at(hi, e[m], wz[m])
+            got = miss & (hi >= lo)
+            z[got] = 0.5 * (lo[got] + hi[got])
+            miss &= ~got
+            cnt["wire layer"] = int(got.sum())
+            while miss.any():
+                lo.fill(np.inf)
+                hi.fill(-np.inf)
+                fin = np.isfinite(z)
+                for u, v in ((a, b), (b, a)):
+                    m = miss[u] & fin[v]
+                    np.minimum.at(lo, u[m], z[v[m]])
+                    np.maximum.at(hi, u[m], z[v[m]])
+                got = miss & (hi >= lo)
+                if not got.any():
+                    break
+                z[got] = 0.5 * (lo[got] + hi[got])
+                miss &= ~got
+                cnt["neighbours"] += int(got.sum())
+        if miss.any():
+            fin = np.isfinite(z)
+            z[miss] = float(np.median(z[fin])) if fin.any() else \
+                float(np.nanmedian(zm)) if np.isfinite(zm).any() else 0.0
+            cnt["median"] = int(miss.sum())
+        nl._node_z = (self, z)
+        nl.node_z_src = cnt
+        return z
+
     def raw_to_canon(self, nl):
         return np.array([self.index[self.lmap(r)] for r in nl.layers] + [-1],
                         dtype=np.int64)
@@ -116,7 +261,8 @@ class Layers(object):
             out.append("%-24s %9.4f %9.4f  %s%s" % (
                 c, self.zb[i], self.zt[i],
                 "via" if self.is_via[i] else "wire",
-                "" if self.known_z[i] else "  (z not in stack: fallback)"))
+                "" if self.known_z[i] else "  (not in the stack: z %s)" %
+                self.z_src.get(c, "")))
         return out
 
 

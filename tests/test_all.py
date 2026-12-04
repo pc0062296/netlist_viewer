@@ -353,6 +353,72 @@ class TestMeshMath(Tmp):
         self.assertTrue(np.all(t2 > t1))
 
 
+STACK_ONLY = """\
+; INTERCONNECT/VIA STACK (FROM THE TECHNOLOGY FILE)...
+; z=2.5
+;  M2
+; z=2
+;  ILD
+; z=1
+;  M1
+; z=0.5
+; LAYERS (FROM THE TECHNOLOGY FILE)...
+layer M1 ... ID=1 ...
+layer M2 ... ID=3 ...
+;*************** BODY ******************
+(setLayer 1
+0 0 1 1)
+"""
+
+
+class TestZFill(Tmp):
+    """Layers missing from the stack and nodes without a layer get the
+    z between the layers / nodes they connect to."""
+
+    def _setup(self, text):
+        from netlist_viewer import quality
+        cfg = config.load()
+        nl = read_netlist(_write(self.d, "z.spf", text), cfg)
+        st = read_structure(_write(self.d, "z.struct", STACK_ONLY))
+        layers = Layers([nl], cfg, st)
+        rc = ResClasses(nl, layers)
+        return nl, layers, rc, quality
+
+    def test_unknown_layer_between(self):
+        nl, layers, rc, _ = self._setup(MESH_SPF)
+        i = layers.index["VIA1"]
+        self.assertFalse(layers.known_z[i])
+        self.assertAlmostEqual(layers.zb[i], 1.0)
+        self.assertAlmostEqual(layers.zt[i], 2.0)
+        self.assertEqual(layers.z_src["VIA1"], "between M1 and M2")
+        self.assertEqual(layers.z_src["M1"], "structure")
+
+    def test_nodes_without_layer(self):
+        text = MESH_SPF.replace("*|S (N#4 1 1) // $lvl=3", "*|S (N#4 1 1)") \
+            .replace("*|S (N#5 2 1) // $lvl=3", "*|S (N#5 2 1)") \
+            .replace("R6 N#4 N#5 3 $lvl=3", "R6 N#4 N#5 3 $lvl=2")
+        nl, layers, rc, _ = self._setup(text)
+        z = layers.node_z(nl, rc)
+        n4, n5 = nl.node_id["N#4"], nl.node_id["N#5"]
+        # N#5: its wire resistors are on M2
+        self.assertAlmostEqual(z[n5], 2.25)
+        # N#4: only vias, to N#1 (M1, z 0.75) and N#5 (M2, z 2.25)
+        self.assertAlmostEqual(z[n4], 1.5)
+        self.assertEqual(nl.node_z_src["wire layer"], 1)
+        self.assertEqual(nl.node_z_src["neighbours"], 1)
+        self.assertTrue(np.isfinite(z).all())
+
+    def test_same_point(self):
+        text = MESH_SPF.replace("R11 A A#1 50 $lvl=3",
+                                "R11 A A#1 50 $lvl=3\nR12 N#6 N#7 1 $lvl=3")
+        text = text.replace("*|S (N#6 3 1) // $lvl=3",
+                            "*|S (N#6 3 1) // $lvl=3\n*|S (N#7 3 1) // $lvl=3")
+        nl, layers, rc, quality = self._setup(text)
+        g = quality.same_point_groups(nl, rc)
+        self.assertEqual([sorted(nl.node_names[i] for i in x) for x in g],
+                         [["N#6", "N#7"]])
+
+
 class TestPathAndFaces(Tmp):
     def test_main_path(self):
         from netlist_viewer.analysis import main_path

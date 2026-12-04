@@ -199,6 +199,30 @@ structure extent to the netlist extent by a power of ten), z by
 directly (case-insensitive) or through `layer_map`; `stack --netlist`
 lists the matches and writes a template.
 
+Heights that are not in the stack:
+
+* A netlist layer missing from the stack goes between the stack layers
+  it connects to through resistors (the nodes before and after it): from
+  the lowest to the highest of them, a via layer filling the gap between
+  them, a wire layer with the usual layer thickness in the middle of the
+  gap.  Layers with stack layers on both sides are placed first, so a
+  chain of missing layers (`VIA1`, `M2` both missing) is placed step by
+  step; a layer connected to one stack layer only goes right above or
+  below it (as the name order says); a layer connected to none falls back
+  to the name order above the stack.  The data check, the summary page
+  (Layers) and the hover say where each z came from.  Missing layers have
+  no shapes.
+* A node without a layer: the layer of its wires; with vias only, the
+  middle between the lowest and the highest z of the nodes it connects
+  to (repeated through chains of such nodes).
+
+Nodes at the same point (same net, x, y and layer) are kept as they are
+(they are different netlist nodes) and drawn on top of each other; the
+data check counts them, the hover of one lists the others ("same point",
+"shorted" when they are merged by a short).  A node given twice in the
+.pos file with different positions keeps the last line (data check
+note).
+
 ## The 3D view
 
 The side panel has collapsible sections; each header shows its current
@@ -242,7 +266,11 @@ after shorts are merged.
 Hovering shows the values of wires, vias, nodes, capacitors, faces,
 structure shapes, drivers and sinks.  Clicking keeps them in a panel with
 buttons to focus that net, to cut the region around it, or to see only
-its layer.
+its layer.  Dots (nodes, capacitors to ground, drivers / sinks) are picked
+by their distance to the mouse on the screen (the nearest within a few
+pixels, the front one on a tie), so the pick does not depend on the zoom
+or the z scale; then wires, capacitors and devices; structure shapes only
+when nothing else is under the mouse.
 
 ## Signal path
 
@@ -358,7 +386,8 @@ without a layer, coupling capacitors whose other end has no position,
 nets without driver / sink, open sinks, power nets without port, netlist
 layers missing in the stack, structure size against the netlist (a wrong
 x/y unit is reported with the struct_xy_scale that would match), netlist
-nodes inside the structure, structure shape tags and structure nets
+nodes inside the structure, nodes at the same point, structure shape
+tags and structure nets
 found in the netlist, wire length (per layer) and vias on a structure
 shape, and coupling mapped to faces.  The page embeds the
 `view_nets` slowest nets (or `--view-net`) plus `view_aggressors`
