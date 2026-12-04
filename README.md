@@ -380,3 +380,6 @@ python -m unittest discover -s tests
 ## Licenses of embedded libraries
 
 three.js (MIT) and plotly.js (MIT), see `netlist_viewer/assets/LICENSE.*`.
+The JavaScript files of the page are stored as `.txt`
+(`netlist_viewer/assets/*_js.txt`) so that the package can be sent by
+mail: Gmail refuses `.js` files, also inside `.tar.gz` archives.

@@ -922,6 +922,10 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
     return data
 
 
+# The JavaScript of the page (three.js, plotly.js and the page script) is
+# kept in .txt files: mail services such as Gmail refuse .js files, also
+# inside .tar.gz / .zip archives, and the files are only read as text and
+# embedded in the HTML.
 def write_html(path, data):
     def asset(name):
         with io.open(os.path.join(ASSETS, name), "r", encoding="ascii") as f:
@@ -936,10 +940,10 @@ def write_html(path, data):
     parts = {
         "@@TITLE@@": title,
         "@@CSS@@": asset("viewer.css"),
-        "@@THREE@@": asset("three.bundle.js"),
-        "@@PLOTLY@@": asset("plotly.min.js"),
+        "@@THREE@@": asset("three_bundle_js.txt"),
+        "@@PLOTLY@@": asset("plotly_min_js.txt"),
         "@@DATA@@": js,
-        "@@APP@@": asset("viewer.js"),
+        "@@APP@@": asset("viewer_app_js.txt"),
     }
     out = []
     pos = 0

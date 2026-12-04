@@ -578,6 +578,26 @@ class TestCommandLine(Tmp):
         self.assertEqual(main(["stack", p]), 0)
 
 
+class TestMailable(unittest.TestCase):
+    """Gmail refuses archives that contain these file types."""
+    BLOCKED = (".ade .adp .apk .appx .appxbundle .bat .cab .chm .cmd .com "
+               ".cpl .diagcab .diagcfg .diagpack .dll .dmg .ex .ex_ .exe "
+               ".hta .img .ins .iso .isp .jar .jnlp .js .jse .lib .lnk .mde "
+               ".msc .msi .msix .msixbundle .msp .mst .nsh .pif .ps1 .scr "
+               ".sct .shb .sys .vb .vbe .vbs .vhd .vxd .wsc .wsf .wsh "
+               ".xll").split()
+
+    def test_no_blocked_file_types(self):
+        bad = []
+        for base, _, files in os.walk(ROOT):
+            if ".git" in base or "__pycache__" in base:
+                continue
+            for f in files:
+                if os.path.splitext(f)[1].lower() in self.BLOCKED:
+                    bad.append(os.path.join(base, f))
+        self.assertEqual(bad, [])
+
+
 class TestAscii(unittest.TestCase):
     def test_sources_are_ascii(self):
         bad = []
