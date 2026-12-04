@@ -35,6 +35,22 @@ The file has three parts:
   (setLayer 33
   200 40 1 220 44 3)              box x1 y1 z1 x2 y2 z2
 
+  A header line before a block tags the shapes of the blocks that follow
+  it, up to the next header:
+
+  simpleFloat / complexFloat      floating metal (no signal)
+  net VDD                         shapes of net VDD
+  node 1 1&p1 ...                 shapes of node 1&p1 of net 1
+                                  (read as: node <net> <node> ...)
+  deviceRegion ; device111        device channel, named by the text
+                                  after ';' (or after the keyword)
+  dielectricLayer name ; 3.9      background dielectric: the block that
+  (x1 y1 z1 x2 y2 z2 ...)         follows is skipped
+  RCchecksum ...                  end of the body; the rest is not read
+
+  Other header words are kept as a tag of kind 'other' with a warning.
+  Text after ';' on a body line is a comment.
+
 x/y are scaled by struct_xy_scale (auto: matched to the netlist extent),
 z by struct_z_scale.
 """
@@ -50,6 +66,13 @@ _Z_RE = re.compile(r"^z\s*=\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)$")
 _NAME_RE = re.compile(r"^[A-Za-z_][\w:.\-+$]*$")
 _LAYER_RE = re.compile(r"^\s*(\w+)\s+(\S+).*?\bID\s*=\s*(-?\d+)")
 _TOK_RE = re.compile(r"\(|\)|[^\s()]+")
+_NUM_START = frozenset("0123456789-+.")
+
+# tag kinds
+FLOAT, NET, NODE, DEVICE, OTHER = "float", "net", "node", "device", "other"
+HEADERS = {"simplefloat": FLOAT, "complexfloat": FLOAT, "net": NET,
+           "node": NODE, "deviceregion": DEVICE,
+           "dielectriclayer": "dielectric", "rcchecksum": "end"}
 
 
 class StructureError(Exception):
@@ -61,6 +84,9 @@ class Structure(object):
     layer_name: id -> name; layer_kind: id -> kind keyword
     boxes: arrays lid, x1, y1, x2, y2, z1, z2 (z nan: from the stack)
     polys: list of (lid, z1, z2, vertices (n, 2) array)
+    tags: list of dicts kind (float / net / node / device / other), sub
+        (header word), net, node, name; b_tag / p_tag: tag index of every
+        box / polygon, -1 for none
     """
 
     def __init__(self, path):
@@ -74,6 +100,26 @@ class Structure(object):
         self.z_scale = 1.0
         self.unknown_words = 0
         self.n_lines = 0
+        self.tags = []
+        self.p_tag = []
+        self.n_dielectric = 0
+        self.checksum = None
+        self.unknown_headers = {}
+
+    def tag_counts(self):
+        """Shapes per tag kind ('' for untagged)."""
+        out = {}
+        kinds = [t["kind"] for t in self.tags]
+        tb = np.asarray(self.b_tag, dtype=np.int64)
+        tp = np.asarray(self.p_tag, dtype=np.int64)
+        for t in np.concatenate([tb, tp]) if len(tb) + len(tp) else []:
+            k = kinds[t] if t >= 0 else ""
+            out[k] = out.get(k, 0) + 1
+        return out
+
+    def tag_nets(self):
+        """Net names (as written) of the net / node / device tags."""
+        return sorted(set(t["net"] for t in self.tags if t["net"]))
 
     # ---- geometry in um ----------------------------------------------
     def layer_z(self, name):
@@ -138,9 +184,11 @@ class Structure(object):
         no_z = int(np.isnan(lo).sum())
         idx = np.nonzero(m)[0]
         out = {"lid": lid[idx], "x1": xa[idx], "y1": ya[idx],
-               "x2": xb[idx], "y2": yb[idx], "z1": lo[idx], "z2": hi[idx]}
+               "x2": xb[idx], "y2": yb[idx], "z1": lo[idx], "z2": hi[idx],
+               "tag": self.b_tag[idx]}
         polys = []
-        for (pl, pz1, pz2, v) in self.polys:
+        ptag = []
+        for k, (pl, pz1, pz2, v) in enumerate(self.polys):
             nm = self.layer_name.get(pl, "id%d" % pl)
             if layer_ok and not layer_ok(nm):
                 continue
@@ -158,6 +206,7 @@ class Structure(object):
                         vv[:, 1].max() < bbox[1] or vv[:, 1].min() > bbox[3]:
                     continue
             polys.append((pl, min(a, b), max(a, b), vv))
+            ptag.append(self.p_tag[k])
         truncated = 0
         if limit is not None and len(idx) + len(polys) > limit:
             # keep the largest shapes
@@ -172,43 +221,72 @@ class Structure(object):
             if len(polys) > limit:
                 truncated += len(polys) - limit
                 polys = polys[:limit]
+                ptag = ptag[:limit]
         out["polys"] = polys
+        out["ptag"] = np.asarray(ptag, dtype=np.int64)
         out["no_z"] = no_z
         out["truncated"] = truncated
         return out
 
     def summary(self):
-        return ("%s: %d stack layers, %d layer ids, %d boxes, %d polygons"
-                % (self.path, len(self.stack), len(self.layer_name),
-                   len(self.b_lid), len(self.polys)))
+        s = ("%s: %d stack layers, %d layer ids, %d boxes, %d polygons"
+             % (self.path, len(self.stack), len(self.layer_name),
+                len(self.b_lid), len(self.polys)))
+        tc = self.tag_counts()
+        parts = ["%d %s" % (tc[k], lab) for k, lab in (
+            (NET, "net"), (NODE, "node"), (FLOAT, "floating"),
+            (DEVICE, "device region"), (OTHER, "other tag"),
+            ("", "untagged")) if tc.get(k)]
+        if self.tags:
+            s += "\n  shapes: " + ", ".join(parts)
+        if self.n_dielectric:
+            s += "\n  dielectric blocks skipped: %d" % self.n_dielectric
+        if self.checksum is not None:
+            s += "\n  RCchecksum %s" % self.checksum
+        return s
 
 
 def read_structure(path):
     st = Structure(path)
     b_lid = array("l")
+    b_tag = array("l")
     b = [array("d") for _ in range(6)]      # x1 y1 x2 y2 z1 z2
     polys = []
+    p_tag = []
     section = None
     zs = []                 # z boundaries in order
     slabs = {}              # name -> [zmin, zmax]
     pending = []            # names after the last z line
-    cur = None              # current setLayer id
-    depth = 0
-    poly_z = None           # (z1, z2) after 'poly'
-    poly_depth = None
-    poly_v = None
     nan = math.nan
+    tag_of = {}
+    P = {"cur": None,       # current setLayer id
+         "depth": 0,
+         "poly_z": None,    # (z1, z2) after 'poly'
+         "poly_depth": None,
+         "poly_v": None,
+         "tag": -1,         # tag of the shapes that follow
+         "skip": 0,         # 1: skip the next block, 2: skip blocks
+                            # without setLayer (after a dielectric)
+         "skipping": False, # inside a skipped block
+         "decide": False}   # next token decides if the block is skipped
+    bad = {"outside": 0, "outside_at": None, "count": 0, "count_at": None,
+           "inblock": 0}
 
     def flush_numbers(nums, no):
         n = len(nums)
         if n == 0:
             return
+        cur = P["cur"]
         if cur is None:
-            raise StructureError("%s:%d: coordinates outside setLayer"
-                                 % (path, no))
+            bad["outside"] += 1
+            if bad["outside_at"] is None:
+                bad["outside_at"] = no
+            return
+        tg = P["tag"]
         if n % 4 == 0 and n % 6 != 0:
             for k in range(0, n, 4):
                 b_lid.append(cur)
+                b_tag.append(tg)
                 b[0].append(nums[k])
                 b[1].append(nums[k + 1])
                 b[2].append(nums[k + 2])
@@ -218,6 +296,7 @@ def read_structure(path):
         elif n % 6 == 0:
             for k in range(0, n, 6):
                 b_lid.append(cur)
+                b_tag.append(tg)
                 b[0].append(nums[k])
                 b[1].append(nums[k + 1])
                 b[4].append(nums[k + 2])
@@ -225,9 +304,60 @@ def read_structure(path):
                 b[3].append(nums[k + 4])
                 b[5].append(nums[k + 5])
         else:
-            raise StructureError(
-                "%s:%d: %d numbers on one line; expected 4 (x1 y1 x2 y2) "
-                "or 6 (x1 y1 z1 x2 y2 z2)" % (path, no, n))
+            bad["count"] += 1
+            if bad["count_at"] is None:
+                bad["count_at"] = (no, n)
+
+    def tag_index(key):
+        i = tag_of.get(key)
+        if i is None:
+            i = len(st.tags)
+            tag_of[key] = i
+            st.tags.append({"kind": key[0], "sub": key[1], "net": key[2],
+                            "node": key[3], "name": key[4]})
+        return i
+
+    def header(text, comment, no):
+        """A header line at the start of a block; False at RCchecksum."""
+        words = text.split()
+        kw = words[0]
+        kind = HEADERS.get(kw.lower())
+        args = words[1:]
+        if P["depth"] > 0:
+            # a header inside an open block: the block was not closed
+            bad["inblock"] += 1
+            P["depth"] = 0
+            P["cur"] = None
+            P["poly_z"] = P["poly_v"] = P["poly_depth"] = None
+            P["skipping"] = False
+        P["skip"] = 0
+        P["decide"] = False
+        if kind == "end":
+            st.checksum = " ".join(args + ([comment] if comment else []))
+            return False
+        if kind == "dielectric":
+            st.n_dielectric += 1
+            P["tag"] = -1
+            P["skip"] = 1
+            return True
+        name = comment if comment else " ".join(args)
+        if kind == FLOAT:
+            key = (FLOAT, kw, "", "", name)
+        elif kind == NET:
+            key = (NET, kw, args[0] if args else "", "",
+                   comment)
+        elif kind == NODE:
+            key = (NODE, kw, args[0] if args else "",
+                   args[1] if len(args) > 1 else "",
+                   " ".join(args[2:]) + (" ; " + comment if comment
+                                         else ""))
+        elif kind == DEVICE:
+            key = (DEVICE, kw, "", "", name)
+        else:
+            st.unknown_headers[kw] = st.unknown_headers.get(kw, 0) + 1
+            key = (OTHER, kw, "", "", name)
+        P["tag"] = tag_index(key)
+        return True
 
     def close_slab(z):
         if zs and pending:
@@ -241,6 +371,113 @@ def read_structure(path):
                     r[0] = min(r[0], lo)
                     r[1] = max(r[1], hi)
         del pending[:]
+
+    def tokens(s, no):
+        nums = []
+        toks = _TOK_RE.findall(s)
+        i = 0
+        nt = len(toks)
+        while i < nt:
+            t = toks[i]
+            if P["decide"]:
+                # first token of a top level block after a dielectric
+                P["decide"] = False
+                if t.lower() == "setlayer":
+                    P["skip"] = 0
+                    P["skipping"] = False
+                else:
+                    P["skipping"] = True
+            if t == "(":
+                P["depth"] += 1
+                if P["depth"] == 1 and P["skip"]:
+                    if P["skip"] == 1:
+                        P["skipping"] = True
+                        P["skip"] = 2
+                    else:
+                        P["decide"] = True
+                if P["skipping"]:
+                    i += 1
+                    continue
+                if P["poly_z"] is not None and P["poly_v"] is None:
+                    P["poly_v"] = []
+                    P["poly_depth"] = P["depth"]
+                i += 1
+                continue
+            if t == ")":
+                if P["skipping"] or P["decide"]:
+                    P["depth"] -= 1
+                    if P["depth"] <= 0:
+                        P["depth"] = 0
+                        P["skipping"] = False
+                        P["decide"] = False
+                    i += 1
+                    continue
+                if P["poly_v"] is not None and \
+                        P["depth"] == P["poly_depth"]:
+                    pv = P["poly_v"]
+                    if P["cur"] is None:
+                        bad["outside"] += 1
+                        if bad["outside_at"] is None:
+                            bad["outside_at"] = no
+                    elif len(pv) >= 6 and len(pv) % 2 == 0:
+                        polys.append((P["cur"], P["poly_z"][0],
+                                      P["poly_z"][1],
+                                      np.asarray(pv).reshape(-1, 2)))
+                        p_tag.append(P["tag"])
+                    else:
+                        st.warnings.append(
+                            "%s:%d: polygon with %d numbers skipped"
+                            % (path, no, len(pv)))
+                    P["poly_v"] = P["poly_z"] = P["poly_depth"] = None
+                else:
+                    flush_numbers(nums, no)
+                    nums = []
+                P["depth"] -= 1
+                if P["depth"] <= 0:
+                    P["depth"] = 0
+                    P["cur"] = None
+                i += 1
+                continue
+            if P["skipping"]:
+                i += 1
+                continue
+            tl = t.lower()
+            if tl == "setlayer":
+                flush_numbers(nums, no)
+                nums = []
+                if i + 1 >= nt:
+                    raise StructureError("%s:%d: setLayer without id"
+                                         % (path, no))
+                try:
+                    P["cur"] = int(toks[i + 1])
+                except ValueError:
+                    raise StructureError("%s:%d: bad layer id %r"
+                                         % (path, no, toks[i + 1]))
+                i += 2
+                continue
+            if tl == "poly":
+                flush_numbers(nums, no)
+                nums = []
+                try:
+                    P["poly_z"] = (float(toks[i + 1]), float(toks[i + 2]))
+                except (ValueError, IndexError):
+                    raise StructureError("%s:%d: poly needs z1 z2"
+                                         % (path, no))
+                i += 3
+                continue
+            try:
+                v = float(t)
+            except ValueError:
+                st.unknown_words += 1
+                i += 1
+                continue
+            if P["poly_v"] is not None:
+                P["poly_v"].append(v)
+            else:
+                nums.append(v)
+            i += 1
+        if P["poly_v"] is None:
+            flush_numbers(nums, no)
 
     with io.open(path, "r", errors="replace") as fh:
         no = 0
@@ -277,109 +514,93 @@ def read_structure(path):
                 continue
             if section == "stack":
                 section = None
-            if section == "layers" or (section is None and "ID=" in s):
-                m = _LAYER_RE.match(s)
-                if m:
-                    lid = int(m.group(3))
-                    st.layer_name[lid] = m.group(2)
-                    st.layer_kind[lid] = m.group(1)
-                continue
             if section != "body":
-                if s.startswith("("):
+                w0 = s.split(None, 1)[0].split("(", 1)[0].lower()
+                if s[0] == "(" or w0 in HEADERS:
                     section = "body"
                 else:
+                    if section == "layers" or "ID=" in s:
+                        m = _LAYER_RE.match(s)
+                        if m:
+                            lid = int(m.group(3))
+                            st.layer_name[lid] = m.group(2)
+                            st.layer_kind[lid] = m.group(1)
                     continue
             # ---- body ----
-            if poly_v is None and "(" not in s and ")" not in s and \
-                    s[0] not in "ps":
+            comment = ""
+            if ";" in s:
+                s, comment = s.split(";", 1)
+                s = s.strip()
+                comment = comment.strip()
+                if not s:
+                    continue
+            c0 = s[0]
+            if c0 in _NUM_START and "(" not in s and ")" not in s:
+                # a line of numbers (the common case)
+                if P["decide"]:
+                    P["decide"] = False
+                    P["skipping"] = True
+                if P["skipping"]:
+                    continue
                 try:
                     nums = [float(t) for t in s.split()]
                 except ValueError:
-                    st.unknown_words += 1
-                    continue
-                flush_numbers(nums, no)
-                continue
-            nums = []
-            toks = _TOK_RE.findall(s)
-            i = 0
-            nt = len(toks)
-            while i < nt:
-                t = toks[i]
-                if t == "(":
-                    depth += 1
-                    if poly_z is not None and poly_v is None:
-                        poly_v = []
-                        poly_depth = depth
-                    i += 1
-                    continue
-                if t == ")":
-                    if poly_v is not None and depth == poly_depth:
-                        if len(poly_v) >= 6 and len(poly_v) % 2 == 0:
-                            polys.append((cur, poly_z[0], poly_z[1],
-                                          np.asarray(poly_v).reshape(-1, 2)))
-                        else:
-                            st.warnings.append(
-                                "%s:%d: polygon with %d numbers skipped"
-                                % (path, no, len(poly_v)))
-                        poly_v = None
-                        poly_z = None
-                        poly_depth = None
+                    nums = None
+                if nums is not None:
+                    if P["poly_v"] is not None:
+                        P["poly_v"].extend(nums)
                     else:
                         flush_numbers(nums, no)
-                        nums = []
-                    depth -= 1
-                    if depth <= 0:
-                        depth = 0
-                        cur = None
-                    i += 1
                     continue
-                tl = t.lower()
-                if tl == "setlayer":
-                    flush_numbers(nums, no)
-                    nums = []
-                    if i + 1 >= nt:
-                        raise StructureError("%s:%d: setLayer without id"
-                                             % (path, no))
-                    try:
-                        cur = int(toks[i + 1])
-                    except ValueError:
-                        raise StructureError("%s:%d: bad layer id %r"
-                                             % (path, no, toks[i + 1]))
-                    i += 2
-                    continue
-                if tl == "poly":
-                    flush_numbers(nums, no)
-                    nums = []
-                    try:
-                        poly_z = (float(toks[i + 1]), float(toks[i + 2]))
-                    except (ValueError, IndexError):
-                        raise StructureError("%s:%d: poly needs z1 z2"
-                                             % (path, no))
-                    i += 3
-                    continue
-                try:
-                    v = float(t)
-                except ValueError:
-                    st.unknown_words += 1
-                    i += 1
-                    continue
-                if poly_v is not None:
-                    poly_v.append(v)
-                else:
-                    nums.append(v)
-                i += 1
-            if poly_v is None:
-                flush_numbers(nums, no)
+            if c0 != "(" and c0 != ")" and c0 not in _NUM_START:
+                w0 = s.split(None, 1)[0]
+                k = w0.find("(")
+                if k > 0:
+                    w0 = w0[:k]
+                wl = w0.lower()
+                if wl in HEADERS or (P["depth"] == 0 and
+                                     wl not in ("setlayer", "poly")):
+                    k = s.find("(")
+                    head, rest = (s, "") if k < 0 else (s[:k], s[k:])
+                    if head.strip():
+                        if not header(head, comment, no):
+                            break
+                        if rest:
+                            tokens(rest, no)
+                        continue
+            tokens(s, no)
         st.n_lines = no
     if pending:
         st.warnings.append("stack: layers after the last z line have no "
                            "bottom: %s" % ", ".join(pending))
+    if P["depth"] > 0:
+        st.warnings.append("%s: %d parenthesis(es) still open at the end "
+                           "of the body" % (path, P["depth"]))
+    if bad["outside"]:
+        st.warnings.append("%s: %d line(s) of coordinates outside a "
+                           "setLayer block skipped (first at line %d)"
+                           % (path, bad["outside"], bad["outside_at"]))
+    if bad["count"]:
+        st.warnings.append("%s: %d line(s) with a number count other than "
+                           "4 (x1 y1 x2 y2) or 6 (x1 y1 z1 x2 y2 z2) "
+                           "skipped (first at line %d: %d numbers)"
+                           % ((path, bad["count"]) + bad["count_at"]))
+    if bad["inblock"]:
+        st.warnings.append("%s: %d header(s) inside an open block; the "
+                           "block was closed there" % (path, bad["inblock"]))
+    if st.unknown_headers:
+        st.warnings.append("%s: unknown block headers kept as tags: %s"
+                           % (path, ", ".join(
+                               "%s (%d)" % kv for kv in
+                               sorted(st.unknown_headers.items()))))
     st.stack = dict((k, (v[0], v[1])) for k, v in slabs.items())
     st._ci = dict((k.lower(), v) for k, v in st.stack.items())
     st.b_lid = np.asarray(b_lid, dtype=np.int64)
+    st.b_tag = np.asarray(b_tag, dtype=np.int64)
     st.b_x1, st.b_y1, st.b_x2, st.b_y2, st.b_z1, st.b_z2 = \
         [np.asarray(a, dtype=float) for a in b]
     st.polys = polys
+    st.p_tag = p_tag
     if st.unknown_words:
         st.warnings.append("%s: %d unknown words in the body were skipped"
                            % (path, st.unknown_words))

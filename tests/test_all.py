@@ -57,6 +57,57 @@ poly 2.2 3.2
 200 40 1 220 44 3)
 """
 
+TAGGED_STRUCT = """\
+; INTERCONNECT/VIA STACK (FROM THE TECHNOLOGY FILE)...
+; z=2
+;  M2
+; z=1.5
+;  VIA1
+; z=1
+;  M1
+; z=0.5
+;  PO, OD
+; z=0
+; LAYERS (FROM THE TECHNOLOGY FILE)...
+layer M1 ID=1
+viaLayer VIA1 ID=2
+layer M2 ID=3
+layer PO ID=4
+layer OD ID=5
+;*************** BODY ******************
+(setLayer 5
+0 0 10 10)
+simpleFloat
+(setLayer 1
+20 20 30 30
+40 40 50 50)
+complexFloat
+(setLayer 3
+poly 1.5 2
+(0 0
+5 0
+5 5))
+net VDD
+(setLayer 1
+100 0 110 10) (setLayer 3 100 0 110 10)
+node 1 1&p1 extra
+(setLayer 1
+200 0 210 10)
+node 1 1
+(setLayer 2
+205 5 0.5 207 7 1.5)
+dielectricLayer metal0_xx ; 3.9
+(0 0 0 1000 1000 0.5
+0 0 0.5 1000 1000 1)
+(0 0 1 1000 1000 1.5)
+deviceRegion ; device111
+(setLayer 4
+300 0 302 10)   ; a comment
+RCchecksum 1234abcd 99
+(setLayer 1
+999 999 1000 1000)
+"""
+
 MESH_SPF = """\
 *|DSPF 1.3
 *|DELIMITER #
@@ -145,6 +196,73 @@ class TestStructure(Tmp):
         self.assertAlmostEqual(sh["z1"][4], 1.0)
         self.assertAlmostEqual(sh["z2"][4], 3.0)
         self.assertEqual(st.warnings, [])
+
+    def test_tags(self):
+        st = read_structure(_write(self.d, "t.txt", TAGGED_STRUCT))
+        self.assertEqual(st.warnings, [])
+        # the dielectric blocks and everything after RCchecksum are skipped
+        self.assertEqual(list(st.b_lid), [5, 1, 1, 1, 3, 1, 2, 4])
+        self.assertEqual(st.n_dielectric, 1)
+        self.assertEqual(st.checksum, "1234abcd 99")
+        kinds = [st.tags[t]["kind"] if t >= 0 else "" for t in st.b_tag]
+        self.assertEqual(kinds, ["", "float", "float", "net", "net", "node",
+                                 "node", "device"])
+        self.assertEqual(st.tags[st.p_tag[0]]["sub"], "complexFloat")
+        self.assertEqual(st.tags[st.b_tag[3]]["net"], "VDD")
+        t = st.tags[st.b_tag[5]]
+        self.assertEqual((t["net"], t["node"], t["name"]),
+                         ("1", "1&p1", "extra"))
+        self.assertEqual(st.tags[st.b_tag[7]]["name"], "device111")
+        self.assertEqual(st.tag_nets(), ["1", "VDD"])
+        self.assertEqual(st.tag_counts(), {"": 1, "float": 3, "net": 2,
+                                           "node": 2, "device": 1})
+        sh = st.shapes()
+        self.assertEqual(list(sh["tag"]), list(st.b_tag))
+        self.assertEqual(list(sh["ptag"]), st.p_tag)
+
+    def test_bad_lines_warn(self):
+        txt = USER_STRUCT + "(1 2 3 4)\n(setLayer 41\n1 2 3 4 5)\n" \
+            "foo bar\n(setLayer 41\n5 5 6 6)\n"
+        st = read_structure(_write(self.d, "b.txt", txt))
+        w = "\n".join(st.warnings)
+        self.assertIn("outside a setLayer block", w)
+        self.assertIn("5 numbers", w)
+        self.assertIn("unknown block headers kept as tags: foo (1)", w)
+        self.assertEqual(len(st.b_lid), 6)
+        self.assertEqual(st.tags[st.b_tag[-1]]["kind"], "other")
+
+    def test_shape_index_nets(self):
+        from netlist_viewer.geometry import ShapeIndex
+        st = read_structure(_write(self.d, "t.txt", TAGGED_STRUCT))
+        # all on M1 around (5, 5): floating (largest), net a, net b,
+        # untagged, device region (smallest)
+        n = 5
+        sh = {"lid": np.ones(n, dtype=np.int64),
+              "x1": np.array([0.0, 1.0, 2.0, 3.0, 4.0]),
+              "x2": np.array([10.0, 9.0, 8.0, 7.0, 6.0]),
+              "y1": np.zeros(n), "y2": np.full(n, 10.0),
+              "z1": np.zeros(n), "z2": np.ones(n), "polys": [],
+              "ptag": np.zeros(0, dtype=np.int64)}
+        tags = [{"kind": "float", "net": ""}, {"kind": "net", "net": "A"},
+                {"kind": "net", "net": "B"}, {"kind": "device", "net": ""}]
+        sh["tag"] = np.array([0, 1, 2, -1, 3])
+        sidx = ShapeIndex(sh, {1: "M1"}, tags)
+        # names do not match the netlist: no net filter, smallest normal
+        self.assertEqual(sidx.find("M1", 5, 5, "A"), 3)
+        sidx.use_net = True
+        self.assertEqual(sidx.find("M1", 5, 5, "a"), 1)
+        self.assertEqual(sidx.find("M1", 5, 5, "B"), 2)
+        self.assertEqual(sidx.find("M1", 5, 5, "C"), 3)
+        self.assertEqual(sidx.find("M1", 5, 5), 3)
+        # only floating and the device region left: the device region
+        sh["tag"] = np.array([0, 0, 0, 0, 3])
+        sidx = ShapeIndex(sh, {1: "M1"}, tags)
+        self.assertEqual(sidx.find("M1", 5, 5, "A"), 4)
+        # only floating: nothing
+        sh["tag"] = np.zeros(n, dtype=np.int64)
+        sidx = ShapeIndex(sh, {1: "M1"}, tags)
+        self.assertEqual(sidx.find("M1", 5, 5, "A"), -1)
+        self.assertEqual(len(st.tags) > 0, True)
 
 
 def _analyze(path, cfg):
@@ -342,7 +460,7 @@ class TestWhatifAndQuality(Tmp):
         self.assertLess(abs(p / e - 1), 0.02)
 
     def test_quality(self):
-        from netlist_viewer.quality import BAD, WARN, check_run
+        from netlist_viewer.quality import BAD, OK, WARN, check_run
         st = read_structure(os.path.join(self.d, "cell_a.struct"))
         st.xy_scale = 0.001
         sp = os.path.join(self.d, "cell_a.sp")
@@ -354,6 +472,12 @@ class TestWhatifAndQuality(Tmp):
                "idx": idx}
         rows = check_run(run, "A", self.cfg, st)
         self.assertEqual([r for r in rows if r["status"] in (BAD, WARN)], [])
+        # the synthetic structure is tagged (net, node, floating, device)
+        by = dict((r["item"], r) for r in rows)
+        self.assertEqual(by["structure nets found in the netlist"]["status"],
+                         OK)
+        for k in ("net", "node", "floating", "device region"):
+            self.assertIn(k, by["structure shape tags"]["value"])
         # half of the .pos lines missing, structure unit wrong
         pos = io.open(os.path.join(self.d, "cell_a.pos")).read().splitlines()
         _write(self.d, "cell_a.pos", "\n".join(pos[::2]) + "\n")

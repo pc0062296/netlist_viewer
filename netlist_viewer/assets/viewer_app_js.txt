@@ -131,7 +131,8 @@
     scale: "lin", thrR: 0, thrC: 0, cmax: 1, xs: 1, ys: 1, zs: 5, ws: 1,
     drawR: "lines", lwR: 3, lwC: 1.5, nodeSize: 6,
     lab: "off", labWhich: "all", labRx: null, labOverlap: true, labMax: 2000, labPicked: {},
-    show: { r: true, cc: false, cg: false, cf: false, nodes: false, pins: true, st: true },
+    show: { r: true, cc: false, cg: false, cf: false, nodes: false, pins: true, st: true, sf: true, sd: true },
+    stWhich: "all",
     rows: {}, region: null, ccShownOnly: false, pickPoint: null, path: 0, pair: null,
     faceSide: "both", faceCover: 0.8
   };
@@ -383,9 +384,11 @@
 
   // ---------------------------------------------------------- chips
   var CHIPS = [["r", "R network"], ["cc", "C coupling"], ["cg", "C to ground"], ["cf", "C on faces"],
-    ["nodes", "nodes"], ["pins", "drivers / sinks"], ["st", "structure"]];
+    ["nodes", "nodes"], ["pins", "drivers / sinks"], ["st", "structure"], ["sf", "floating"], ["sd", "device regions"]];
   function renderChips() {
-    $("chips").innerHTML = CHIPS.map(function (c) {
+    $("chips").innerHTML = CHIPS.filter(function (c) {
+      return (c[0] !== "sf" || stHas(1)) && (c[0] !== "sd" || stHas(2));
+    }).map(function (c) {
       var dis = (c[0] === "st" || c[0] === "cf") && !DATA.structure;
       return "<button class=\"chip" + (S.show[c[0]] && !dis ? " on" : "") + "\" data-k=\"" + c[0] + "\"" +
         (dis ? " disabled" : "") + ">" + c[1] + "</button>";
@@ -396,8 +399,10 @@
         renderChips(); refilter(); structureVisibility(); recolorStructure(); legend(); status(); render();
       });
     });
-    var on = CHIPS.filter(function (c) { return S.show[c[0]]; }).map(function (c) {
-      return { r: "R", cc: "Cc", cg: "Cg", cf: "faces", nodes: "nodes", pins: "pins", st: "struct" }[c[0]];
+    var on = CHIPS.filter(function (c) {
+      return S.show[c[0]] && (c[0] !== "sf" || stHas(1)) && (c[0] !== "sd" || stHas(2));
+    }).map(function (c) {
+      return { r: "R", cc: "Cc", cg: "Cg", cf: "faces", nodes: "nodes", pins: "pins", st: "struct", sf: "floating", sd: "devices" }[c[0]];
     });
     $("sum-show").textContent = on.join(", ");
   }
@@ -582,10 +587,13 @@
       nets3d().forEach(function (n, i) { S.shown[i] = true; }); netsChanged();
     });
     $("st-mode").addEventListener("change", function () { recolorStructure(); render(); });
+    $("st-which").addEventListener("change", function () {
+      S.stWhich = this.value; structureFilter(); stSummary(); status(); render();
+    });
     $("st-op").addEventListener("input", function () {
       $("st-op-v").textContent = this.value;
-      stLayers.forEach(function (l) { l.meshes.forEach(function (m) { m.material.opacity = +$("st-op").value; }); });
-      $("sum-st").textContent = "opacity " + this.value;
+      stLayers.forEach(function (l) { l.meshes.forEach(function (m) { m.material.opacity = stOpacity(l.cat, +$("st-op").value); }); });
+      stSummary();
       render();
     });
     ["xs", "ys", "zs"].forEach(function (id) {
@@ -655,7 +663,15 @@
     });
     readScales();
     $("ws-row").style.display = "none";
-    $("sum-st").textContent = "opacity " + $("st-op").value;
+    stSummary();
+    if (DATA.structure && DATA.structure.tags && DATA.structure.tags.some(function (t) { return t.net; })) {
+      $("st-which-hint").textContent = "net tags in the structure file: " + (DATA.structure.use_net ?
+        "resistors and coupling are placed only on shapes of their own net" :
+        "no tag matches a netlist net, not used for placing resistors");
+    }
+  }
+  function stSummary() {
+    $("sum-st").textContent = "opacity " + $("st-op").value + (S.stWhich === "nets" ? ", shown nets" : "");
   }
   function readScales() {
     S.xs = Math.pow(10, +$("xs").value); S.ys = Math.pow(10, +$("ys").value); S.zs = Math.pow(10, +$("zs").value);
@@ -926,6 +942,7 @@
     nets3d().forEach(function (n, i) { if (n._o && n._o.grp) { n._o.grp.visible = !!S.shown[i]; } });
     computeAll();
     refilter();
+    structureFilter();
     recolorStructure();
     legend();
     status();
@@ -1266,42 +1283,69 @@
   }
 
   // ---------------------------------------------------------- structure
+  // Shapes are grouped per structure layer and category: 0 normal (no tag,
+  // net, node, other), 1 floating (simpleFloat / complexFloat), 2 device
+  // region; each group has its own meshes so the categories toggle as a
+  // whole.  Single shapes are hidden by zeroing their instance matrix
+  // (boxes) or collapsing their vertices (polygons).
   var GREYS_L = ["#9c9c9c", "#c2c2c2", "#b0b0b0", "#d6d6d6"];
   var GREYS_D = ["#5a5a5a", "#7a7a7a", "#6a6a6a", "#8a8a8a"];
+  var FLOAT_L = "#dedede", FLOAT_D = "#363636";
+  var DEVICE_L = "#d4a000", DEVICE_D = "#e8b923";
+  function stTag(sid) {
+    var st = DATA.structure, t = -1;
+    if (!st || !st.tags) { return null; }
+    if (sid < st.nbox) { t = st.t ? arr(st, "t", "i4")[sid] : -1; }
+    else { var p = st.polys[sid - st.nbox]; t = p && p.t !== undefined ? p.t : -1; }
+    return t >= 0 ? st.tags[t] : null;
+  }
+  function tagCat(t) {
+    var tg = t >= 0 ? DATA.structure.tags[t] : null;
+    return !tg ? 0 : tg.k === "float" ? 1 : tg.k === "device" ? 2 : 0;
+  }
+  function stHas(cat) { return stLayers.some(function (e) { return e.cat === cat; }); }
+  function stOpacity(cat, op) {
+    return cat === 1 ? op * 0.5 : cat === 2 ? Math.min(1, Math.max(op * 2.5, 0.5)) : op;
+  }
   function buildStructure() {
     var st = DATA.structure;
     if (!st) { return; }
+    st.tags = st.tags || [];
     stGroup = new T3.Group();
     root.add(stGroup);
     var L = st.layers.length, i;
     var li = arr(st, "l", "u2"), x1 = arr(st, "x1"), y1 = arr(st, "y1"), z1 = arr(st, "z1"),
-      x2 = arr(st, "x2"), y2 = arr(st, "y2"), z2 = arr(st, "z2");
+      x2 = arr(st, "x2"), y2 = arr(st, "y2"), z2 = arr(st, "z2"), bt = st.t ? arr(st, "t", "i4") : null;
     var per = [], polysPer = [];
-    for (i = 0; i < L; i++) { per.push([]); polysPer.push([]); }
-    for (i = 0; i < st.nbox; i++) { per[li[i]].push(i); }
-    st.polys.forEach(function (p, k) { polysPer[p.l].push(k); });
+    for (i = 0; i < 3 * L; i++) { per.push([]); polysPer.push([]); }
+    for (i = 0; i < st.nbox; i++) { per[3 * li[i] + tagCat(bt ? bt[i] : -1)].push(i); }
+    st.polys.forEach(function (p, k) { polysPer[3 * p.l + tagCat(p.t === undefined ? -1 : p.t)].push(k); });
     var op = +$("st-op").value;
-    for (var l = 0; l < L; l++) {
-      var entry = { boxes: per[l], polys: polysPer[l], meshes: [], key: rowKey(st.layers[l].name) };
-      if (per[l].length) {
-        var mat = clipMat(new T3.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: op, depthWrite: false }));
-        var im = new T3.InstancedMesh(boxGeo, mat, per[l].length);
-        per[l].forEach(function (b, k) {
+    for (var q0 = 0; q0 < 3 * L; q0++) {
+      if (!per[q0].length && !polysPer[q0].length) { continue; }
+      var l = Math.floor(q0 / 3), cat = q0 % 3, ei = stLayers.length, opc = stOpacity(cat, op);
+      var entry = { layer: l, cat: cat, boxes: per[q0], polys: polysPer[q0], meshes: [], key: rowKey(st.layers[l].name),
+        nvis: per[q0].length + polysPer[q0].length, on: true, hid: null };
+      if (per[q0].length) {
+        var mat = clipMat(new T3.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: opc, depthWrite: false }));
+        var im = new T3.InstancedMesh(boxGeo, mat, per[q0].length);
+        per[q0].forEach(function (b, k) {
           tmpV.set(0.5 * (x1[b] + x2[b]), 0.5 * (y1[b] + y2[b]), 0.5 * (z1[b] + z2[b]));
           tmpS.set(Math.max(x2[b] - x1[b], 1e-6), Math.max(y2[b] - y1[b], 1e-6), Math.max(z2[b] - z1[b], 1e-6));
           tmpM.compose(tmpV, tmpQ.identity(), tmpS);
           im.setMatrixAt(k, tmpM);
           im.setColorAt(k, tmpC.set(0x999999));
         });
-        im.userData = { layer: l, kind: "box" };
+        im.userData = { entry: ei, layer: l, kind: "box" };
         im.computeBoundingSphere();
         stGroup.add(im);
         entry.meshes.push(im);
         entry.boxMesh = im;
+        entry.m0 = im.instanceMatrix.array.slice();
       }
-      if (polysPer[l].length) {
+      if (polysPer[q0].length) {
         var geos = [], ranges = [], off = 0;
-        polysPer[l].forEach(function (pk) {
+        polysPer[q0].forEach(function (pk) {
           var p = st.polys[pk], v = p.v, sh = new T3.Shape();
           sh.moveTo(v[0], v[1]);
           for (var q = 2; q < v.length; q += 2) { sh.lineTo(v[q], v[q + 1]); }
@@ -1316,11 +1360,12 @@
         var merged = T3.mergeGeometries(geos, false);
         merged.setAttribute("color", new T3.BufferAttribute(new Float32Array(merged.attributes.position.count * 3), 3));
         var pm = new T3.Mesh(merged, clipMat(new T3.MeshLambertMaterial({ vertexColors: true, transparent: true,
-          opacity: op, depthWrite: false, side: T3.DoubleSide })));
-        pm.userData = { layer: l, kind: "poly", ranges: ranges, ids: polysPer[l] };
+          opacity: opc, depthWrite: false, side: T3.DoubleSide })));
+        pm.userData = { entry: ei, layer: l, kind: "poly", ranges: ranges, ids: polysPer[q0] };
         stGroup.add(pm);
         entry.meshes.push(pm);
         entry.polyMesh = pm;
+        entry.p0 = merged.attributes.position.array.slice();
       }
       stLayers.push(entry);
     }
@@ -1328,14 +1373,59 @@
   function structureVisibility() {
     if (!stGroup) { return; }
     stGroup.visible = S.show.st;
-    stLayers.forEach(function (l) {
-      var on = rowOn(l.key, "s");
-      l.meshes.forEach(function (m) { m.visible = on; });
+    stLayers.forEach(function (e) {
+      var on = rowOn(e.key, "s") && (e.cat !== 1 || S.show.sf) && (e.cat !== 2 || S.show.sd);
+      e.on = on;
+      e.meshes.forEach(function (m) { m.visible = on; });
+    });
+  }
+  var stFiltered = false;
+  function structureFilter() {
+    // "only shapes of the shown nets": normal shapes with a net tag of a
+    // shown net or with a resistor of a shown net on them
+    if (!stGroup) { return; }
+    var st = DATA.structure, nb = st.nbox, keep = null;
+    if (S.stWhich === "nets") {
+      keep = new Uint8Array(nb + st.polys.length);
+      var names = {};
+      shownObjs().forEach(function (o) {
+        names[String(o.n.name).toLowerCase()] = 1;
+        var sh = o.g.shape;
+        for (var k = 0; k < sh.length; k++) { if (sh[k] >= 0) { keep[sh[k]] = 1; } }
+      });
+      var tnet = st.tags.map(function (t) { return !!(t.net && names[t.net.toLowerCase()]); });
+      var bt = st.t ? arr(st, "t", "i4") : null;
+      if (bt) { for (var i = 0; i < nb; i++) { if (bt[i] >= 0 && tnet[bt[i]]) { keep[i] = 1; } } }
+      st.polys.forEach(function (p, k) { if (p.t >= 0 && tnet[p.t]) { keep[nb + k] = 1; } });
+    } else if (!stFiltered) {
+      return;
+    }
+    stFiltered = !!keep;
+    stLayers.forEach(function (e) {
+      var all = !keep || e.cat !== 0, n = 0, j;
+      if (e.boxMesh) {
+        var a = e.boxMesh.instanceMatrix.array;
+        e.hid = all ? null : new Uint8Array(e.boxes.length);
+        e.boxes.forEach(function (b, k) {
+          if (all || keep[b]) { for (j = 0; j < 16; j++) { a[16 * k + j] = e.m0[16 * k + j]; } n++; }
+          else { for (j = 0; j < 16; j++) { a[16 * k + j] = 0; } e.hid[k] = 1; }
+        });
+        e.boxMesh.instanceMatrix.needsUpdate = true;
+      }
+      if (e.polyMesh) {
+        var pos = e.polyMesh.geometry.attributes.position, pa = pos.array, u = e.polyMesh.userData;
+        u.ids.forEach(function (pk, q) {
+          var r = u.ranges[q], s0 = 3 * r[0], s1 = 3 * (r[0] + r[1]);
+          if (all || keep[nb + pk]) { pa.set(e.p0.subarray(s0, s1), s0); n++; } else { pa.fill(0, s0, s1); }
+        });
+        pos.needsUpdate = true;
+      }
+      e.nvis = n;
     });
   }
   function recolorStructure() {
     if (!stGroup) { return; }
-    var st = DATA.structure, nb = st.nbox, greys = isDark() ? GREYS_D : GREYS_L;
+    var st = DATA.structure, nb = st.nbox, dark = isDark(), greys = dark ? GREYS_D : GREYS_L;
     var heat = null, hmax = 0;
     if ($("st-mode").value === "heat") {
       heat = new Float32Array(nb + st.polys.length);
@@ -1350,10 +1440,13 @@
       for (var j = 0; j < heat.length; j++) { if (heat[j] > hmax) { hmax = heat[j]; } }
       if (!(hmax > 0)) { heat = null; }
     }
-    var neutral = new T3.Color(cssv("--neutral"));
-    stLayers.forEach(function (e, l) {
-      var base = new T3.Color(greys[l % greys.length]);
+    var neutral = new T3.Color(cssv("--neutral")), fl = new T3.Color(dark ? FLOAT_D : FLOAT_L),
+      dv = new T3.Color(dark ? DEVICE_D : DEVICE_L);
+    stLayers.forEach(function (e) {
+      var base = new T3.Color(greys[e.layer % greys.length]);
       function colourOf(idx) {
+        if (e.cat === 1) { return fl; }
+        if (e.cat === 2) { return dv; }
         if (!heat) { return base; }
         if (heat[idx] > 0) { rampAt(norm(heat[idx], hmax), rgb); return new T3.Color(rgb[0], rgb[1], rgb[2]); }
         return neutral;
@@ -1623,13 +1716,18 @@
       "<i style=\"background:" + cssv("--series-3") + "\"></i>sink" +
       "<i style=\"background:" + otherGrey().getStyle() + "\"></i>other nets" +
       "<i style=\"background:" + cssv("--neutral") + "\"></i>zero</div>";
+    if (stGroup && S.show.st && ((stHas(1) && S.show.sf) || (stHas(2) && S.show.sd))) {
+      h += "<div class=\"keys\">" + (stHas(1) && S.show.sf ? "<i style=\"background:" + (isDark() ? FLOAT_D : FLOAT_L) +
+        "\"></i>floating shapes" : "") + (stHas(2) && S.show.sd ? "<i style=\"background:" + (isDark() ? DEVICE_D : DEVICE_L) +
+        "\"></i>device regions" : "") + "</div>";
+    }
     $("legend").innerHTML = h;
   }
   function status() {
     var objs = shownObjs(), nr = 0, ncc = 0, ncg = 0, nst = 0;
     objs.forEach(function (o) { nr += o.vis ? o.vis.length : 0; ncc += o.ccVis ? o.ccVis.length : 0; ncg += o.cgVis ? o.cgVis.length : 0; });
     if (stGroup && S.show.st) {
-      stLayers.forEach(function (l) { if (rowOn(l.key, "s")) { nst += l.boxes.length + l.polys.length; } });
+      stLayers.forEach(function (l) { if (l.on) { nst += l.nvis; } });
     }
     var f = focusNet();
     $("status").textContent = (f ? "focus " + f.name + " | " : "") + objs.length + " net" + (objs.length === 1 ? "" : "s") +
@@ -1666,6 +1764,11 @@
     }
     var hits = ray.intersectObjects(objs, false);
     for (var i = 0; i < hits.length; i++) {
+      var hu = hits[i].object.userData;
+      if (hu.kind === "box" && hu.entry !== undefined) {
+        var he = stLayers[hu.entry];
+        if (he.hid && he.hid[hits[i].instanceId]) { continue; }
+      }
       if (regionOk(hits[i].point)) { return hits[i]; }
     }
     return null;
@@ -1797,14 +1900,22 @@
   }
   function shapeInfo(h, u) {
     var st = DATA.structure, lay = st.layers[u.layer], sid;
-    if (u.kind === "box") { sid = stLayers[u.layer].boxes[h.instanceId]; }
+    if (u.kind === "box") { sid = stLayers[u.entry].boxes[h.instanceId]; }
     else {
       var vi = h.face ? h.face.a : 0;
       for (var q = 0; q < u.ranges.length; q++) {
         if (vi >= u.ranges[q][0] && vi < u.ranges[q][0] + u.ranges[q][1]) { sid = st.nbox + u.ids[q]; break; }
       }
     }
-    var rows = [["layer", lay.name + " (id " + lay.id + ")"]];
+    var rows = [["layer", lay.name + " (id " + lay.id + ")"]], tg = stTag(sid), title = "Structure shape";
+    if (tg) {
+      if (tg.k === "float") { title = "Floating shape"; rows.push(["tag", tg.s + " (no signal)"]); }
+      else if (tg.k === "device") { title = "Device region"; rows.push(["device", tg.name || "(no name)"]); }
+      else if (tg.k === "net") { rows.push(["net", tg.net]); }
+      else if (tg.k === "node") { rows.push(["net", tg.net]); rows.push(["node", tg.node]); }
+      else { rows.push(["tag", tg.s + (tg.name ? " " + tg.name : "")]); }
+      if (tg.name && (tg.k === "net" || tg.k === "node" || tg.k === "float")) { rows.push(["note", tg.name]); }
+    }
     if (u.kind === "box") {
       var b = sid, x1 = arr(st, "x1"), x2 = arr(st, "x2"), y1 = arr(st, "y1"), y2 = arr(st, "y2");
       rows.push(["x", fmt(x1[b], 6) + " .. " + fmt(x2[b], 6)]);
@@ -1817,7 +1928,7 @@
       for (var k = 0; k < o.vis.length; k++) { if (o.g.shape[o.vis[k]] === sid) { cnt++; sum += o.val.v[o.vis[k]]; } }
       if (cnt) { rows.push([o.n.name, cnt + " resistor" + (cnt > 1 ? "s" : "") + (o.colour ? ", " + fmt(sum, 4) + " " + o.val.unit : "")]); }
     });
-    return { title: "Structure shape", rows: rows, row: rowKey(lay.name) };
+    return { title: title, rows: rows, row: rowKey(lay.name) };
   }
   function table(info) {
     return "<b>" + esc(info.title) + "</b><table>" + info.rows.map(function (r) {
@@ -2704,7 +2815,14 @@
     }
     if (DATA.structure) {
       var st = DATA.structure;
+      var tk = {}, tb = st.t ? arr(st, "t", "i4") : [];
+      for (var ti = 0; ti < tb.length; ti++) { var kk = tb[ti] >= 0 ? st.tags[tb[ti]].k : ""; tk[kk] = (tk[kk] || 0) + 1; }
+      st.polys.forEach(function (p) { var k2 = p.t >= 0 ? st.tags[p.t].k : ""; tk[k2] = (tk[k2] || 0) + 1; });
+      var tparts = [["net", "net"], ["node", "node"], ["float", "floating"], ["device", "device region"], ["other", "other"], ["", "untagged"]]
+        .filter(function (x) { return tk[x[0]]; }).map(function (x) { return tk[x[0]] + " " + x[1]; });
       h += "<div class=\"card\"><div class=\"ctitle\">Structure</div><p>" + st.nbox + " boxes, " + st.polys.length + " polygons in view" +
+        ((st.tags || []).length ? " (" + tparts.join(", ") + ")" : "") +
+        (st.dielectric ? ", " + st.dielectric + " dielectric block" + (st.dielectric > 1 ? "s" : "") + " skipped" : "") +
         (st.truncated ? ", " + st.truncated + " smaller shapes left out (max_view_polys)" : "") +
         (st.no_z ? ", " + st.no_z + " shapes without z skipped" : "") + ".</p></div>";
     }

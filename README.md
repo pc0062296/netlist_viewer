@@ -151,6 +151,44 @@ poly 2.2 3.2
 200 40 1 220 44 3)                 box x1 y1 z1 x2 y2 z2
 ```
 
+A header line before a block tags the shapes of the blocks that follow,
+up to the next header:
+
+```
+simpleFloat                        floating metal (no signal)
+(setLayer 21 ...)
+complexFloat                       floating metal (no signal)
+(setLayer 31 ...)
+net VDD                            shapes of net VDD
+(setLayer 21 ...)
+node 1 1&p1 ...                    shapes of node 1&p1 of net 1 (read as
+(setLayer 21 ...)                  node <net> <node> ...)
+dielectricLayer metal0_xx ; 3.9    background dielectric: the block that
+(x1 y1 z1 x2 y2 z2 ...)            follows is skipped
+deviceRegion ; device111           device channel, named by the text
+(setLayer 11 ...)                  after ';'
+RCchecksum xxxxxxxx xxxxx          end of the body, nothing after it is read
+```
+
+Text after `;` on a body line is a comment.  Unknown header words, lines
+with a number count other than 4 or 6 and coordinates outside a setLayer
+block are skipped with a warning (Summary page / data check) instead of
+stopping the run.
+
+How the tags are used:
+
+* **floating** shapes and **device regions** each have a switch in the
+  3D view (Show: `floating`, `device regions`); floating shapes are drawn
+  lighter and more transparent, device regions in amber; hovering shows
+  the tag (simpleFloat / complexFloat, device name, net, node).
+* resistors and coupling capacitors are placed only on shapes of their
+  own net (net / node tags) when the structure net names match the
+  netlist; untagged shapes are used next, device regions last, floating
+  shapes never.  The data check reports how many structure nets were
+  found in the netlist.
+* Structure: Shapes `only shapes of the shown nets` keeps the shapes with
+  the net tag of a shown net or with one of its resistors on them.
+
 A layer listed in several slabs of the stack spans all of them (VIA12
 above: 6 .. 7.3).  x/y are scaled by `struct_xy_scale` (`auto` matches the
 structure extent to the netlist extent by a power of ten), z by
@@ -166,13 +204,13 @@ state.
 | section | what it does |
 |---|---|
 | Focus | dataset, the net coloured by the analysis, its arc and sink |
-| Show | switches: R network, C coupling (sticks from the victim node to the aggressor node), C to ground (dots on the wires), nodes, drivers / sinks, structure |
+| Show | switches: R network, C coupling (sticks from the victim node to the aggressor node), C to ground (dots on the wires), nodes, drivers / sinks, structure, floating shapes and device regions (when the structure file tags them) |
 | Nets | every net embedded in the page: show several at once (check box), pick the focus (radio), filter by name, `+ aggressors` adds the aggressor nets of the focus net; **coupling between two nets**: pick net A and net B and show only them, only the capacitors between them (lines and faces) and a summary (total C, share of each net's coupling, delay cost on each net, C by layer pair); also from a clicked capacitor ("only this pair of nets") |
 | Layers | one row per layer, ordered by height, with switches for R, C and S (structure); click a layer name to see only that layer (again: back), a column head to switch the whole column |
 | Region | x / y / z range with two-handle sliders or numbers; `shown nets`, `all`, or a box of radius r around the last clicked point |
 | Colour | resistors by delay contribution, cumulative delay (Elmore at the wire), delta delay across the wire, Reff contribution, cumulative Reff (driver -> wire, 1 A into the sink), delta Reff, current share, R, R per length, capacitance, neck; capacitors by delay cost or value; nodes by cumulative delay / Reff / capacitance; other nets grey or by their own slowest arc; thresholds hide small resistors / capacitors; "only the current path" keeps the resistors that carry at least the given share of the sink current |
 | Nodes and labels | node size; labels with the layer name, the node name or both, for all shown nodes, the focus net, the drivers and sinks, or only the nodes you click; name filter (regex); overlapping labels hidden; at most N labels drawn in the visible part of the view |
-| Structure | heat of the shown nets on the shapes, or grey by layer; opacity; coupling on faces (own / aggressor / both, faces making up X % of the total) |
+| Structure | heat of the shown nets on the shapes, or grey by layer; opacity; all shapes or only the shapes of the shown nets; coupling on faces (own / aggressor / both, faces making up X % of the total) |
 | View | resistors drawn as lines (default; width in pixels, readable at any zoom) or as boxes (metal width and layer thickness); capacitor line width; x / y / z scale; 3D / top / front / side |
 
 Coupling on faces (Show: C on faces): every coupling capacitor between a
@@ -270,8 +308,9 @@ without a layer, coupling capacitors whose other end has no position,
 nets without driver / sink, open sinks, power nets without port, netlist
 layers missing in the stack, structure size against the netlist (a wrong
 x/y unit is reported with the struct_xy_scale that would match), netlist
-nodes inside the structure, wire length (per layer) and vias on a
-structure shape, and coupling mapped to faces.  The page embeds the
+nodes inside the structure, structure shape tags and structure nets
+found in the netlist, wire length (per layer) and vias on a structure
+shape, and coupling mapped to faces.  The page embeds the
 `view_nets` slowest nets (or `--view-net`) plus `view_aggressors`
 aggressor nets of each; `max_view_caps` limits the coupling capacitors
 per net.

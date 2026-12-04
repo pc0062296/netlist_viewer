@@ -39,7 +39,7 @@ class Builder(object):
         self.res = []         # (net, n1, n2, R, layer)
         self.caps = []        # (n1, n2 or '0', C, l1, l2)
         self.pieces = []      # (net, layer, x1, y1, x2, y2, w, n1, n2)
-        self.shapes = []      # (layer, kind, data)
+        self.shapes = []      # (layer, kind, data, tag)
         self.insts = []       # (name, model, {term: node})
         self.pins = {}        # node -> (inst, term)
         self.ports = {}       # net -> node
@@ -87,10 +87,12 @@ class Builder(object):
             prev = cur
         if abs(x2 - x1) > abs(y2 - y1):
             self.shapes.append((layer, "rect", (min(x1, x2), y1 - w / 2,
-                                                max(x1, x2), y1 + w / 2)))
+                                                max(x1, x2), y1 + w / 2),
+                                ("net", net)))
         else:
             self.shapes.append((layer, "rect", (x1 - w / 2, min(y1, y2),
-                                                x1 + w / 2, max(y1, y2))))
+                                                x1 + w / 2, max(y1, y2)),
+                                ("net", net)))
 
     def via(self, net, cut, x, y, ncut=1, dx=0.0):
         lo, hi = CUT[cut]
@@ -112,7 +114,8 @@ class Builder(object):
                 self.res.append((net, a, b, VIA_R[cut], cut))
             self.shapes.append((cut, "box", (ox - 0.02, y - 0.02,
                                              LAY[cut][1], ox + 0.02,
-                                             y + 0.02, LAY[cut][2])))
+                                             y + 0.02, LAY[cut][2]),
+                                ("node", net, a)))
         return a, b
 
     def device(self, name, model, d, g, s, x, y):
@@ -129,12 +132,52 @@ class Builder(object):
         nodes["b"] = s
         self.insts.append((name, model, nodes))
         self.shapes.append(("OD", "rect", (x - 0.15, y - 0.1, x + 0.15,
-                                           y + 0.1)))
+                                           y + 0.1), None))
         self.shapes.append(("PO", "poly", [(x - 0.01, y - 0.15),
                                            (x + 0.01, y - 0.15),
                                            (x + 0.01, y + 0.15),
-                                           (x - 0.01, y + 0.15)]))
+                                           (x - 0.01, y + 0.15)],
+                            ("net", g)))
+        # the channel under the gate
+        self.shapes.append(("OD", "box", (x - 0.01, y - 0.1, LAY["OD"][1],
+                                          x + 0.01, y + 0.1, LAY["OD"][2]),
+                            ("device", name)))
         return nodes
+
+    def fill(self, layers=("M2", "M3"), pitch=0.6, size=0.2, gap=0.1):
+        """Floating dummy fill in the empty places of the routing layers
+        (simpleFloat squares, every fifth one an L shape, complexFloat)."""
+        rects = [(sh[0], sh[2]) for sh in self.shapes if sh[1] == "rect"]
+        if not rects:
+            return
+        x0 = min(r[1][0] for r in rects)
+        y0 = min(r[1][1] for r in rects)
+        x1 = max(r[1][2] for r in rects)
+        y1 = max(r[1][3] for r in rects)
+        k = 0
+        for lay in layers:
+            mine = [r[1] for r in rects if r[0] == lay]
+            nx = int((x1 - x0) / pitch)
+            ny = int((y1 - y0) / pitch)
+            for i in range(nx):
+                for j in range(ny):
+                    a = x0 + pitch * (i + 0.5) - size / 2
+                    c = y0 + pitch * (j + 0.5) - size / 2
+                    bb = (a - gap, c - gap, a + size + gap, c + size + gap)
+                    if any(r[0] < bb[2] and r[2] > bb[0] and
+                           r[1] < bb[3] and r[3] > bb[1] for r in mine):
+                        continue
+                    k += 1
+                    if k % 5 == 0:
+                        h = size / 2
+                        self.shapes.append((lay, "poly", [
+                            (a, c), (a + size, c), (a + size, c + h),
+                            (a + h, c + h), (a + h, c + size),
+                            (a, c + size)], ("float", "complexFloat")))
+                    else:
+                        self.shapes.append((lay, "rect", (
+                            a, c, a + size, c + size),
+                            ("float", "simpleFloat")))
 
     def attach(self, pin, net, layer, x, y, r):
         """Connect a device pin node to a routing node."""
@@ -234,6 +277,7 @@ def build(variant="a", loads=3, seg=0.25):
         for x, pin in xs_att:
             b.attach(pin, net, "M1", x, y, 25.0)
         b.ports[net] = b.node(net, -0.4, y, "M1")
+    b.fill()
     extract_caps(b)
     return b
 
@@ -427,6 +471,7 @@ def build_bus(seg=0.25):
         for x, pin in xs_att:
             b.attach(pin, net, "M1", x, y, 25.0)
         b.ports[net] = b.node(net, -0.4, y, "M1")
+    b.fill()
     extract_caps(b, area=True)
     return b
 
@@ -580,7 +625,40 @@ def write(b, outdir, name="cell", struct_unit=0.001):
             f.write("%s %s thickness=%g ID=%d color=auto\n" % (
                 kind, st[0], st[2] - st[1], STRUCT_ID[st[0]]))
         f.write(";*************** BODY ******************\n")
-        for lay, kind, data in b.shapes:
+        # untagged shapes first, then one header per tag
+        groups = []
+        by_tag = {}
+        for shp in b.shapes:
+            g = by_tag.get(shp[3])
+            if g is None:
+                g = by_tag[shp[3]] = []
+                groups.append((shp[3], g))
+            g.append(shp)
+        groups.sort(key=lambda t: t[0] is not None)
+        body = []
+        for tag, g in groups:
+            if tag is not None:
+                if tag[0] == "net":
+                    body.append(("net %s" % tag[1], None))
+                elif tag[0] == "node":
+                    body.append(("node %s %s" % (tag[1], sp(tag[2])), None))
+                elif tag[0] == "device":
+                    body.append(("deviceRegion ; %s" % tag[1], None))
+                else:
+                    body.append((tag[1], None))
+            body.extend((None, shp) for shp in g)
+            if tag is None:
+                # background dielectric: skipped by the reader
+                body.append(("dielectricLayer IMD1 ; 3.9", None))
+                body.append(("(-1000 -1000 0 9000 9000 %g\n"
+                             "-1000 -1000 %g 9000 9000 %g)\n" % (
+                                 LAY["M1"][1], LAY["M1"][1],
+                                 LAY["M4"][2]), None))
+        for head, shp in body:
+            if head is not None:
+                f.write(head + "\n")
+                continue
+            lay, kind, data = shp[:3]
             lid = STRUCT_ID[lay]
             if kind == "rect":
                 f.write("(setLayer %d\n%d %d %d %d)\n\n" % (
@@ -596,6 +674,7 @@ def write(b, outdir, name="cell", struct_unit=0.001):
                                 for x, y in data)
                 f.write("(setLayer %d\npoly %g %g\n(%s))\n\n" % (
                     lid, z0, z1, pts))
+        f.write("RCchecksum 0000 %d\n" % len(b.shapes))
     with open(os.path.join(outdir, name + "_cfg.yaml"), "w") as f:
         f.write("# settings for the synthetic cell (only non-defaults)\n"
                 "struct_xy_scale: %g\n" % struct_unit)

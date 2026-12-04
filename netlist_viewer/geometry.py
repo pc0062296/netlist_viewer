@@ -8,14 +8,40 @@ import math
 import numpy as np
 
 
+CAT_NORMAL, CAT_FLOAT, CAT_DEVICE = 0, 1, 2
+
+
 class ShapeIndex(object):
     """Grid hash of the boxes and polygons of a Structure.shapes() dict,
-    per layer name (lower case)."""
+    per layer name (lower case).
 
-    def __init__(self, shapes, layer_name):
+    With the structure tags, find() never returns floating shapes, skips
+    shapes of other nets when use_net is set (the structure net names
+    match the netlist) and prefers shapes of the asked net over untagged
+    shapes over device regions."""
+
+    def __init__(self, shapes, layer_name, tags=None):
         self.shapes = shapes
         self.nb = len(shapes["lid"])
         self.polys = shapes["polys"]
+        n = self.nb + len(self.polys)
+        self.cat = np.zeros(n, dtype=np.int8)
+        self.snet = [None] * n
+        self.use_net = False
+        if tags:
+            tg = np.concatenate([np.asarray(shapes.get("tag", ()),
+                                            dtype=np.int64),
+                                 np.asarray(shapes.get("ptag", ()),
+                                            dtype=np.int64)])
+            if len(tg) == n:
+                for i in np.nonzero(tg >= 0)[0]:
+                    t = tags[tg[i]]
+                    if t["kind"] == "float":
+                        self.cat[i] = CAT_FLOAT
+                    elif t["kind"] == "device":
+                        self.cat[i] = CAT_DEVICE
+                    if t["net"]:
+                        self.snet[i] = t["net"].lower()
         names = [layer_name.get(int(l), "id%d" % l).lower()
                  for l in shapes["lid"]]
         self.box_layer = names
@@ -40,24 +66,49 @@ class ShapeIndex(object):
                          p[3][:, 0].max(), p[3][:, 1].max())
                         for p in self.polys]
 
-    def find(self, layer, x, y):
-        """Index of the smallest shape on layer containing (x, y): boxes
-        0..nb-1, polygons nb.., or -1."""
+    def nets(self):
+        """Lower case net names of the tagged shapes."""
+        return set(n for n in self.snet if n)
+
+    def rank(self, i, net):
+        """Preference of shape i for a point of net (lower case or None):
+        0 same net, 1 untagged / no net asked, 2 device region; None if
+        the shape cannot carry the point (floating, other net)."""
+        c = self.cat[i]
+        if c == CAT_FLOAT:
+            return None
+        sn = self.snet[i]
+        r = 1
+        if self.use_net and net is not None and sn is not None:
+            if sn != net:
+                return None
+            r = 0
+        return 2 if c == CAT_DEVICE else r
+
+    def find(self, layer, x, y, net=None):
+        """Index of the best shape on layer containing (x, y): boxes
+        0..nb-1, polygons nb.., or -1.  Best: lowest rank(), then the
+        smallest area."""
         lay = layer.lower()
+        if net is not None:
+            net = net.lower()
         c = self.cell
         cand = self.grid.get((lay, int(math.floor(x / c)),
                               int(math.floor(y / c))), ())
         s = self.shapes
         best = -1
-        best_a = None
+        best_k = None
         eps = 1e-9
         for i in cand:
             if s["x1"][i] - eps <= x <= s["x2"][i] + eps and \
                     s["y1"][i] - eps <= y <= s["y2"][i] + eps:
-                a = (s["x2"][i] - s["x1"][i]) * (s["y2"][i] - s["y1"][i])
-                if best_a is None or a < best_a:
-                    best, best_a = i, a
-        if best >= 0:
+                r = self.rank(i, net)
+                if r is None:
+                    continue
+                k = (r, (s["x2"][i] - s["x1"][i]) * (s["y2"][i] - s["y1"][i]))
+                if best_k is None or k < best_k:
+                    best, best_k = i, k
+        if best >= 0 and best_k[0] == 0:
             return best
         for j, p in enumerate(self.polys):
             if self.poly_layer[j] != lay:
@@ -65,9 +116,14 @@ class ShapeIndex(object):
             bb = self.poly_bb[j]
             if not (bb[0] <= x <= bb[2] and bb[1] <= y <= bb[3]):
                 continue
+            r = self.rank(self.nb + j, net)
+            if r is None or (best_k is not None and r > best_k[0]):
+                continue
             if _inside(p[3], x, y):
-                return self.nb + j
-        return -1
+                k = (r, _area(p[3]))
+                if best_k is None or k < best_k:
+                    best, best_k = self.nb + j, k
+        return best
 
     def width(self, i):
         if i < 0:
@@ -77,6 +133,12 @@ class ShapeIndex(object):
             return float(min(s["x2"][i] - s["x1"][i],
                              s["y2"][i] - s["y1"][i]))
         return math.nan
+
+
+def _area(v):
+    x, y = v[:, 0], v[:, 1]
+    return 0.5 * abs(float(np.dot(x, np.roll(y, -1)) -
+                           np.dot(y, np.roll(x, -1))))
 
 
 def _inside(v, x, y):
@@ -94,9 +156,9 @@ def _inside(v, x, y):
     return inside
 
 
-def map_points(sidx, names, xm, ym, is_via):
+def map_points(sidx, names, xm, ym, is_via, net=None):
     """Shape index and width (wires) of the shape containing each point
-    on the given layer name."""
+    on the given layer name (points of the given net)."""
     n = len(names)
     shape = np.full(n, -1, dtype=np.int64)
     width = np.full(n, np.nan)
@@ -106,7 +168,7 @@ def map_points(sidx, names, xm, ym, is_via):
         name = names[k]
         if "-" in name or name == "?":
             continue
-        i = sidx.find(name, float(xm[k]), float(ym[k]))
+        i = sidx.find(name, float(xm[k]), float(ym[k]), net)
         shape[k] = i
         if i >= 0 and not is_via[k]:
             width[k] = sidx.width(i)
@@ -270,11 +332,13 @@ def _poly_crossings(poly, p, d):
     return out
 
 
-def coupling_faces(sidx, la, xa, ya, za, lb, xb, yb, zb):
-    """For capacitors between point a (layer name la) and point b (layer
-    lb): the face through which the ray a -> b leaves the shape of a and
-    the face through which it enters the shape of b.  Returns four int
-    arrays (shape_a, face_a, shape_b, face_b), -1 where not found."""
+def coupling_faces(sidx, la, xa, ya, za, lb, xb, yb, zb, na=None,
+                   nb=None):
+    """For capacitors between point a (layer name la, net na) and point
+    b (layer lb, nets nb, one per capacitor or None): the face through
+    which the ray a -> b leaves the shape of a and the face through which
+    it enters the shape of b.  Returns four int arrays (shape_a, face_a,
+    shape_b, face_b), -1 where not found."""
     n = len(xa)
     sa = np.full(n, -1, dtype=np.int64)
     fa = np.full(n, -1, dtype=np.int64)
@@ -283,11 +347,11 @@ def coupling_faces(sidx, la, xa, ya, za, lb, xb, yb, zb):
     s = sidx.shapes
     cache = {}
 
-    def find(layer, x, y):
-        key = (layer, x, y)
+    def find(layer, x, y, net):
+        key = (layer, x, y, net)
         r = cache.get(key)
         if r is None:
-            r = sidx.find(layer, x, y) if layer else -1
+            r = sidx.find(layer, x, y, net) if layer else -1
             cache[key] = r
         return r
 
@@ -299,7 +363,7 @@ def coupling_faces(sidx, la, xa, ya, za, lb, xb, yb, zb):
         d = (q[0] - p[0], q[1] - p[1], q[2] - p[2])
         if abs(d[0]) + abs(d[1]) + abs(d[2]) < 1e-12:
             continue
-        i = find(la[k], p[0], p[1])
+        i = find(la[k], p[0], p[1], na)
         if i >= 0:
             if i < sidx.nb:
                 b = (s["x1"][i], s["y1"][i], s["z1"][i], s["x2"][i],
@@ -311,7 +375,7 @@ def coupling_faces(sidx, la, xa, ya, za, lb, xb, yb, zb):
                 f = min(cr)[1] if cr else -1
             if f >= 0:
                 sa[k], fa[k] = i, f
-        j = find(lb[k], q[0], q[1])
+        j = find(lb[k], q[0], q[1], nb[k] if nb is not None else None)
         if j >= 0:
             if j < sidx.nb:
                 b = (s["x1"][j], s["y1"][j], s["z1"][j], s["x2"][j],

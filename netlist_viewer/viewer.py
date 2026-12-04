@@ -307,9 +307,11 @@ def _pack_faces(run, nr, cfg, G, sidx):
         return names[i] if i >= 0 else ""
     la = [lname(i) for i in G["lv"][sel]]
     lb = [lname(i) for i in G["la"][sel]]
+    nets = run["nl"].nets
+    nb = [nets[a] if a >= 0 else None for a in G["aggr"][sel]]
     sa, fa, sb, fb = geometry.coupling_faces(
         sidx, la, G["vx"][sel], G["vy"][sel], G["vz"][sel],
-        lb, G["ox"][sel], G["oy"][sel], G["oz"][sel])
+        lb, G["ox"][sel], G["oy"][sel], G["oz"][sel], nr.name, nb)
     val = G["val"][sel]
     tot = float(G["val"].sum())
     cover = [float(val[sa >= 0].sum()) / tot if tot > 0 else 0.0,
@@ -442,7 +444,7 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
     if sidx is not None:
         shape, width = geometry.map_points(
             sidx, [rc.names[c] for c in cls], 0.5 * (x1 + x2),
-            0.5 * (y1 + y2), rc.is_via[cls])
+            0.5 * (y1 + y2), rc.is_via[cls], nr.name)
     L = np.hypot(x2 - x1, y2 - y1)
     gl = rc.length[ng.e_glob]
     wl = gl[np.isfinite(gl) & (gl > 0)]
@@ -672,14 +674,30 @@ def pack_structure(st, bbox, cfg, layer_ok=None):
                      "zb": _num(z[0]) if z else None,
                      "zt": _num(z[1]) if z else None})
     li = np.array([lidx[int(i)] for i in sh["lid"]], dtype=np.int64)
+    # tags of the shapes in view, renumbered
+    tb, tp = sh["tag"], sh["ptag"]
+    used_t = sorted(set(int(t) for t in tb if t >= 0) |
+                    set(int(t) for t in tp if t >= 0))
+    tnew = dict((t, k) for k, t in enumerate(used_t))
+    tnew[-1] = -1
+    tags = []
+    for t in used_t:
+        g = st.tags[t]
+        tags.append({"k": g["kind"], "s": g["sub"], "net": g["net"],
+                     "node": g["node"], "name": g["name"]})
     out = {"layers": lays, "nbox": int(len(li)),
            "l": b64(li, "<u2"),
            "x1": b64(sh["x1"]), "y1": b64(sh["y1"]), "z1": b64(sh["z1"]),
            "x2": b64(sh["x2"]), "y2": b64(sh["y2"]), "z2": b64(sh["z2"]),
            "polys": [{"l": lidx[p[0]], "z1": _num(p[1]), "z2": _num(p[2]),
-                      "v": [_num(x, 7) for x in p[3].ravel()]}
-                     for p in sh["polys"]],
-           "truncated": sh["truncated"], "no_z": sh["no_z"]}
+                      "v": [_num(x, 7) for x in p[3].ravel()],
+                      "t": tnew[int(tp[k])]}
+                     for k, p in enumerate(sh["polys"])],
+           "tags": tags,
+           "t": b64(np.where(tb >= 0, np.searchsorted(
+               np.asarray(used_t, dtype=np.int64), tb), -1), "<i4"),
+           "truncated": sh["truncated"], "no_z": sh["no_z"],
+           "dielectric": st.n_dielectric}
     return out, sh
 
 
@@ -826,7 +844,14 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
             lset = set(x.lower() for x in spec.layers)
             lok = lambda nm: nm.lower() in lset
         data["structure"], sh = pack_structure(structure, bbox, cfg, lok)
-        sidx = geometry.ShapeIndex(sh, structure.layer_name)
+        sidx = geometry.ShapeIndex(sh, structure.layer_name, structure.tags)
+        snets = sidx.nets()
+        if snets:
+            nn = set()
+            for _, run in runs:
+                nn.update(n.lower() for n in run["nl"].nets)
+            sidx.use_net = bool(snets & nn)
+        data["structure"]["use_net"] = sidx.use_net
     report_n = cfg.get("report_nets", 50)
     sheet = {}
     for (label, run), (_, vnets) in zip(runs, view):

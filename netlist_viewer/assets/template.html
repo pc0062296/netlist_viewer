@@ -134,6 +134,12 @@
       </select></label>
       <label>Opacity <span id="st-op-v">0.25</span>
         <input type="range" id="st-op" min="0.02" max="1" step="0.01" value="0.25"></label>
+      <label>Shapes <select id="st-which">
+        <option value="all">all shapes</option>
+        <option value="nets">only shapes of the shown nets</option>
+      </select></label>
+      <div class="hint">Shown nets: shapes with their net tag or with one of their resistors on it. Floating shapes and device regions: chips under Show.</div>
+      <div class="hint" id="st-which-hint"></div>
       <label>Coupling on faces (Show: C on faces) <select id="face-side">
         <option value="both">own and aggressor faces</option>
         <option value="victim">own faces (where coupling leaves)</option>

@@ -141,6 +141,28 @@ def check_run(run, label, cfg, structure=None, mapping=None, faces=None):
               _examples(unknown, 10))
         for w in structure.warnings:
             c.add(WARN, a, "structure file", "", w)
+        tc = structure.tag_counts()
+        if structure.tags or structure.n_dielectric:
+            c.add(INFO, a, "structure shape tags", ", ".join(
+                "%d %s" % (tc[k], lab) for k, lab in (
+                    ("net", "net"), ("node", "node"),
+                    ("float", "floating"), ("device", "device region"),
+                    ("other", "other"), ("", "untagged")) if tc.get(k)),
+                  "%d dielectric block(s) skipped; floating shapes and "
+                  "device regions are never used to place resistors or "
+                  "coupling" % structure.n_dielectric)
+        snets = structure.tag_nets()
+        if snets:
+            have = set(n.lower() for n in nl.nets)
+            miss = [n for n in snets if n.lower() not in have]
+            hit = len(snets) - len(miss)
+            c.add(OK if hit else WARN, a,
+                  "structure nets found in the netlist",
+                  "%d of %d" % (hit, len(snets)),
+                  "" if not miss else
+                  ("not in this netlist: %s" % _examples(miss, 10)) +
+                  ("" if hit else "; net tags are not used to place "
+                   "resistors on shapes (names differ?)"))
         se = structure.raw_extent()
         if se is not None:
             s = structure.xy_scale
