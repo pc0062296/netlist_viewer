@@ -117,6 +117,7 @@
       scene.background = new T3.Color(cssv("--surface-1"));
       if (nets3d().length) { recolorAll(); refilter(); legend(); }
       recolorStructure();
+      if (S.sp !== null) { buildPathLines(); }
       render();
     }
     if (current !== "t3d") { showTab(current); }
@@ -133,11 +134,13 @@
     lab: "off", labWhich: "all", labRx: null, labOverlap: true, labMax: 2000, labPicked: {},
     show: { r: true, cc: false, cg: false, cf: false, nodes: false, pins: true, st: true, sf: true, sd: true },
     stWhich: "all",
+    sp: null, spMetric: "dens", spVdd: DATA.meta.path_vdd || 0.75, spSlew: DATA.meta.path_slew || 20, spOnly: false,
     rows: {}, region: null, ccShownOnly: false, pickPoint: null, path: 0, pair: null,
     faceSide: "both", faceCover: 0.8
   };
   var renderer, scene, camera, controls, root, boxGeo;
   var stGroup = null, stLayers = [];
+  var spLines = null, spDevs = [];
   var planes = [];
   var vmaxR = 1, vmaxC = 1, vminR = 0, vmaxF = 1;
   var ROWS = [], rowIndex = {};
@@ -523,11 +526,193 @@
   }
 
   // ---------------------------------------------------------- selectors
+  // ---------------------------------------------------------- signal path
+  // A path (input net -> devices -> output net, with internal and supply
+  // nets) precomputed by the analysis: per net the charge per volt of
+  // swing on every drawn segment (fC/V) and the main current path.
+  var SP_UNITS = { dens: ["current density", "mA/um"], cur: ["average current", "uA"],
+    q: ["charge per transition", "fC"], share: ["share of the net's charge", "share"] };
+  var SP_ROLE = { input: "input", stage: "stage output", output: "output", internal: "internal (series)",
+    vdd: "VDD supply", vss: "VSS supply" };
+  function paths() { return ds().paths || []; }
+  function curPath() { return S.sp === null ? null : paths()[S.sp] || null; }
+  function spNet(name) {
+    var p = curPath();
+    if (!p) { return null; }
+    for (var k = 0; k < p.nets.length; k++) { if (p.nets[k].net === name) { return p.nets[k]; } }
+    return null;
+  }
+  function spValue(c, g, i, spn) {
+    var m = S.spMetric, q = c * S.spVdd, I = q / Math.max(S.spSlew, 1e-9);
+    if (m === "q") { return q; }
+    if (m === "cur") { return I * 1000; }
+    if (m === "share") { return spn.q > 0 ? c / spn.q : 0; }
+    return g.kind[i] ? 0 : I / Math.max(g.w[i], 1e-6);
+  }
+  function pathValues(o, spn) {
+    var g = o.g, v = new Float32Array(g.n), cur = spn.cur ? arr(spn, "cur") : null, u = SP_UNITS[S.spMetric];
+    if (cur) { for (var i = 0; i < g.n; i++) { v[i] = spValue(cur[i], g, i, spn); } }
+    return { label: "Signal path " + curPath().label + ": " + u[0] + (S.spMetric === "dens" ? " (wires; vias in the hover)" : ""),
+      unit: u[1], share: null, m: "path", v: v };
+  }
+  function devKey(s) { return String(s).toLowerCase().replace(/^x/, ""); }
+  function pathDevice(name) {
+    var p = curPath();
+    if (!p || !name) { return null; }
+    var k = devKey(name);
+    for (var j = 0; j < p.devs.length; j++) {
+      var kd = devKey(p.devs[j].name);
+      if (kd === k || k.slice(-kd.length - 1) === "/" + kd || kd.slice(-k.length - 1) === "/" + k) { return p.devs[j]; }
+    }
+    return null;
+  }
+  function fillPathUI() {
+    var P = paths();
+    $("d-path").style.display = P.length ? "" : "none";
+    if (!P.length) { return; }
+    var ins = [];
+    P.forEach(function (p) { if (ins.indexOf(p.in) < 0) { ins.push(p.in); } });
+    var keep = ins.indexOf($("sp-in").value) >= 0 ? $("sp-in").value : ins[0];
+    opt($("sp-in"), ins.map(function (n) { return [n, n]; }), keep);
+    fillPathOut();
+    $("sp-vdd").value = S.spVdd;
+    $("sp-slew").value = S.spSlew;
+    pathSummary();
+  }
+  function fillPathOut() {
+    var inp = $("sp-in").value, outs = [];
+    paths().forEach(function (p) {
+      if (p.in === inp && !outs.some(function (o) { return o[0] === p.out; })) {
+        outs.push([p.out, p.out + " (" + p.stages.length + " stage" + (p.stages.length > 1 ? "s" : "") + ")"]);
+      }
+    });
+    var keep = outs.some(function (o) { return o[0] === $("sp-out").value; }) ? $("sp-out").value : (outs[0] || [""])[0];
+    opt($("sp-out"), outs, keep);
+    fillPathTr();
+  }
+  function fillPathTr() {
+    var inp = $("sp-in").value, out = $("sp-out").value, tr = [];
+    paths().forEach(function (p) {
+      if (p.in === inp && p.out === out) {
+        var st = p.stages, d0 = st.length ? st[0].trans : p.trans;
+        tr.push([p.trans, out + " " + p.trans + " (" + inp + " " + (d0 === "rise" ? "fall" : "rise") + ")"]);
+      }
+    });
+    var keep = tr.some(function (t) { return t[0] === $("sp-tr").value; }) ? $("sp-tr").value : (tr[0] || [""])[0];
+    opt($("sp-tr"), tr, keep);
+  }
+  function findPath() {
+    var inp = $("sp-in").value, out = $("sp-out").value, tr = $("sp-tr").value, P = paths();
+    for (var k = 0; k < P.length; k++) { if (P[k].in === inp && P[k].out === out && P[k].trans === tr) { return k; } }
+    return -1;
+  }
+  function showPath() {
+    var k = findPath();
+    if (k < 0) { return; }
+    S.sp = k;
+    var p = paths()[k], names = {}, fi = -1;
+    p.nets.forEach(function (n) { names[n.net] = 1; });
+    S.pair = null; $("pair-sum").innerHTML = "";
+    S.shown = {};
+    nets3d().forEach(function (n, i) {
+      if (names[n.name]) { S.shown[i] = true; if (n.name === p.out) { fi = i; } }
+    });
+    if (fi < 0) { nets3d().forEach(function (n, i) { if (fi < 0 && S.shown[i]) { fi = i; } }); }
+    if (fi >= 0) {
+      S.focus = fi; $("sel-net").value = fi;
+      fillArcs(); fillSinks(); fillMetrics();
+    }
+    buildPathLines();
+    renderNetList();
+    rebuildAll();
+    fitView("iso");
+    pathSummary();
+  }
+  function pathOff() {
+    S.sp = null;
+    buildPathLines();
+    pathSummary();
+    rebuildAll();
+  }
+  function buildPathLines() {
+    if (spLines) { root.remove(spLines); spLines.geometry.dispose(); spLines = null; }
+    spDevs = [];
+    var p = curPath();
+    if (!p) { return; }
+    var pos = [];
+    p.devs.forEach(function (d) {
+      var P = d.pts, mid = [0.5 * (P.d[0] + P.s[0]), 0.5 * (P.d[1] + P.s[1]), 0.5 * (P.d[2] + P.s[2])];
+      if (P.g[0] !== null && mid[0] !== null) { pos.push(P.g[0], P.g[1], P.g[2], mid[0], mid[1], mid[2]); spDevs.push(d); }
+      if (P.d[0] !== null && P.s[0] !== null) { pos.push(P.s[0], P.s[1], P.s[2], P.d[0], P.d[1], P.d[2]); spDevs.push(d); }
+    });
+    if (!pos.length) { return; }
+    spLines = new T3.LineSegments2(new T3.LineSegmentsGeometry(), lineMat(5));
+    spLines.frustumCulled = false;
+    spLines.userData = { kind: "spdev" };
+    setLines(spLines, pos);
+    var c = new T3.Color(isDark() ? DEVICE_D : DEVICE_L);
+    lineColors(spLines, spDevs.length, function () { return [c.r, c.g, c.b]; });
+    root.add(spLines);
+  }
+  function devInfo(d) {
+    var p = curPath(), st = p.stages[d.stage];
+    return { title: "Device on the signal path", rows: [["device", d.name + " (" + (d.type === "p" ? "P" : "N") + ")"],
+      ["gate", d.g], ["drain", d.d], ["source", d.s],
+      ["stage", (d.stage + 1) + ": " + st.in + " -> " + st.out + " " + st.trans],
+      ["share of the stage current", pct(d.share) + (d.series ? " (series stack)" : "")],
+      ["stage charge", fmt(st.q * S.spVdd, 4) + " fC, avg " + fmt(st.q * S.spVdd / S.spSlew * 1000, 4) + " uA"]] };
+  }
+  function pathSummary() {
+    var p = curPath();
+    $("sum-path").textContent = p ? p.label : "off";
+    if (!p) {
+      var notes = (ds().path_notes || []).map(esc).join("<br>"), rails = (ds().rails || []).map(function (r) {
+        return esc(r[0]) + " " + r[1].toUpperCase();
+      }).join(", ");
+      $("sp-sum").innerHTML = (rails ? "<div class=\"hint\">rails: " + rails + " (set with --vdd / --vss / --signal)</div>" : "") +
+        (notes ? "<div class=\"hint\">" + notes + "</div>" : "");
+      return;
+    }
+    var h = "<table><tr><td>net</td><td>role</td><td class=\"r\">Q fC</td><td class=\"r\">I uA</td><td class=\"r\">max mA/um</td></tr>";
+    var byName = {};
+    nets3d().forEach(function (n, i) { byName[n.name] = i; });
+    p.nets.forEach(function (n) {
+      var q = n.q * S.spVdd, I = q / S.spSlew * 1000, jmax = null, i = byName[n.net];
+      if (n.cur && i !== undefined) {
+        var o = netObj(i), g = o.g, c = arr(n, "cur"), mx = 0;
+        for (var k = 0; k < g.n; k++) { if (!g.kind[k]) { var j = c[k] * S.spVdd / S.spSlew / Math.max(g.w[k], 1e-6); if (j > mx) { mx = j; } } }
+        jmax = mx;
+      }
+      h += "<tr><td>" + esc(n.net) + "</td><td>" + esc(SP_ROLE[n.role] || n.role) + (n.trans ? " " + n.trans : "") +
+        (n.ok ? "" : " (" + esc(n.note || "no data") + ")") + "</td><td class=\"r\">" + fmt(q, 3) + "</td><td class=\"r\">" + fmt(I, 3) +
+        "</td><td class=\"r\">" + (jmax === null ? "" : fmt(jmax, 3)) + "</td></tr>";
+    });
+    h += "</table><table style=\"margin-top:4px\"><tr><td>device</td><td>gate</td><td>stage</td><td class=\"r\">share</td></tr>";
+    p.devs.forEach(function (d) {
+      h += "<tr><td>" + esc(d.name) + " " + d.type.toUpperCase() + "</td><td>" + esc(d.g) + "</td><td>" + (d.stage + 1) +
+        (d.series ? " series" : "") + "</td><td class=\"r\">" + pct(d.share) + "</td></tr>";
+    });
+    h += "</table><div class=\"hint\">Q: charge per transition (capacitance x VDD, with " + fmt(DATA.meta.path_pin_cap, 3) +
+      " fF per gate pin and " + fmt(DATA.meta.path_port_load, 3) + " fF at the output port); I: Q / transition time; " +
+      "density: I / drawn wire width. Amber lines: gate -> channel and source -> drain of the devices.</div>";
+    $("sp-sum").innerHTML = h;
+  }
+  function setupPath() {
+    $("sp-in").addEventListener("change", function () { fillPathOut(); });
+    $("sp-out").addEventListener("change", function () { fillPathTr(); });
+    $("sp-show").addEventListener("click", showPath);
+    $("sp-off").addEventListener("click", pathOff);
+    $("sp-metric").addEventListener("change", function () { S.spMetric = this.value; if (S.sp !== null) { rebuildAll(); } });
+    $("sp-vdd").addEventListener("change", function () { S.spVdd = Math.max(+this.value || 0, 0); if (S.sp !== null) { rebuildAll(); pathSummary(); } });
+    $("sp-slew").addEventListener("change", function () { S.spSlew = Math.max(+this.value || 1, 0.1); if (S.sp !== null) { rebuildAll(); pathSummary(); } });
+    $("sp-only").addEventListener("change", function () { S.spOnly = this.checked; if (S.sp !== null) { rebuildAll(); } });
+  }
   function setupSelectors() {
+    setupPath();
     fillDs($("sel-ds"));
     $("sel-ds").addEventListener("change", function () {
       hideAllNets();
-      S.ds = +this.value; S.shown = {}; S.focus = 0; S.region = null;
+      S.ds = +this.value; S.shown = {}; S.focus = 0; S.region = null; S.sp = null; buildPathLines();
       startDataset();
     });
     $("sel-net").addEventListener("change", function () { setFocus(+this.value); });
@@ -848,6 +1033,8 @@
 
   // ---------------------------------------------------------- values
   function elemValues(o, focus) {
+    var spn = S.sp !== null ? spNet(o.n.name) : null;
+    if (spn) { return pathValues(o, spn); }
     var n = o.n, g = o.g, cnt = g.n, v = new Float32Array(cnt), i;
     var a = arcOf(n, focus), d = detOf(n, focus), p = n.powerres, m = S.metric;
     var power = powerMode(n, focus);
@@ -905,7 +1092,7 @@
     vmaxR = 0; vminR = 0; vmaxC = 0; vmaxF = 0;
     S.leg = null; S.cleg = null;
     objs.forEach(function (o) {
-      var focus = o.i === S.focus, colour = focus || S.others === "own";
+      var focus = o.i === S.focus, colour = focus || S.others === "own" || (S.sp !== null && !!spNet(o.n.name));
       o.val = elemValues(o, focus);
       o.cval = capValues(o, focus);
       o.colour = colour;
@@ -971,9 +1158,11 @@
     o.nVisReg = 0;
     var lines = S.drawR === "lines";
     var lpos = lines ? [] : null;
+    var spn = S.sp !== null && S.spOnly ? spNet(o.n.name) : null, spf = spn && spn.path ? arr(spn, "path", "u1") : null;
     if (S.show.r) {
       for (var i = 0; i < g.n; i++) {
         if (!rowOn(clsRow[g.cls[i]], "r")) { continue; }
+        if (spf && !spf[i]) { continue; }
         if (thr > 0 && v[i] < thr) { continue; }
         if (pcur && !(pcur[i] >= S.path)) { continue; }
         o.vis.push(i);
@@ -1446,7 +1635,7 @@
       var base = new T3.Color(greys[e.layer % greys.length]);
       function colourOf(idx) {
         if (e.cat === 1) { return fl; }
-        if (e.cat === 2) { return dv; }
+        if (e.cat === 2) { if (S.sp === null) { return dv; } var tg = stTag(idx); return tg && pathDevice(tg.name) ? dv : neutral; }
         if (!heat) { return base; }
         if (heat[idx] > 0) { rampAt(norm(heat[idx], hmax), rgb); return new T3.Color(rgb[0], rgb[1], rgb[2]); }
         return neutral;
@@ -1716,6 +1905,9 @@
       "<i style=\"background:" + cssv("--series-3") + "\"></i>sink" +
       "<i style=\"background:" + otherGrey().getStyle() + "\"></i>other nets" +
       "<i style=\"background:" + cssv("--neutral") + "\"></i>zero</div>";
+    if (S.sp !== null && spLines) {
+      h += "<div class=\"keys\"><i style=\"background:" + (isDark() ? DEVICE_D : DEVICE_L) + "\"></i>devices of the path (gate -> channel, source -> drain)</div>";
+    }
     if (stGroup && S.show.st && ((stHas(1) && S.show.sf) || (stHas(2) && S.show.sd))) {
       h += "<div class=\"keys\">" + (stHas(1) && S.show.sf ? "<i style=\"background:" + (isDark() ? FLOAT_D : FLOAT_L) +
         "\"></i>floating shapes" : "") + (stHas(2) && S.show.sd ? "<i style=\"background:" + (isDark() ? DEVICE_D : DEVICE_L) +
@@ -1759,6 +1951,7 @@
     ray.params.Points.threshold = wpick;
     ray.params.Line2 = { threshold: 4 };
 
+    if (spLines) { objs.push(spLines); }
     if (stGroup && stGroup.visible) {
       stGroup.children.forEach(function (m) { if (m.visible) { objs.push(m); } });
     }
@@ -1781,6 +1974,7 @@
   function describe(h) {
     if (!h) { return null; }
     var u = h.object.userData, o = u.o;
+    if (u.kind === "spdev") { return devInfo(spDevs[h.faceIndex]); }
     if (u.kind === "elem") { return elemInfo(o, o.vis[h.instanceId]); }
     if (u.kind === "rline") { return elemInfo(o, o.vis[h.faceIndex]); }
     if (u.kind === "cc") { return ccInfo(o, o.ccVis[h.faceIndex]); }
@@ -1828,6 +2022,12 @@
     var d = detOf(n, focus), a = arcOf(n, focus), p = n.powerres;
     var rows = [["net", n.name + (focus ? " (focus)" : "")], ["resistor", g.names[i]],
       ["class", rcl[g.cls[i]] + (g.kind[i] ? " (via)" : "")], ["R", fmt(g.R[i], 4) + " ohm"]];
+    var spn = S.sp !== null ? spNet(n.name) : null;
+    if (spn && spn.cur) {
+      var spc = arr(spn, "cur")[i], spq = spc * S.spVdd, spI = spq / S.spSlew;
+      rows.splice(2, 0, ["path current", fmt(spI * 1000, 4) + " uA avg, " + fmt(spq, 4) + " fC (" + pct(spn.q > 0 ? spc / spn.q : 0) + ")"],
+        [g.kind[i] ? "via current" : "current density", g.kind[i] ? fmt(spI, 4) + " mA" : fmt(spI / Math.max(g.w[i], 1e-6), 4) + " mA/um"]);
+    }
     if (n.elems.C) { rows.push(["capacitance here", fmt(arr(n.elems, "C")[i], 4) + " fF"]); }
     if (!g.kind[i]) {
       rows.push(["length", fmt(g.L[i], 4) + " um"]);
@@ -1990,7 +2190,7 @@
     }
     $("msg").textContent = "";
     S.shown = {}; S.shown[S.focus] = true;
-    fillFocusList(); fillArcs(); fillSinks(); fillMetrics(); fillPair();
+    fillFocusList(); fillArcs(); fillSinks(); fillMetrics(); fillPair(); fillPathUI();
     buildRows(); renderLayerTable(); renderChips();
     EXT = extent();
     S.region = null;

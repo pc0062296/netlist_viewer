@@ -73,6 +73,9 @@ Options of `analyze` and `diff`:
 | `--layers M1,M2,VIA1` | layers shown in 3D |
 | `--min-share 0.001` | 3D: drop resistors whose largest delay share is below this |
 | `--pos FILE` | .pos file of a SPICE netlist (default `<netlist>.pos`) |
+| `--vdd REGEX`, `--vss REGEX` | nets that are VDD / VSS rails (signal paths; default: found from the devices) |
+| `--signal REGEX` | nets that are signals even if `power_nets` matches them |
+| `--path IN:OUT` | signal path to embed (repeatable; default: every input to every net it reaches) |
 
 The analysis always uses whole nets: the region, layer and share filters
 only decide what is drawn (cutting a net before solving would change its
@@ -210,6 +213,7 @@ state.
 | Region | x / y / z range with two-handle sliders or numbers; `shown nets`, `all`, or a box of radius r around the last clicked point |
 | Colour | resistors by delay contribution, cumulative delay (Elmore at the wire), delta delay across the wire, Reff contribution, cumulative Reff (driver -> wire, 1 A into the sink), delta Reff, current share, R, R per length, capacitance, neck; capacitors by delay cost or value; nodes by cumulative delay / Reff / capacitance; other nets grey or by their own slowest arc; thresholds hide small resistors / capacitors; "only the current path" keeps the resistors that carry at least the given share of the sink current |
 | Nodes and labels | node size; labels with the layer name, the node name or both, for all shown nodes, the focus net, the drivers and sinks, or only the nodes you click; name filter (regex); overlapping labels hidden; at most N labels drawn in the visible part of the view |
+| Signal path | input net, output net and transition; show / off; colour the path by current density, current, charge or share of the net charge; VDD and transition time; only the main current path; table of the nets (role, charge, current, peak density) and devices (see Signal path) |
 | Structure | heat of the shown nets on the shapes, or grey by layer; opacity; all shapes or only the shapes of the shown nets; coupling on faces (own / aggressor / both, faces making up X % of the total) |
 | View | resistors drawn as lines (default; width in pixels, readable at any zoom) or as boxes (metal width and layer thickness); capacitor line width; x / y / z scale; 3D / top / front / side |
 
@@ -239,6 +243,52 @@ Hovering shows the values of wires, vias, nodes, capacitors, faces,
 structure shapes, drivers and sinks.  Clicking keeps them in a panel with
 buttons to focus that net, to cut the region around it, or to see only
 its layer.
+
+## Signal path
+
+Where the signal goes through a cell, e.g. an inverter: from the input
+port net `I` through the gate of the devices it drives, across their
+channel to the output `ZN`, with the current that charges `ZN` coming
+from VDD (`ZN` rise) or going to VSS (`ZN` fall).  No device model is
+needed; the model is static CMOS switching:
+
+* Net roles: VDD rail, VSS rail or signal.  `--vdd`, `--vss`,
+  `--signal` (settings `vdd_nets`, `vss_nets`, `signal_nets`) decide when
+  given; otherwise a `power_nets` net fed mostly by P devices is VDD,
+  mostly by N devices VSS (or by its name: vss, gnd, ...).  The page
+  lists the rails it used.
+* Inputs: port nets that drive gate pins and touch no channel.  Outputs:
+  the nets the input reaches through the devices, up to
+  `path_max_stages` stages (`I -> ZN -> Z0` is two stages).  Other
+  pairs: `--path IN:OUT` or `signal_paths`.
+* A stage X -> Y: an output rise is the pull-up (P devices) between Y and
+  a VDD rail, a fall the pull-down (N devices) to a VSS rail.  Channel
+  paths may pass internal nets (series stacks: no port, no gate pin).  A
+  channel path conducts when one of its devices is gated by X; its other
+  devices are taken as on, parallel paths without X as off.  Stages
+  invert (rise, fall, rise ...).
+* Charge: the capacitor charging current of the Elmore model on the
+  mesh (G v = c with the drivers at 0, i = (v_a - v_b) / R per
+  resistor), with c the net capacitance plus `path_pin_cap` (0.1 fF) at
+  every gate pin and `path_port_load` (1 fF) at the output port.  The
+  input net is charged from its port, a stage output from the drain /
+  source pins of its conducting devices.
+* Supply: the same charge enters at the rail port and leaves at the rail
+  side pins of the conducting devices (split equally between parallel
+  channel paths); through an internal net it flows from the output side
+  device to the rail side device.  Charge is conserved: the output, the
+  internal nets and the rail carry the same total.
+* Page numbers: Q = charge per volt x VDD (fC), I = Q / transition time
+  (an average, uA), current density = I / drawn wire width (mA/um;
+  vias show their current in the hover).  VDD and the transition time are
+  set in the page (defaults `path_vdd`, `path_slew`).
+
+The 3D view colours the nets of the path (heat), draws the devices as
+amber lines (gate -> channel middle, source -> drain) and shows their
+device regions (when the structure file has them) in amber;
+"only the main current path" keeps the resistors on the largest current
+walk from the source to the sinks.  Hover a wire for its current and
+density, a device line for its stage, share and charge.
 
 ## Report, coupling and portfolio pages
 

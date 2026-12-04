@@ -621,6 +621,90 @@ class TestBusDemo(Tmp):
                 self.assertFalse(a.open.any())
 
 
+NAND2_SP = """\
+* NAND2: parallel P, series N through the internal net n1
+.SUBCKT nand2 A B ZN VDD VSS
+RA1 A A&1 10
+RA2 A&1 A&2 10
+RA3 A&1 A&3 10
+RB1 B B&1 10
+RB2 B&1 B&2 10
+RB3 B&1 B&3 10
+RZ1 ZN ZN&1 20
+RZ2 ZN&1 ZN&2 20
+RZ3 ZN&1 ZN&3 20
+RZ4 ZN&1 ZN&4 20
+RN1 n1&1 n1&2 5
+RV1 VDD VDD&1 5
+RV2 VDD&1 VDD&2 5
+RV3 VDD&1 VDD&3 5
+RS1 VSS VSS&1 5
+RS2 VSS&1 VSS&2 5
+C1 A&1 0 1e-16
+C2 B&1 0 1e-16
+C3 ZN&1 0 5e-16
+C4 ZN&2 0 1e-16
+XMPA ZN&2 A&2 VDD&2 VDD pch
+XMPB ZN&3 B&2 VDD&3 VDD pch
+XMN1 ZN&4 A&3 n1&1 VSS nch
+XMN2 n1&2 B&3 VSS&2 VSS nch
+.ENDS
+"""
+
+
+class TestSignalPath(Tmp):
+    def _paths(self, **over):
+        from netlist_viewer import stage
+        cfg = config.load()
+        cfg.update(over)
+        run = _analyze(_write(self.d, "nand2.sp", NAND2_SP), cfg)
+        paths, notes, topo = stage.find_paths(run, cfg)
+        nl = run["nl"]
+        out = {}
+        for p in paths:
+            out[(nl.nets[p.inp], nl.nets[p.out], p.trans)] = p
+        return out, topo, nl
+
+    def test_nand2(self):
+        paths, topo, nl = self._paths()
+        self.assertEqual(sorted(nl.nets[i] for i in topo.inputs()),
+                         ["A", "B"])
+        self.assertEqual(topo.roles[nl.nets.index("VDD")], "vdd")
+        self.assertEqual(topo.roles[nl.nets.index("VSS")], "vss")
+        self.assertEqual(sorted(paths), [("A", "ZN", "fall"),
+                                         ("A", "ZN", "rise"),
+                                         ("B", "ZN", "fall"),
+                                         ("B", "ZN", "rise")])
+        # rise: only the P device gated by the switching input
+        p = paths[("A", "ZN", "rise")]
+        self.assertEqual([d.name for d, _, _, _ in p.devices], ["XMPA"])
+        self.assertEqual(p.stages[0]["rails"], ["VDD"])
+        # fall: both N devices of the series stack, through n1
+        p = paths[("B", "ZN", "fall")]
+        self.assertEqual(sorted((d.name, s, ser) for d, s, ser, _ in
+                                p.devices),
+                         [("XMN1", 1.0, True), ("XMN2", 1.0, True)])
+        nets = dict((n.name, n) for n in p.nets)
+        self.assertEqual(sorted(nets), ["B", "VSS", "ZN", "n1"])
+        self.assertEqual(nets["n1"].role, "internal")
+        self.assertEqual(nets["B"].trans, "rise")
+        # charge: ZN wire capacitance + 1 fF port load (no gate on ZN)
+        q = nets["ZN"].q
+        self.assertAlmostEqual(q, 6e-16 + 1e-15, places=20)
+        # the whole charge passes the internal net and the VSS port
+        for nm in ("ZN", "n1", "VSS"):
+            self.assertAlmostEqual(nets[nm].cur.max() / q, 1.0, places=9)
+        self.assertTrue(nets["VSS"].path)
+        # input net: from the port into its capacitance and gates
+        self.assertAlmostEqual(nets["B"].q, 1e-16 + 2e-16, places=20)
+
+    def test_roles_and_wanted(self):
+        # VSS taken as a signal: no fall path to a VSS rail
+        paths, topo, nl = self._paths(signal_nets="^VSS$",
+                                      signal_paths=["A:ZN"])
+        self.assertEqual(sorted(paths), [("A", "ZN", "rise")])
+
+
 class TestScale(Tmp):
     def test_scaled_netlists(self):
         from netlist_viewer.scale import factors, load_scaling, rewrite

@@ -9,6 +9,7 @@
 
 import argparse
 import os
+import re
 import sys
 import time
 
@@ -109,6 +110,7 @@ def cmd_analyze(args):
     from . import report, viewer
     from .layers import Layers
     cfg = config_mod.load(args.config)
+    _apply_roles(cfg, args)
     nl = _read(args.netlist, cfg, args.pos, args.format)
     st, notes = _load_structure(args.structure, cfg, [nl])
     layers = Layers([nl], cfg, st)
@@ -144,6 +146,7 @@ def cmd_diff(args):
     from .diff import diff_runs
     from .layers import Layers
     cfg = config_mod.load(args.config)
+    _apply_roles(cfg, args)
     na = _read(args.a, cfg, args.a_pos, args.a_format)
     nb = _read(args.b, cfg, args.b_pos, args.b_format)
     st, notes = _load_structure(args.structure, cfg, [na, nb])
@@ -417,6 +420,30 @@ def _view_args(p):
     p.add_argument("--title")
     p.add_argument("-s", "--structure", help="structure file (3D shapes)")
     p.add_argument("-c", "--config", help="YAML settings")
+    p.add_argument("--vdd", help="comma list: nets that are VDD rails "
+                   "(default: power nets fed by P devices)")
+    p.add_argument("--vss", help="comma list: nets that are VSS rails")
+    p.add_argument("--signal", help="comma list: nets that are signals "
+                   "even if their name looks like a power net")
+    p.add_argument("--path", action="append", metavar="IN:OUT",
+                   help="signal path from net IN to net OUT through the "
+                   "devices (repeatable; default: every input port net)")
+
+
+def _names_regex(text):
+    names = [t.strip() for t in text.split(",") if t.strip()]
+    return "^(?:%s)$" % "|".join(re.escape(n) for n in names)
+
+
+def _apply_roles(cfg, args):
+    """--vdd / --vss / --signal / --path into the settings."""
+    for key, opt in (("vdd_nets", "vdd"), ("vss_nets", "vss"),
+                     ("signal_nets", "signal")):
+        v = getattr(args, opt, None)
+        if v:
+            cfg[key] = _names_regex(v)
+    if getattr(args, "path", None):
+        cfg["signal_paths"] = list(args.path)
 
 
 def main(argv=None):

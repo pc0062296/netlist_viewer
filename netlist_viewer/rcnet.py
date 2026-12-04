@@ -289,5 +289,29 @@ def _uniq(sinks):
     return out
 
 
+class _PowerNets(object):
+    """Power net test: power_nets, vdd_nets or vss_nets match and
+    signal_nets does not."""
+
+    def __init__(self, cfg):
+        def comp(key):
+            v = cfg.get(key) or ""
+            return re.compile(v) if v else None
+        self.p = comp("power_nets")
+        self.v = comp("vdd_nets")
+        self.s = comp("vss_nets")
+        self.sig = comp("signal_nets")
+
+    def search(self, name):
+        if self.sig is not None and self.sig.search(name):
+            return None
+        for r in (self.v, self.s, self.p):
+            if r is not None:
+                m = r.search(name)
+                if m:
+                    return m
+        return None
+
+
 def power_regex(cfg):
-    return re.compile(cfg["power_nets"])
+    return _PowerNets(cfg)

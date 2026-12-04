@@ -39,6 +39,25 @@
       <label>Arc <select id="sel-arc"></select></label>
       <label>Sink <select id="sel-sink"></select></label>
     </details>
+    <details open id="d-path"><summary>Signal path<span class="sum" id="sum-path">off</span></summary>
+      <label>Input net <select id="sp-in"></select></label>
+      <label>Output net <select id="sp-out"></select></label>
+      <label>Output transition <select id="sp-tr"></select></label>
+      <div class="btns">
+        <button id="sp-show" title="show the input, output, internal and supply nets of the path">show path</button>
+        <button id="sp-off">off</button>
+      </div>
+      <label>Colour by <select id="sp-metric">
+        <option value="dens">current density (mA per um of wire width)</option>
+        <option value="cur">average current (uA)</option>
+        <option value="q">charge per transition (fC)</option>
+        <option value="share">share of the net's charge</option>
+      </select></label>
+      <div class="row">VDD <input type="number" id="sp-vdd" step="0.05" min="0" class="num"> V,
+        transition <input type="number" id="sp-slew" step="1" min="0.1" class="num"> ps</div>
+      <label class="cb"><input type="checkbox" id="sp-only"> only the main current path</label>
+      <div id="sp-sum" class="pairsum"></div>
+    </details>
     <details open id="d-show"><summary>Show<span class="sum" id="sum-show"></span></summary>
       <div class="chips" id="chips"></div>
     </details>

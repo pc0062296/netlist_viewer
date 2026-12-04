@@ -41,6 +41,15 @@ SETTINGS = [
      "nets whose name matches this regex are power nets: no Elmore; "
      "effective resistance from the port to every device pin and an IR "
      "map with equal pin currents instead"),
+    ("vdd_nets", "",
+     "regex: nets that are VDD rails (empty: power nets fed mostly by P "
+     "devices, or by name); also power nets.  CLI: --vdd NET,NET"),
+    ("vss_nets", "",
+     "regex: nets that are VSS / ground rails (empty: power nets fed "
+     "mostly by N devices, or by name); also power nets.  CLI: --vss"),
+    ("signal_nets", "",
+     "regex: nets that are signals even if power_nets / vdd_nets / "
+     "vss_nets match.  CLI: --signal"),
     # ---- delay analysis -----------------------------------------------
     ("miller_factor", 1.0,
      "coupling capacitors to signal nets count miller_factor times (0 "
@@ -138,6 +147,30 @@ SETTINGS = [
      "smallest contributions are dropped beyond)"),
     ("max_view_polys", 200000,
      "3D view: at most this many structure shapes are embedded"),
+    # ---- signal paths ---------------------------------------------------
+    ("signal_paths", [],
+     "signal paths (input net -> output net through the devices) shown "
+     "in the 3D view, e.g. ['I:ZN']; empty: every input port net to the "
+     "nets it reaches (at most max_signal_paths).  CLI: --path I:ZN"),
+    ("max_signal_paths", 24,
+     "at most this many input -> output paths (each with output rise "
+     "and fall)"),
+    ("path_max_stages", 4,
+     "signal paths: at most this many device stages from input to "
+     "output"),
+    ("path_pin_cap", 0.1,
+     "signal paths: capacitance (fF) put at every gate pin, so the "
+     "current of a net flows to the gates it drives (the netlist has no "
+     "gate capacitance)"),
+    ("path_port_load", 1.0,
+     "signal paths: load capacitance (fF) at the port of an output net, "
+     "so the current flows out of the cell"),
+    ("path_vdd", 0.75,
+     "signal paths: supply voltage (V): charge per transition = "
+     "capacitance x path_vdd (changeable in the page)"),
+    ("path_slew", 20.0,
+     "signal paths: transition time (ps) for the average current = "
+     "charge / time (changeable in the page)"),
     ("layer_map", {},
      "canonical_name: [raw layer names]; maps netlist layer names (SPF "
      "LAYER_MAP or .pos names) to one canonical name, which is looked up "

@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from . import geometry, quality
+from . import geometry, quality, stage
 from .report import PS, FF, aggressors, cap_matrix, top_elements, worst_arc
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
@@ -659,6 +659,47 @@ def _pack_power(run, nr, p, ev):
 
 # ---------------------------------------------------------------------------
 
+def _pack_signal_path(run, sp, evs):
+    """One signal path: per net the current (fC per volt of swing) on
+    the drawn segments and the main current path, the devices with the
+    positions of their pins."""
+    nl, rc, layers = run["nl"], run["rc"], run["layers"]
+    zm = np.append(0.5 * (layers.zb + layers.zt), 0.0)
+
+    def pt(node):
+        return [_num(nl.node_x[node], 7), _num(nl.node_y[node], 7),
+                _num(zm[rc.node_canon[node]], 5)]
+    nets = []
+    for pn in sp.nets:
+        e = {"net": pn.name, "role": pn.role, "trans": pn.trans,
+             "q": _num(pn.q * 1e15), "ok": bool(pn.ok), "note": pn.note}
+        ev = evs.get(pn.name)
+        if pn.ok and pn.cur is not None and ev is not None and \
+                len(pn.cur):
+            e["cur"] = b64(ev.agg(pn.cur * 1e15, "max"))
+            fl = np.zeros(len(pn.cur))
+            fl[pn.path] = 1.0
+            e["path"] = b64(ev.agg(fl, "max"), "u1")
+            e["peak"] = _num(float(pn.cur.max()) * 1e15)
+        elif pn.ok:
+            e["note"] = "not drawn in the 3D view"
+        nets.append(e)
+    devs = []
+    for d, share, series, k in sp.devices:
+        devs.append({"name": d.name, "type": d.type,
+                     "g": nl.nets[d.net["g"]], "d": nl.nets[d.net["d"]],
+                     "s": nl.nets[d.net["s"]], "share": _num(share),
+                     "series": bool(series), "stage": k,
+                     "pts": dict((t, pt(d.node[t])) for t in ("d", "g", "s"))})
+    return {"label": stage.label(nl, sp), "in": nl.nets[sp.inp],
+            "out": nl.nets[sp.out], "trans": sp.trans,
+            "stages": [{"in": nl.nets[x["inp"]], "out": nl.nets[x["out"]],
+                        "trans": x["trans"], "devices": x["devices"],
+                        "rails": x["rails"], "q": _num(x["q"] * 1e15)}
+                       for x in sp.stages],
+            "nets": nets, "devs": devs}
+
+
 def pack_structure(st, bbox, cfg, layer_ok=None):
     sh = st.shapes(bbox=bbox, layer_ok=layer_ok, limit=cfg["max_view_polys"])
     via_re = re.compile(cfg["via_layers"])
@@ -812,6 +853,9 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
     data = {"meta": {"title": title, "created": time.strftime(
         "%Y-%m-%d %H:%M:%S"), "inputs": inputs or [],
         "miller_factor": cfg["miller_factor"],
+        "path_vdd": cfg["path_vdd"], "path_slew": cfg["path_slew"],
+        "path_pin_cap": cfg["path_pin_cap"],
+        "path_port_load": cfg["path_port_load"],
         "driver_res": cfg["driver_res"], "summary": summary or "",
         "cmd": os.environ.get("NETLIST_VIEWER_BIN") or
         "python -m netlist_viewer"},
@@ -828,9 +872,23 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         forced = set()
         for d in diff["arcs"][:cfg["view_nets"]]:
             forced.add(d.net)
+    sig_paths = []
     for label, run in runs:
         nets = choose_view_nets(run["results"], cfg, spec, forced)
         nets = nets + _aggressor_nets(run, nets, cfg)
+        try:
+            paths, notes, topo = stage.find_paths(run, cfg)
+        except Exception as e:          # pragma: no cover - keep the page
+            paths, notes, topo = [], ["signal paths failed: %s" % e], None
+        have = set(id(n) for n in nets)
+        by_net = dict((r.net, r) for r in run["results"])
+        for sp in paths:
+            for pn in sp.nets:
+                r = by_net.get(pn.net)
+                if r is not None and id(r) not in have and pn.ok:
+                    have.add(id(r))
+                    nets.append(r)
+        sig_paths.append((paths, notes, topo))
         view.append((run, nets))
     sidx = None
     sh = None
@@ -854,8 +912,10 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         data["structure"]["use_net"] = sidx.use_net
     report_n = cfg.get("report_nets", 50)
     sheet = {}
-    for (label, run), (_, vnets) in zip(runs, view):
+    for (label, run), (_, vnets), (paths, pnotes, topo) in zip(
+            runs, view, sig_paths):
         rc = run["rc"]
+        evs = {}
         ds = {"label": label, "file": run["nl"].path,
               "groups": list(run["layers"].names) + ["?"],
               "rclasses": rc.names, "rvia": [bool(v) for v in rc.is_via],
@@ -889,6 +949,8 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                 continue
             pk, extra = pack_net(run, nr, cfg, spec, sidx, id(nr) in vset)
             pk["role"] = "aggressor" if id(nr) in aset else "view"
+            if extra is not None:
+                evs[nr.name] = extra[0]
             if extra is not None and sidx is not None:
                 ev, shape, width = extra
                 ng = nr.graph
@@ -935,6 +997,12 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
             if id(r) not in rep:
                 victims.append(r)
         ds["coupling"] = coupling_table(run, victims)
+        ds["paths"] = [_pack_signal_path(run, sp, evs) for sp in paths]
+        ds["path_notes"] = pnotes
+        if topo is not None:
+            ds["rails"] = [[nm, topo.roles[i]] for i, nm in
+                           enumerate(run["nl"].nets)
+                           if topo.roles[i] != stage.SIG]
         data["datasets"].append(ds)
         data["quality"].append({"label": label, "rows": quality.check_run(
             run, label, cfg, structure, mapping if sidx is not None else None,
