@@ -18,6 +18,11 @@ from .scale import ScaleError
 from .structure import StructureError, auto_xy_scale, read_structure
 
 
+def command():
+    """How this program was started: the launcher path, or python -m."""
+    return os.environ.get("NETLIST_VIEWER_BIN") or "python -m netlist_viewer"
+
+
 def _log(msg):
     sys.stderr.write(msg + "\n")
     sys.stderr.flush()
@@ -394,8 +399,8 @@ def cmd_synth(args):
         print(f)
     cfgf = os.path.join(args.out, "bus_cfg.yaml" if args.kind == "bus"
                         else "cell_a_cfg.yaml")
-    print("example:\n  python -m netlist_viewer analyze %s -s %s -c %s -o "
-          "%s_out" % (files[0], files[2], cfgf, args.out))
+    print("example:\n  %s analyze %s -s %s -c %s -o %s_out" % (
+        command(), files[0], files[2], cfgf, args.out))
     return 0
 
 

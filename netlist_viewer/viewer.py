@@ -794,7 +794,9 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
     data = {"meta": {"title": title, "created": time.strftime(
         "%Y-%m-%d %H:%M:%S"), "inputs": inputs or [],
         "miller_factor": cfg["miller_factor"],
-        "driver_res": cfg["driver_res"], "summary": summary or ""},
+        "driver_res": cfg["driver_res"], "summary": summary or "",
+        "cmd": os.environ.get("NETLIST_VIEWER_BIN") or
+        "python -m netlist_viewer"},
         "datasets": [], "structure": None, "diff": None, "quality": []}
     layers = runs[0][1]["layers"]
     data["layers"] = [{"name": n, "zb": _num(layers.zb[i]),

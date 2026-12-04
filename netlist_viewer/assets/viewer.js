@@ -2417,7 +2417,7 @@
   }
   function whatifCmd() {
     var inp = DATA.meta.inputs || [], st = inp.length > 1 ? inp[inp.length - 1] : "";
-    return "python -m netlist_viewer scale " + DATA.datasets[W.ds].file + " \\\n  -w whatif_scaling.yaml" +
+    return (DATA.meta.cmd || "python -m netlist_viewer") + " scale " + DATA.datasets[W.ds].file + " \\\n  -w whatif_scaling.yaml" +
       (st ? " \\\n  -s " + st : "") + " \\\n  -o scaled --verify";
   }
   function whatifNet(n, d, sR, sC) {

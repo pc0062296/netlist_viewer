@@ -34,19 +34,28 @@ pip install numpy scipy pyyaml          # required (python 3.8+)
 pip install scikit-sparse               # optional: CHOLMOD, faster on big nets
 ```
 
-Run from the source tree with `python -m netlist_viewer ...` or with the
-csh wrapper `bin/netlist_viewer` (set `NETLIST_VIEWER_PYTHON` to choose the
-interpreter).
+Unpack anywhere and run the launcher directly; no PYTHONPATH and no
+`python -m` needed, from any directory and any shell (also through a
+symbolic link, e.g. in ~/bin):
+
+```
+/path/to/netlist_viewer/bin/netlist_viewer analyze design.sp -s design.struct -o out
+```
+
+The launcher uses `NETLIST_VIEWER_PYTHON` when it is set; otherwise the
+`python3` it is started with when that is 3.8+ with numpy, scipy and
+pyyaml; otherwise the first such `python3.x` on the PATH.
+`python -m netlist_viewer ...` from the unpacked directory works too.
 
 ## Quick start
 
 ```
-python -m netlist_viewer synth -o demo
-python -m netlist_viewer synth --kind bus -o demo2      # dense coupling between many nets
-python -m netlist_viewer analyze demo/cell_a.spf -s demo/cell_a.struct -o demo_out
-python -m netlist_viewer diff demo/cell_a.spf demo/cell_b.sp -s demo/cell_a.struct -o demo_diff
-python -m netlist_viewer stack demo/cell_a.struct --netlist demo/cell_a.spf -o layer_map.yaml
-python -m netlist_viewer config            # every setting with its default and meaning
+bin/netlist_viewer synth -o demo
+bin/netlist_viewer synth --kind bus -o demo2      # dense coupling between many nets
+bin/netlist_viewer analyze demo/cell_a.spf -s demo/cell_a.struct -o demo_out
+bin/netlist_viewer diff demo/cell_a.spf demo/cell_b.sp -s demo/cell_a.struct -o demo_diff
+bin/netlist_viewer stack demo/cell_a.struct --netlist demo/cell_a.spf -o layer_map.yaml
+bin/netlist_viewer config            # every setting with its default and meaning
 ```
 
 Open `demo_out/index.html` in a browser.  Each run also writes
@@ -220,8 +229,8 @@ The What-if page saves its multipliers as `whatif_scaling.yaml` and shows
 the command that turns them into a real netlist:
 
 ```
-python -m netlist_viewer scale design.sp -w whatif_scaling.yaml -s design.struct -o scaled --verify
-python -m netlist_viewer scale design.sp --r M2=0.7 --r VIA1=1.5 --c M2=1.3 -o scaled
+bin/netlist_viewer scale design.sp -w whatif_scaling.yaml -s design.struct -o scaled --verify
+bin/netlist_viewer scale design.sp --r M2=0.7 --r VIA1=1.5 --c M2=1.3 -o scaled
 ```
 
 `scale` writes `scaled/design_scaled.sp` (and the .pos) in the same format
