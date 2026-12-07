@@ -268,3 +268,6 @@ table.dq td.st { white-space: nowrap; font-weight: 600; }
 textarea.mono { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px;
   background: var(--page); color: var(--text-primary); border: 1px solid var(--border);
   border-radius: 4px; padding: 4px; resize: vertical; }
+
+/* an input with an invalid regex */
+input.bad { outline: 2px solid var(--series-2); }

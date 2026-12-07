@@ -518,6 +518,8 @@ def analyze_netlist(nl, layers, rc, cfg, nets=None, keep_detail=None,
     resistors).  Returns a list of NetResult."""
     preg = power_regex(cfg)
     idx = NetIndex(nl, rc)
+    if hasattr(layers, "ground_nodes"):
+        idx.set_ground(layers.ground_nodes(nl, rc), layers.is_ground)
     if nets is None:
         nets = sorted(nl.detailed_nets)
     if keep_detail is None:

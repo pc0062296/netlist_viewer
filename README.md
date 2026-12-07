@@ -76,6 +76,7 @@ Options of `analyze` and `diff`:
 | `--vdd REGEX`, `--vss REGEX` | nets that are VDD / VSS rails (signal paths; default: found from the devices) |
 | `--signal REGEX` | nets that are signals even if `power_nets` matches them |
 | `--path IN:OUT` | signal path to embed (repeatable; default: every input to every net it reaches) |
+| `--z-map FILE` | z of netlist layers missing from the stack: `REGEX TARGET` per line (see Input formats) |
 
 The analysis always uses whole nets: the region, layer and share filters
 only decide what is drawn (cutting a net before solving would change its
@@ -136,9 +137,14 @@ Structure file:
 ; z=6
 ; M12, M12a, M12b
 ; z=5
+...
+; z=0 --- groundplane ----          text after the number is a comment;
+; NSUB...                            'groundplane' marks the ground plane
+; z=-0.0001
 ; LAYERS (FROM THE TECHNOLOGY FILE)...
 layer M1 ... ID=1 ...
 conformalLayer n_gpoly_var:qwer ... ID=333 ...
+layer a_dr ID=2 capLayer=1 plotLayer=1   drawn as ID 1 (see below)
 ;*************** BODY ******************
 (setLayer 41
 100 20 110 30)                     rectangle x1 y1 x2 y2, z from the stack
@@ -182,8 +188,13 @@ How the tags are used:
 
 * **floating** shapes and **device regions** each have a switch in the
   3D view (Show: `floating`, `device regions`); floating shapes are drawn
-  lighter and more transparent, device regions in amber; hovering shows
-  the tag (simpleFloat / complexFloat, device name, net, node).
+  lighter and more transparent; hovering shows the tag (simpleFloat /
+  complexFloat, device name, net, node).
+* device regions have their own section (Device regions): one colour
+  (picker, default amber), a colour per device or grey by layer; their
+  own opacity; solid, outline or both; in front of the other shapes
+  (not hidden inside diffusion / poly); device names as labels; a device
+  name filter (regex).
 * resistors and coupling capacitors are placed only on shapes of their
   own net (net / node tags) when the structure net names match the
   netlist; untagged shapes are used next, device regions last, floating
@@ -191,6 +202,17 @@ How the tags are used:
   found in the netlist.
 * Structure: Shapes `only shapes of the shown nets` keeps the shapes with
   the net tag of a shown net or with one of its resistors on them.
+
+Layer lines with `plotLayer=<ID>` / `capLayer=<ID>`: the shapes of that
+layer are drawn with the name and the stack z of another layer id, in the
+order plotLayer > capLayer > own ID (the first whose name has a z in the
+stack, followed through further plotLayer / capLayer entries).  In the
+example `a_dr` (ID 2) is drawn as `a` (ID 1), so its shapes belong to
+layer `a` in the 3D view and in the placement of resistors; the hover
+says "structure layer a_dr, drawn as a by its plotLayer".  A layer with
+shapes and no z on any of the three is listed with the reason in
+`layers_debug.txt` (and the data check); its shapes without explicit z
+are not drawn.
 
 A layer listed in several slabs of the stack spans all of them (VIA12
 above: 6 .. 7.3).  x/y are scaled by `struct_xy_scale` (`auto` matches the
@@ -201,7 +223,21 @@ lists the matches and writes a template.
 
 Heights that are not in the stack:
 
-* A netlist layer missing from the stack goes between the stack layers
+* Rules first (`--z-map FILE` or the setting `layer_z_map`): one rule per
+  line, the first regex that matches the netlist layer name wins, only
+  for layers missing from the stack:
+
+  ```
+  # netlist layer   z from
+  ^M2_.*            M2          # the z of stack layer M2
+  ^LOCALINT$        M1 M2       # between M1 and M2 (a via layer fills the gap)
+  ^TOPX$            1.2 1.4     # z bottom, z top in um
+  ```
+
+  Use it when the guess below is wrong, e.g. a chain of missing layers
+  that reaches a stack layer only on one side (then the side, above or
+  below, comes from the name order and can be wrong).
+* Otherwise a netlist layer missing from the stack goes between the stack layers
   it connects to through resistors (the nodes before and after it): from
   the lowest to the highest of them, a via layer filling the gap between
   them, a wire layer with the usual layer thickness in the middle of the
@@ -215,6 +251,23 @@ Heights that are not in the stack:
 * A node without a layer: the layer of its wires; with vias only, the
   middle between the lowest and the highest z of the nodes it connects
   to (repeated through chains of such nodes).
+
+`layers_debug.txt` (written next to summary.txt) lists every netlist
+layer with its z and where it came from, the z map rules and the layers
+they matched, the layers whose z was guessed from one side or the name
+order (CHECK), the ground layers, the structure stack and every
+structure layer id with its plotLayer / capLayer and the layer that
+draws it (WARNING for layers without z).  `stack --netlist` prints the
+same.
+
+Ground layers: a capacitor whose other end is on a node at or below the
+ground plane (`ground_z`, default `auto`: the stack z line marked
+`groundplane`, else 0; tolerance `ground_z_tol` 0.001 um) or on a layer
+matching `ground_layers` (regex, e.g. `^(NSUB|PSUB|NWELL)$`) is a
+capacitor to ground, not coupling: it is not drawn as a coupling stick,
+not listed as an aggressor and not multiplied by the Miller factor.
+`ground_z: off` turns the z rule off.  The data check counts these
+capacitors; the summary page marks ground layers.
 
 Nodes at the same point (same net, x, y and layer) are kept as they are
 (they are different netlist nodes) and drawn on top of each other; the
@@ -238,6 +291,7 @@ state.
 | Colour | resistors by delay contribution, cumulative delay (Elmore at the wire), delta delay across the wire, Reff contribution, cumulative Reff (driver -> wire, 1 A into the sink), delta Reff, current share, R, R per length, capacitance, neck; capacitors by delay cost or value; nodes by cumulative delay / Reff / capacitance; other nets grey or by their own slowest arc; thresholds hide small resistors / capacitors; "only the current path" keeps the resistors that carry at least the given share of the sink current |
 | Nodes and labels | node size; labels with the layer name, the node name or both, for all shown nodes, the focus net, the drivers and sinks, or only the nodes you click; name filter (regex); overlapping labels hidden; at most N labels drawn in the visible part of the view |
 | Signal path | input net, output net and transition; show / off; colour the path by current density, current, charge or share of the net charge; VDD and transition time; only the main current path; table of the nets (role, charge, current, peak density) and devices (see Signal path) |
+| Device regions | (with deviceRegion tags) colour: one colour / per device / by layer, opacity, solid / outline / both, in front of the other shapes, device names, name filter |
 | Structure | heat of the shown nets on the shapes, or grey by layer; opacity; all shapes or only the shapes of the shown nets; coupling on faces (own / aggressor / both, faces making up X % of the total) |
 | View | resistors drawn as lines (default; width in pixels, readable at any zoom) or as boxes (metal width and layer thickness); capacitor line width; x / y / z scale; 3D / top / front / side |
 
@@ -466,6 +520,7 @@ A and in B, not a causal attribution.
 |---|---|
 | `index.html` | 3D view, net report, portfolio, version diff, summary |
 | `summary.txt` | the main tables as text |
+| `layers_debug.txt` | netlist layers with their z source, z map rules, ground layers, structure layer ids (plotLayer / capLayer) and warnings |
 | `arcs.csv` | every sink: Elmore, D2M, Reff, load term, Ctot |
 | `delay_by_class.csv` | delay and Reff split by resistor class (worst sink) |
 | `cap_matrix.csv` | capacitance and its delay cost by own / other layer |

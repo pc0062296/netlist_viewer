@@ -419,6 +419,147 @@ class TestZFill(Tmp):
                          [["N#6", "N#7"]])
 
 
+LAYER_ID_STRUCT = """\
+; INTERCONNECT/VIA STACK (FROM THE TECHNOLOGY FILE)...
+; z=0.2
+;  M1
+; z=0.0961
+;  OD
+; z=0 --- groundplane ----
+; NSUB...
+; z=-0.0001
+; LAYERS (FROM THE TECHNOLOGY FILE)...
+layer M1 ID=1
+layer a_dr ID=2 capLayer=1 plotLayer=1
+layer a_dr2 ID=3 capLayer=1
+layer a_dr3 ID=4 plotLayer=9
+layer OD ID=5
+layer nothing ID=6 plotLayer=7
+layer nz ID=7
+layer OD_x ID=8 capLayer=7 plotLayer=5
+;*************** BODY ******************
+(setLayer 1
+0 0 1 1)
+(setLayer 2
+0 2 1 3)
+(setLayer 3
+0 4 1 5)
+(setLayer 4
+0 6 1 7)
+(setLayer 6
+0 8 1 9)
+(setLayer 8
+0 10 1 11)
+"""
+
+GND_STACK = """\
+; INTERCONNECT/VIA STACK (FROM THE TECHNOLOGY FILE)...
+; z=2.5
+;  M2
+; z=2
+;  ILD
+; z=1
+;  M1
+; z=0.5
+;  OX
+; z=0 groundplane
+;  NSUB
+; z=-0.0001
+; LAYERS (FROM THE TECHNOLOGY FILE)...
+layer M1 ... ID=1 ...
+layer M2 ... ID=3 ...
+;*************** BODY ******************
+(setLayer 1
+0 0 1 1)
+"""
+
+
+class TestLayerRules(Tmp):
+    """Stack z lines with comments, plotLayer / capLayer, z map rules,
+    ground layers."""
+
+    def test_stack_and_layer_ids(self):
+        st = read_structure(_write(self.d, "l.struct", LAYER_ID_STRUCT))
+        self.assertEqual(st.stack["NSUB"], (-0.0001, 0.0))
+        self.assertEqual(st.stack["OD"], (0.0, 0.0961))
+        self.assertNotIn("groundplane", st.stack)
+        self.assertEqual(st.ground_z(), 0.0)
+        d = st.layer_draw
+        self.assertEqual(d[1], (1, "ID"))
+        self.assertEqual(d[2], (1, "plotLayer"))
+        self.assertEqual(d[3], (1, "capLayer"))
+        self.assertEqual(d[4], (None, None))
+        self.assertEqual(d[6], (None, None))
+        self.assertEqual(d[8], (5, "plotLayer"))
+        sh = st.shapes()
+        self.assertEqual(sorted(sh["lid"].tolist()), [1, 1, 1, 5])
+        self.assertEqual(sorted(sh["olid"].tolist()), [1, 2, 3, 8])
+        self.assertEqual(sh["no_z"], 2)
+        rep = "\n".join(st.layer_report())
+        self.assertIn("WARNING", rep)
+        self.assertIn("ID 4 a_dr3", rep)
+        self.assertIn("plotLayer=9 (no such ID)", rep)
+        self.assertTrue(any("a_dr3" in w for w in st.warnings))
+
+    def _layers(self, text, struct, **over):
+        cfg = config.load()
+        cfg.update(over)
+        nl = read_netlist(_write(self.d, "z.spf", text), cfg)
+        st = read_structure(_write(self.d, "z.struct", struct))
+        layers = Layers([nl], cfg, st)
+        return nl, layers, cfg
+
+    def test_z_map(self):
+        for rule, want, src in (
+                ("^VIA. M2", (2.0, 2.5), "z map"),
+                ("^VIA1$ M1 M2", (1.0, 2.0), "z map"),
+                ("VIA1 1.1 1.3", (1.1, 1.3), "z map"),
+                ("^XX M2", (1.0, 2.0), "between")):
+            nl, layers, _ = self._layers(MESH_SPF, STACK_ONLY,
+                                         layer_z_map=[rule])
+            i = layers.index["VIA1"]
+            self.assertAlmostEqual(layers.zb[i], want[0], msg=rule)
+            self.assertAlmostEqual(layers.zt[i], want[1], msg=rule)
+            self.assertTrue(layers.z_src["VIA1"].startswith(src), rule)
+            self.assertFalse(layers.known_z[i])
+        from netlist_viewer import cli
+        f = _write(self.d, "zmap.txt", "# rules\n^VIA1$  M1 M2   # between\n"
+                   "\n^Q  1 2\n")
+
+        class A(object):
+            z_map = f
+        cfg = config.load()
+        cli._apply_zmap(cfg, A())
+        self.assertEqual(cfg["layer_z_map"], ["^VIA1$  M1 M2", "^Q  1 2"])
+
+    def test_ground_caps(self):
+        from netlist_viewer.rcnet import CAP_GND
+        text = MESH_SPF.replace("*4 NSUB\n", "").replace(
+            "*3 M2\n", "*3 M2\n*4 NSUB\n").replace(
+            ".SUBCKT t IN OUT\n", ".SUBCKT t IN OUT\n*|NET VSUB 0\n"
+            "*|P (VSUB I 0 0 -1) // $lvl=4\n*|S (VSUB#1 2 0) // $lvl=4\n"
+            "R12 VSUB VSUB#1 1 $lvl=4\n").replace(
+            "C1 N#1 0 1e-15 $lvl1=1\n",
+            "C1 N#1 0 1e-15 $lvl1=1\nC8 N#2 VSUB#1 0.5e-15 $lvl1=1 $lvl2=4\n")
+
+        def kind_of(**over):
+            nl, layers, cfg = self._layers(text, GND_STACK, **over)
+            rc = ResClasses(nl, layers)
+            res, _ = analyze_netlist(nl, layers, rc, cfg)
+            ng = [r for r in res if r.name == "N"][0].graph
+            k = [ng.cap_kind[i] for i in range(len(ng.cap_val))
+                 if nl.c_name[ng.cap_glob[i]] == "C8"]
+            return k[0], layers
+        k, layers = kind_of()
+        self.assertEqual(k, CAP_GND)
+        self.assertTrue(layers.is_ground[layers.index["NSUB"]])
+        self.assertFalse(layers.is_ground[layers.index["M1"]])
+        k, _ = kind_of(ground_z="off")
+        self.assertNotEqual(k, CAP_GND)
+        k, _ = kind_of(ground_z="off", ground_layers="^NSUB$")
+        self.assertEqual(k, CAP_GND)
+
+
 class TestPathAndFaces(Tmp):
     def test_main_path(self):
         from netlist_viewer.analysis import main_path

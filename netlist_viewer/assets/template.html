@@ -167,6 +167,27 @@
       <label>Faces making up <span id="face-cov-v">80%</span> of the total
         <input type="range" id="face-cov" min="5" max="100" step="1" value="80"></label>
     </details>
+    <details id="d-dev" style="display:none"><summary>Device regions<span class="sum" id="sum-dev"></span></summary>
+      <label>Colour <select id="dv-col">
+        <option value="one">one colour</option>
+        <option value="dev">a colour per device</option>
+        <option value="layer">grey by layer (like the other shapes)</option>
+      </select></label>
+      <div class="row" id="dv-hex-row"><input type="color" id="dv-hex" value="#d4a000">
+        <span class="hint">colour</span> <button id="dv-hex-reset" class="mini">default</button></div>
+      <label>Opacity <span id="dv-op-v">0.6</span>
+        <input type="range" id="dv-op" min="0.05" max="1" step="0.01" value="0.6"></label>
+      <label>Draw as <select id="dv-style">
+        <option value="solid">solid</option>
+        <option value="outline">outline</option>
+        <option value="both">solid and outline</option>
+      </select></label>
+      <label class="cb"><input type="checkbox" id="dv-top"> in front of the other shapes</label>
+      <label class="cb"><input type="checkbox" id="dv-lab"> device names</label>
+      <input type="search" id="dv-rx" class="q" placeholder="device name filter (regex)">
+      <div class="hint" id="dv-n"></div>
+      <div class="hint">On / off: the chip "device regions" under Show.  With a signal path shown, the devices of the path keep the colour and the others turn grey.</div>
+    </details>
     <details id="d-view"><summary>View<span class="sum" id="sum-view"></span></summary>
       <label>Resistors drawn as <select id="draw-r">
         <option value="lines">lines</option>

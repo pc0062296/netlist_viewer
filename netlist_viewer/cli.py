@@ -8,6 +8,7 @@
 """
 
 import argparse
+import io
 import os
 import re
 import sys
@@ -71,8 +72,11 @@ def _load_structure(path, cfg, nls):
     _log("read %s (%.1f s)" % (st.summary(), time.time() - t))
     for w in st.warnings:
         _log("  warning: " + w)
+    for w in st.notes:
+        _log("  " + w)
     return st, notes + ["structure: " + st.summary()] + \
-        ["structure warning: " + w for w in st.warnings]
+        ["structure warning: " + w for w in st.warnings] + \
+        ["structure: " + w for w in st.notes]
 
 
 def _read(path, cfg, pos=None, fmt=None):
@@ -116,13 +120,14 @@ def cmd_analyze(args):
     layers = Layers([nl], cfg, st)
     if layers.unknown_z:
         notes.append("layers without z in the structure stack: " +
-                     ", ".join("%s (z %s)" % (c, layers.z_src.get(c, ""))
+                     ", ".join("%s (%s)" % (c, layers.z_src.get(c, ""))
                                for c in layers.unknown_z))
     run = _analyze(nl, layers, cfg, args.net)
     out = args.out
     if not os.path.isdir(out):
         os.makedirs(out)
     files = report.write_tables(out, run)
+    _write_layers_debug(out, layers, st)
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
                            else None, args.min_share)
@@ -152,6 +157,10 @@ def cmd_diff(args):
     nb = _read(args.b, cfg, args.b_pos, args.b_format)
     st, notes = _load_structure(args.structure, cfg, [na, nb])
     layers = Layers([na, nb], cfg, st)
+    if layers.unknown_z:
+        notes.append("layers without z in the structure stack: " +
+                      ", ".join("%s (%s)" % (c, layers.z_src.get(c, ""))
+                                for c in layers.unknown_z))
     ra = _analyze(na, layers, cfg, args.net)
     rb = _analyze(nb, layers, cfg, args.net)
     t = time.time()
@@ -162,6 +171,7 @@ def cmd_diff(args):
         os.makedirs(out)
     files = report.write_tables(out, ra, "A") + \
         report.write_tables(out, rb, "B") + report.write_diff(out, d)
+    _write_layers_debug(out, layers, st)
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
                            else None, args.min_share)
@@ -202,6 +212,7 @@ def cmd_scale(args):
     from .layers import Layers, ResClasses
     from .netlist import detect_format
     cfg = config_mod.load(args.config)
+    _apply_zmap(cfg, args)
     fmt = args.format or detect_format(args.netlist)
     sc = scale.load_scaling(args.whatif, args.r, args.c)
     nl = _read(args.netlist, cfg, args.pos, fmt)
@@ -337,6 +348,7 @@ def _report_checks(checks):
 def cmd_stack(args):
     from .layers import Layers
     cfg = config_mod.load(args.config)
+    _apply_zmap(cfg, args)
     st = read_structure(args.structure)
     print(st.summary())
     for w in st.warnings:
@@ -347,19 +359,9 @@ def cmd_stack(args):
     for nm in sorted(st.stack, key=lambda n: -st.stack[n][1]):
         print("%-28s %10g %10g" % (nm, st.stack[nm][0], st.stack[nm][1]))
     print("")
-    print("LAYER IDS used in the body")
-    import numpy as np
-    cnt = {}
-    for l in st.b_lid:
-        cnt[int(l)] = cnt.get(int(l), 0) + 1
-    for p in st.polys:
-        cnt[p[0]] = cnt.get(p[0], 0) + 1
-    for lid in sorted(cnt):
-        nm = st.layer_name.get(lid, "?")
-        z = st.stack.get(nm)
-        print("  ID %-6d %-28s %-16s shapes %-8d %s" % (
-            lid, nm, st.layer_kind.get(lid, ""), cnt[lid],
-            "z %g..%g" % z if z else "NO Z IN STACK"))
+    st.z_scale = float(cfg["struct_z_scale"])
+    for line in st.layer_report()[st.layer_report().index("") + 1:]:
+        print(line)
     if args.netlist:
         nl = _read(args.netlist, cfg, args.pos, None)
         sc = auto_xy_scale(st, _net_extent([nl]))
@@ -368,8 +370,8 @@ def cmd_stack(args):
         layers = Layers([nl], cfg, st)
         print("")
         print("NETLIST LAYERS -> STACK")
-        for line in layers.lines():
-            print("  " + line)
+        for line in layers.debug_lines()[1:]:
+            print(line)
         if args.out:
             with open(args.out, "w") as f:
                 f.write("# layer_map template: canonical (stack) name: "
@@ -429,6 +431,11 @@ def _view_args(p):
     p.add_argument("--path", action="append", metavar="IN:OUT",
                    help="signal path from net IN to net OUT through the "
                    "devices (repeatable; default: every input port net)")
+    p.add_argument("--z-map", metavar="FILE",
+                   help="z of netlist layers missing from the structure "
+                   "stack: one 'REGEX TARGET' rule per line (TARGET: a "
+                   "stack layer, two layers = between them, or z bottom "
+                   "and z top in um)")
 
 
 def _names_regex(text):
@@ -436,8 +443,46 @@ def _names_regex(text):
     return "^(?:%s)$" % "|".join(re.escape(n) for n in names)
 
 
+def _apply_zmap(cfg, args):
+    """--z-map FILE: rules 'REGEX TARGET' (one per line, # comments)
+    appended to layer_z_map."""
+    path = getattr(args, "z_map", None)
+    if not path:
+        return
+    rules = []
+    with io.open(path, "r", errors="replace") as fh:
+        for no, line in enumerate(fh, 1):
+            t = re.split(r"(?:^|\s)#", line, 1)[0].strip()
+            if not t:
+                continue
+            if len(t.split()) < 2:
+                raise config_mod.ConfigError(
+                    "%s:%d: expected 'REGEX TARGET', got %r" % (path, no, t))
+            rules.append(t)
+    cfg["layer_z_map"] = list(cfg.get("layer_z_map") or []) + rules
+    _log("z map %s: %d rules" % (path, len(rules)))
+
+
+def _write_layers_debug(out, layers, st):
+    """layers_debug.txt: netlist layers with their z source, the z map
+    rules, the ground layers and the structure layer ids (plotLayer /
+    capLayer) with warnings."""
+    lines = layers.debug_lines()
+    if st is not None:
+        lines += [""] + st.layer_report()
+    p = os.path.join(out, "layers_debug.txt")
+    with open(p, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    bad = [x for x in lines if x.startswith("WARNING") or
+           x.startswith("CHECK")]
+    if bad:
+        _log("  see %s: %s" % (p, "; ".join(b.split(":")[0] for b in bad)))
+    return p
+
+
 def _apply_roles(cfg, args):
-    """--vdd / --vss / --signal / --path into the settings."""
+    """--vdd / --vss / --signal / --path / --z-map into the settings."""
+    _apply_zmap(cfg, args)
     for key, opt in (("vdd_nets", "vdd"), ("vss_nets", "vss"),
                      ("signal_nets", "signal")):
         v = getattr(args, opt, None)
@@ -478,6 +523,9 @@ def main(argv=None):
     p.add_argument("--netlist")
     p.add_argument("--pos")
     p.add_argument("-c", "--config")
+    p.add_argument("--z-map", metavar="FILE",
+                   help="z rules for layers missing from the stack (see "
+                   "analyze --help)")
     p.add_argument("-o", "--out", help="layer_map template (YAML)")
     p.set_defaults(func=cmd_stack)
     p = sub.add_parser("scale", help="write a copy of a netlist with the "
@@ -496,6 +544,9 @@ def main(argv=None):
                    "names, as for analyze)")
     p.add_argument("-c", "--config")
     p.add_argument("-o", "--out", default="nlv_scaled")
+    p.add_argument("--z-map", metavar="FILE",
+                   help="z rules for layers missing from the stack (see "
+                   "analyze --help)")
     p.add_argument("--verify", action="store_true",
                    help="analyze the scaled copy, compare it with the "
                    "prediction (verify.csv) and write the diff page")

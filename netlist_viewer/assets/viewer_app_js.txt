@@ -116,6 +116,7 @@
     if (scene) {
       scene.background = new T3.Color(cssv("--surface-1"));
       if (nets3d().length) { recolorAll(); refilter(); legend(); }
+      if (!S.dev.hex) { $("dv-hex").value = devHex(); }
       recolorStructure();
       if (S.sp !== null) { buildPathLines(); }
       render();
@@ -131,6 +132,7 @@
     metric: "delay", cmetric: "cdelay", nmetric: "none", others: "grey",
     scale: "lin", thrR: 0, thrC: 0, cmax: 1, xs: 1, ys: 1, zs: 5, ws: 1,
     drawR: "lines", lwR: 3, lwC: 1.5, nodeSize: 6,
+    dev: { col: "one", hex: null, op: 0.6, style: "solid", top: false, lab: false, rx: null },
     lab: "off", labWhich: "all", labRx: null, labOverlap: true, labMax: 2000, labPicked: {},
     show: { r: true, cc: false, cg: false, cf: false, nodes: false, pins: true, st: true, sf: true, sd: true },
     stWhich: "all",
@@ -780,6 +782,28 @@
       stLayers.forEach(function (l) { l.meshes.forEach(function (m) { m.material.opacity = stOpacity(l.cat, +$("st-op").value); }); });
       stSummary();
       render();
+    });
+    // device regions
+    function devRedraw() { structureVisibility(); recolorStructure(); legend(); collectLabels(); devSummary(); render(); }
+    $("dv-col").addEventListener("change", function () {
+      S.dev.col = this.value; $("dv-hex-row").style.display = S.dev.col === "one" ? "" : "none"; devRedraw();
+    });
+    $("dv-hex").addEventListener("input", function () { S.dev.hex = this.value; devRedraw(); });
+    $("dv-hex-reset").addEventListener("click", function () { S.dev.hex = null; $("dv-hex").value = devHex(); devRedraw(); });
+    $("dv-op").addEventListener("input", function () {
+      S.dev.op = +this.value; $("dv-op-v").textContent = this.value;
+      stLayers.forEach(function (e) { if (e.cat === 2) { e.meshes.forEach(function (m) { m.material.opacity = S.dev.op; }); } });
+      render();
+    });
+    $("dv-style").addEventListener("change", function () { S.dev.style = this.value; devRedraw(); });
+    $("dv-top").addEventListener("change", function () {
+      S.dev.top = this.checked; stLayers.forEach(function (e) { if (e.cat === 2) { devTop(e); } }); devRedraw();
+    });
+    $("dv-lab").addEventListener("change", function () { S.dev.lab = this.checked; collectLabels(); devSummary(); render(); });
+    $("dv-rx").addEventListener("input", function () {
+      var rx = null;
+      try { rx = this.value ? new RegExp(this.value, "i") : null; this.classList.remove("bad"); } catch (err) { this.classList.add("bad"); return; }
+      S.dev.rx = rx; structureFilter(); collectLabels(); status(); render();
     });
     ["xs", "ys", "zs"].forEach(function (id) {
       $(id).addEventListener("input", function () { readScales(); updateClip(); refilter(); render(); });
@@ -1481,12 +1505,120 @@
   var GREYS_D = ["#5a5a5a", "#7a7a7a", "#6a6a6a", "#8a8a8a"];
   var FLOAT_L = "#dedede", FLOAT_D = "#363636";
   var DEVICE_L = "#d4a000", DEVICE_D = "#e8b923";
+  // categorical colours for "a colour per device"
+  var DEV_PAL_L = ["#2a78d6", "#e07b00", "#1a9e77", "#c2408a", "#7a5cc7", "#8c6d1f", "#0f8fa8", "#d4453a"];
+  var DEV_PAL_D = ["#5aa0f0", "#f39a2e", "#3cc39a", "#e06aa8", "#9d84e6", "#c09a3d", "#3cb3cc", "#ee6a5f"];
+  var devOrd = null, devLineMat = null;
+  function stTagIdx(sid) {
+    var st = DATA.structure;
+    if (!st || !st.tags) { return -1; }
+    if (sid < st.nbox) { return st.t ? arr(st, "t", "i4")[sid] : -1; }
+    var p = st.polys[sid - st.nbox];
+    return p && p.t !== undefined ? p.t : -1;
+  }
   function stTag(sid) {
-    var st = DATA.structure, t = -1;
-    if (!st || !st.tags) { return null; }
-    if (sid < st.nbox) { t = st.t ? arr(st, "t", "i4")[sid] : -1; }
-    else { var p = st.polys[sid - st.nbox]; t = p && p.t !== undefined ? p.t : -1; }
-    return t >= 0 ? st.tags[t] : null;
+    var t = stTagIdx(sid);
+    return t >= 0 ? DATA.structure.tags[t] : null;
+  }
+  function devHex() { return S.dev.hex || (isDark() ? DEVICE_D : DEVICE_L); }
+  function devName(sid) { var tg = stTag(sid); return tg ? (tg.name || "") : ""; }
+  function devOk(sid) { return !S.dev.rx || S.dev.rx.test(devName(sid)); }
+  // colour of a device region shape: one colour, per device or the layer
+  // grey; with a signal path shown only the devices of the path
+  function devColour(sid, base) {
+    var c;
+    if (S.dev.col === "layer") { c = base; }
+    else if (S.dev.col === "dev") {
+      if (!devOrd) {
+        devOrd = {}; var n = 0;
+        DATA.structure.tags.forEach(function (t, i) { if (t.k === "device") { devOrd[i] = n++; } });
+      }
+      var pal = isDark() ? DEV_PAL_D : DEV_PAL_L, t = stTagIdx(sid);
+      c = new T3.Color(pal[(devOrd[t] || 0) % pal.length]);
+    } else { c = new T3.Color(devHex()); }
+    if (S.sp === null) { return c; }
+    var tg = stTag(sid);
+    return tg && pathDevice(tg.name) ? c : new T3.Color(cssv("--neutral"));
+  }
+  function devTop(e) {
+    e.meshes.forEach(function (m) { m.material.depthTest = !S.dev.top; m.renderOrder = S.dev.top ? 5 : 0; });
+  }
+  // outlines of the device regions: the 12 edges of a box, the top and
+  // bottom loops and the vertical edges of a polygon
+  function buildDevOutlines() {
+    if (!stGroup) { return; }
+    var st = DATA.structure, greys = isDark() ? GREYS_D : GREYS_L;
+    var x1 = arr(st, "x1"), y1 = arr(st, "y1"), z1 = arr(st, "z1"), x2 = arr(st, "x2"), y2 = arr(st, "y2"), z2 = arr(st, "z2");
+    if (!devLineMat) { devLineMat = lineMat(2); }
+    devLineMat.depthTest = !S.dev.top;
+    stLayers.forEach(function (e) {
+      if (e.cat !== 2) { return; }
+      if (e.outline) { stGroup.remove(e.outline); e.outline.geometry.dispose(); e.outline = null; }
+      if (S.dev.style === "solid") { return; }
+      var pos = [], sids = [];
+      function seg(a, b, sid) { pos.push(a[0], a[1], a[2], b[0], b[1], b[2]); sids.push(sid); }
+      e.boxes.forEach(function (b, k) {
+        if (e.hid && e.hid[k]) { return; }
+        var X = [x1[b], x2[b]], Y = [y1[b], y2[b]], Z = [z1[b], z2[b]];
+        for (var zi = 0; zi < 2; zi++) {
+          seg([X[0], Y[0], Z[zi]], [X[1], Y[0], Z[zi]], b); seg([X[1], Y[0], Z[zi]], [X[1], Y[1], Z[zi]], b);
+          seg([X[1], Y[1], Z[zi]], [X[0], Y[1], Z[zi]], b); seg([X[0], Y[1], Z[zi]], [X[0], Y[0], Z[zi]], b);
+        }
+        for (var xi = 0; xi < 2; xi++) { for (var yi = 0; yi < 2; yi++) { seg([X[xi], Y[yi], Z[0]], [X[xi], Y[yi], Z[1]], b); } }
+      });
+      e.polys.forEach(function (pk, q) {
+        if (e.phid && e.phid[q]) { return; }
+        var p = st.polys[pk], v = p.v, n = v.length / 2, sid = st.nbox + pk;
+        for (var i = 0; i < n; i++) {
+          var j = (i + 1) % n;
+          seg([v[2 * i], v[2 * i + 1], p.z1], [v[2 * j], v[2 * j + 1], p.z1], sid);
+          seg([v[2 * i], v[2 * i + 1], p.z2], [v[2 * j], v[2 * j + 1], p.z2], sid);
+          seg([v[2 * i], v[2 * i + 1], p.z1], [v[2 * i], v[2 * i + 1], p.z2], sid);
+        }
+      });
+      if (!pos.length) { return; }
+      var ls = new T3.LineSegments2(new T3.LineSegmentsGeometry(), devLineMat);
+      ls.frustumCulled = false;
+      setLines(ls, pos);
+      var base = new T3.Color(greys[e.layer % greys.length]);
+      lineColors(ls, sids.length, function (k) { var c = devColour(sids[k], base); return [c.r, c.g, c.b]; });
+      ls.userData = { kind: "devline", layer: e.layer, sids: sids, entry: stLayers.indexOf(e) };
+      ls.renderOrder = S.dev.top ? 6 : 0;
+      ls.visible = e.on;
+      stGroup.add(ls);
+      e.outline = ls;
+    });
+  }
+  // one label per device region (centre of its shapes, on top)
+  function devLabels(cand) {
+    var st = DATA.structure;
+    if (!st || !stGroup || !S.show.st || !S.show.sd) { return; }
+    var box = {}, x1 = arr(st, "x1"), y1 = arr(st, "y1"), z2 = arr(st, "z2"), x2 = arr(st, "x2"), y2 = arr(st, "y2");
+    function add(t, a, b, c, d, z) {
+      var q = box[t] || (box[t] = [1e30, 1e30, -1e30, -1e30, -1e30]);
+      q[0] = Math.min(q[0], a); q[1] = Math.min(q[1], b); q[2] = Math.max(q[2], c); q[3] = Math.max(q[3], d); q[4] = Math.max(q[4], z);
+    }
+    stLayers.forEach(function (e) {
+      if (e.cat !== 2 || !e.on) { return; }
+      e.boxes.forEach(function (b, k) { if (!(e.hid && e.hid[k])) { add(stTagIdx(b), x1[b], y1[b], x2[b], y2[b], z2[b]); } });
+      e.polys.forEach(function (pk, q) {
+        if (e.phid && e.phid[q]) { return; }
+        var p = st.polys[pk], v = p.v;
+        for (var i = 0; i < v.length; i += 2) { add(p.t, v[i], v[i + 1], v[i], v[i + 1], p.z2); }
+      });
+    });
+    Object.keys(box).forEach(function (t) {
+      var q = box[t], tg = st.tags[+t];
+      cand.push({ x: 0.5 * (q[0] + q[2]), y: 0.5 * (q[1] + q[3]), z: q[4], t: tg && tg.name ? tg.name : "device", p: 1 });
+    });
+  }
+  function devSummary() {
+    if (!stGroup) { return; }
+    var n = 0, tot = 0;
+    stLayers.forEach(function (e) { if (e.cat === 2) { tot += e.boxes.length + e.polys.length; if (e.on) { n += e.nvis; } } });
+    $("dv-n").textContent = n + " of " + tot + " device region shapes shown";
+    $("sum-dev").textContent = !S.show.sd ? "off" : { one: "one colour", dev: "per device", layer: "by layer" }[S.dev.col] +
+      (S.dev.style !== "solid" ? ", " + S.dev.style : "") + (S.dev.lab ? ", names" : "") + (S.dev.rx ? ", filtered" : "");
   }
   function tagCat(t) {
     var tg = t >= 0 ? DATA.structure.tags[t] : null;
@@ -1494,7 +1626,7 @@
   }
   function stHas(cat) { return stLayers.some(function (e) { return e.cat === cat; }); }
   function stOpacity(cat, op) {
-    return cat === 1 ? op * 0.5 : cat === 2 ? Math.min(1, Math.max(op * 2.5, 0.5)) : op;
+    return cat === 1 ? op * 0.5 : cat === 2 ? S.dev.op : op;
   }
   function buildStructure() {
     var st = DATA.structure;
@@ -1565,8 +1697,10 @@
     stLayers.forEach(function (e) {
       var on = rowOn(e.key, "s") && (e.cat !== 1 || S.show.sf) && (e.cat !== 2 || S.show.sd);
       e.on = on;
-      e.meshes.forEach(function (m) { m.visible = on; });
+      e.meshes.forEach(function (m) { m.visible = on && (e.cat !== 2 || S.dev.style !== "outline"); });
+      if (e.outline) { e.outline.visible = on; }
     });
+    devSummary();
   }
   var stFiltered = false;
   function structureFilter() {
@@ -1586,31 +1720,38 @@
       var bt = st.t ? arr(st, "t", "i4") : null;
       if (bt) { for (var i = 0; i < nb; i++) { if (bt[i] >= 0 && tnet[bt[i]]) { keep[i] = 1; } } }
       st.polys.forEach(function (p, k) { if (p.t >= 0 && tnet[p.t]) { keep[nb + k] = 1; } });
-    } else if (!stFiltered) {
+    } else if (!stFiltered && !S.dev.rx) {
+      buildDevOutlines();
       return;
     }
-    stFiltered = !!keep;
+    stFiltered = !!keep || !!S.dev.rx;
     stLayers.forEach(function (e) {
-      var all = !keep || e.cat !== 0, n = 0, j;
+      // normal shapes: the shown-net filter; device regions: the name filter
+      var all = e.cat === 1 || (e.cat === 0 && !keep) || (e.cat === 2 && !S.dev.rx), n = 0, j;
+      function ok(sid) { return e.cat === 2 ? devOk(sid) : keep[sid]; }
       if (e.boxMesh) {
         var a = e.boxMesh.instanceMatrix.array;
         e.hid = all ? null : new Uint8Array(e.boxes.length);
         e.boxes.forEach(function (b, k) {
-          if (all || keep[b]) { for (j = 0; j < 16; j++) { a[16 * k + j] = e.m0[16 * k + j]; } n++; }
+          if (all || ok(b)) { for (j = 0; j < 16; j++) { a[16 * k + j] = e.m0[16 * k + j]; } n++; }
           else { for (j = 0; j < 16; j++) { a[16 * k + j] = 0; } e.hid[k] = 1; }
         });
         e.boxMesh.instanceMatrix.needsUpdate = true;
       }
+      e.phid = null;
       if (e.polyMesh) {
         var pos = e.polyMesh.geometry.attributes.position, pa = pos.array, u = e.polyMesh.userData;
+        e.phid = all ? null : new Uint8Array(u.ids.length);
         u.ids.forEach(function (pk, q) {
           var r = u.ranges[q], s0 = 3 * r[0], s1 = 3 * (r[0] + r[1]);
-          if (all || keep[nb + pk]) { pa.set(e.p0.subarray(s0, s1), s0); n++; } else { pa.fill(0, s0, s1); }
+          if (all || ok(nb + pk)) { pa.set(e.p0.subarray(s0, s1), s0); n++; } else { pa.fill(0, s0, s1); e.phid[q] = 1; }
         });
         pos.needsUpdate = true;
       }
       e.nvis = n;
     });
+    buildDevOutlines();
+    devSummary();
   }
   function recolorStructure() {
     if (!stGroup) { return; }
@@ -1629,13 +1770,12 @@
       for (var j = 0; j < heat.length; j++) { if (heat[j] > hmax) { hmax = heat[j]; } }
       if (!(hmax > 0)) { heat = null; }
     }
-    var neutral = new T3.Color(cssv("--neutral")), fl = new T3.Color(dark ? FLOAT_D : FLOAT_L),
-      dv = new T3.Color(dark ? DEVICE_D : DEVICE_L);
+    var neutral = new T3.Color(cssv("--neutral")), fl = new T3.Color(dark ? FLOAT_D : FLOAT_L);
     stLayers.forEach(function (e) {
       var base = new T3.Color(greys[e.layer % greys.length]);
       function colourOf(idx) {
         if (e.cat === 1) { return fl; }
-        if (e.cat === 2) { if (S.sp === null) { return dv; } var tg = stTag(idx); return tg && pathDevice(tg.name) ? dv : neutral; }
+        if (e.cat === 2) { return devColour(idx, base); }
         if (!heat) { return base; }
         if (heat[idx] > 0) { rampAt(norm(heat[idx], hmax), rgb); return new T3.Color(rgb[0], rgb[1], rgb[2]); }
         return neutral;
@@ -1653,6 +1793,7 @@
         col.needsUpdate = true;
       }
     });
+    buildDevOutlines();
   }
 
   // ---------------------------------------------------------- region
@@ -1788,7 +1929,9 @@
   }
   function collectLabels() {
     LAB = []; labTrunc = 0;
-    if (S.lab === "off" || !curFocusReady()) { return; }
+    var dl = [];
+    if (S.dev.lab) { devLabels(dl); }
+    if (S.lab === "off" || !curFocusReady()) { LAB = dl; return; }
     var picked = S.labWhich === "picked", pinsOnly = S.labWhich === "pins";
     var cand = [];
     shownObjs().forEach(function (o) {
@@ -1818,7 +1961,7 @@
         });
       }
     });
-    LAB = cand;
+    LAB = dl.concat(cand);
   }
   function curFocusReady() { return !!(DATA.datasets[S.ds] && nets3d().length); }
   function drawLabels() {
@@ -1910,8 +2053,9 @@
     }
     if (stGroup && S.show.st && ((stHas(1) && S.show.sf) || (stHas(2) && S.show.sd))) {
       h += "<div class=\"keys\">" + (stHas(1) && S.show.sf ? "<i style=\"background:" + (isDark() ? FLOAT_D : FLOAT_L) +
-        "\"></i>floating shapes" : "") + (stHas(2) && S.show.sd ? "<i style=\"background:" + (isDark() ? DEVICE_D : DEVICE_L) +
-        "\"></i>device regions" : "") + "</div>";
+        "\"></i>floating shapes" : "") + (stHas(2) && S.show.sd ? (S.dev.col === "one" ? "<i style=\"background:" + devHex() +
+        "\"></i>device regions" : S.dev.col === "dev" ? "<i style=\"background:linear-gradient(90deg," + (isDark() ? DEV_PAL_D : DEV_PAL_L).slice(0, 4).join(",") +
+        ")\"></i>device regions (a colour per device)" : "device regions grey by layer") : "") + "</div>";
     }
     $("legend").innerHTML = h;
   }
@@ -2064,7 +2208,7 @@
   function layerZText(l) {
     if (l < 0 || !DATA.layers[l]) { return "? (z from the connected nodes)"; }
     var L = DATA.layers[l];
-    return L.known ? L.name : L.name + " (not in the structure stack; z " + (L.zsrc || "fallback order") + ")";
+    return L.known ? L.name : L.name + " (not in the structure stack; z: " + (L.zsrc || "fallback order") + ")";
   }
   function nodeInfo(o, j) {
     var nd = o.n.nodes, c = arr(nd, "cm", "i4")[j], l = arr(nd, "l", "i2")[j];
@@ -2168,6 +2312,7 @@
   function shapeInfo(h, u) {
     var st = DATA.structure, lay = st.layers[u.layer], sid;
     if (u.kind === "box") { sid = stLayers[u.entry].boxes[h.instanceId]; }
+    else if (u.kind === "devline") { sid = u.sids[h.faceIndex]; }
     else {
       var vi = h.face ? h.face.a : 0;
       for (var q = 0; q < u.ranges.length; q++) {
@@ -2175,6 +2320,10 @@
       }
     }
     var rows = [["layer", lay.name + " (id " + lay.id + ")"]], tg = stTag(sid), title = "Structure shape";
+    if (st.o) {
+      var oi = arr(st, "o", "i2")[sid];
+      if (oi >= 0) { var al = st.alias[oi]; rows.push(["structure layer", al.name + " (id " + al.id + "), drawn as " + lay.name + " by its " + al.how]); }
+    }
     if (tg) {
       if (tg.k === "float") { title = "Floating shape"; rows.push(["tag", tg.s + " (no signal)"]); }
       else if (tg.k === "device") { title = "Device region"; rows.push(["device", tg.name || "(no name)"]); }
@@ -2183,7 +2332,7 @@
       else { rows.push(["tag", tg.s + (tg.name ? " " + tg.name : "")]); }
       if (tg.name && (tg.k === "net" || tg.k === "node" || tg.k === "float")) { rows.push(["note", tg.name]); }
     }
-    if (u.kind === "box") {
+    if (sid < st.nbox) {
       var b = sid, x1 = arr(st, "x1"), x2 = arr(st, "x2"), y1 = arr(st, "y1"), y2 = arr(st, "y2");
       rows.push(["x", fmt(x1[b], 6) + " .. " + fmt(x2[b], 6)]);
       rows.push(["y", fmt(y1[b], 6) + " .. " + fmt(y2[b], 6)]);
@@ -3073,7 +3222,7 @@
   function renderSummary() {
     var h = dataCheck();
     h += "<div class=\"card\"><div class=\"ctitle\">Layers (z in um)</div>" + tbl(["layer", "z bottom", "z top", "kind", "z source"],
-      DATA.layers.map(function (l) { return [l.name, fmt(l.zb, 4), fmt(l.zt, 4), l.via ? "via" : "wire", l.known ? "structure" : (l.zsrc || "fallback order")]; })) + "</div>";
+      DATA.layers.map(function (l) { return [l.name, fmt(l.zb, 4), fmt(l.zt, 4), (l.via ? "via" : "wire") + (l.ground ? ", ground" : ""), l.known ? "structure" : (l.zsrc || "fallback order")]; })) + "</div>";
     if (DATA.sheet && DATA.sheet.length) {
       h += "<div class=\"card\"><div class=\"ctitle\">Estimated sheet resistance (R x W / L with W from the structure)</div>" +
         tbl(["dataset", "layer", "ohm/sq (median)", "resistors", "median width um"], DATA.sheet.map(function (s) {
@@ -3101,6 +3250,7 @@
   try {
     initThree();
     buildStructure();
+    if (stGroup && stHas(2)) { $("d-dev").style.display = ""; $("dv-hex").value = devHex(); }
     buildRegionUI();
     setupSelectors();
     startDataset();

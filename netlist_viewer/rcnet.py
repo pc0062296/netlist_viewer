@@ -52,6 +52,7 @@ class NetIndex(object):
         self.cs_net = np.concatenate([na, nb[two]])
         self.cs_lown = np.concatenate([rc.cap_la, rc.cap_lb[two]])
         self.cs_loth = np.concatenate([rc.cap_lb, rc.cap_la[two]])
+        self.cs_ground = np.zeros(len(self.cs_cap), dtype=bool)
         self.c_order = np.argsort(self.cs_net, kind="stable")
         self.c_start = np.searchsorted(self.cs_net[self.c_order],
                                        np.arange(nn + 1))
@@ -59,6 +60,17 @@ class NetIndex(object):
         for inst in nl.instances:
             for term, node in inst.pins:
                 self.pins[nl.node_net[node]].append((node, inst, term))
+
+    def set_ground(self, gnode, glayer):
+        """Capacitor sides whose other end is ground: a node on a ground
+        layer (gnode per node) or a ground layer attribute (glayer per
+        canonical layer).  They count as ground capacitors."""
+        oth = self.cs_other
+        has = oth >= 0
+        g = has & gnode[np.where(has, oth, 0)]
+        lo = self.cs_loth
+        g |= has & (lo >= 0) & np.append(glayer, False)[lo]
+        self.cs_ground = g
 
     def nodes(self, net):
         return self.node_order[self.node_start[net]:self.node_start[net + 1]]
@@ -159,7 +171,8 @@ class NetGraph(object):
         self.cap_glob = idx.cs_cap[cs]
         self.cap_node = comp[loc(idx.cs_node[cs])] if len(cs) else \
             np.zeros(0, np.int64)
-        other = idx.cs_other[cs]
+        other = np.where(idx.cs_ground[cs], -1, idx.cs_other[cs])
+        self.cap_gl = idx.cs_ground[cs]
         self.cap_val = nl.c_val[self.cap_glob]
         self.cap_lown = idx.cs_lown[cs]
         self.cap_loth = idx.cs_loth[cs]

@@ -14,12 +14,17 @@ The file has three parts:
   ...
       z boundaries (top down or bottom up) and between two of them the
       layers present in that slab.  A layer listed in several slabs spans
-      all of them (VIA12 above: 6 .. 7.3, layerx: 6 .. 7.12).
+      all of them (VIA12 above: 6 .. 7.3, layerx: 6 .. 7.12).  Text after
+      the number of a z line is a comment; 'z=0 --- groundplane ----'
+      also marks the ground plane.
 
   ; LAYERS (FROM THE TECHNOLOGY FILE)...
   layer M1 ... ID=1 ...
   conformalLayer n_gpoly_var:qwer ... ID=333 ...
       <kind> <name> ... ID=<n>: the layer numbers used in the body.
+  layer a_dr ID=2 capLayer=1 plotLayer=1
+      the shapes of ID 2 are drawn with the name and z of another id:
+      plotLayer > capLayer > own ID, the first with a z in the stack.
 
   ;*************** BODY ******************
   (setLayer 41
@@ -62,10 +67,15 @@ from array import array
 
 import numpy as np
 
-_Z_RE = re.compile(r"^z\s*=\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)$")
+# a z line of the stack; text after the number is a comment
+# ('z=0 --- groundplane ----')
+_Z_RE = re.compile(r"^z\s*=\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
+                   r"(.*)$")
 _NAME_RE = re.compile(r"^[A-Za-z_][\w:.\-+$]*$")
 _LAYER_RE = re.compile(r"^\s*(\w+)\s+(\S+).*?\bID\s*=\s*(-?\d+)")
 _TOK_RE = re.compile(r"\(|\)|[^\s()]+")
+_PLOT_RE = re.compile(r"\bplotLayer\s*=\s*(-?\d+)", re.I)
+_CAP_RE = re.compile(r"\bcapLayer\s*=\s*(-?\d+)", re.I)
 _NUM_START = frozenset("0123456789-+.")
 
 # tag kinds
@@ -105,6 +115,12 @@ class Structure(object):
         self.n_dielectric = 0
         self.checksum = None
         self.unknown_headers = {}
+        self.ground_z_raw = None    # z of a 'z=... groundplane' line
+        self.layer_plot = {}        # id -> plotLayer id
+        self.layer_cap = {}         # id -> capLayer id
+        self.layer_draw = {}        # id -> (drawn as id or None, how)
+        self.shape_count = {}
+        self.notes = []
 
     def tag_counts(self):
         """Shapes per tag kind ('' for untagged)."""
@@ -115,6 +131,112 @@ class Structure(object):
         for t in np.concatenate([tb, tp]) if len(tb) + len(tp) else []:
             k = kinds[t] if t >= 0 else ""
             out[k] = out.get(k, 0) + 1
+        return out
+
+    def _has_z(self, i):
+        nm = self.layer_name.get(i)
+        return nm is not None and (nm in self.stack or
+                                   nm.lower() in self._ci)
+
+    def resolve_layers(self):
+        """layer_draw[id] = (id, how): the layer whose name and stack z
+        draw the shapes of layer id, the first of its plotLayer, its
+        capLayer and its own ID that has a z in the stack (followed
+        through further plotLayer / capLayer entries); (None, None) when
+        none has one."""
+        def res(i, seen):
+            if i in seen:
+                return None, None
+            seen = seen | frozenset([i])
+            for how, t in (("plotLayer", self.layer_plot.get(i)),
+                           ("capLayer", self.layer_cap.get(i)),
+                           ("ID", i)):
+                if t is None:
+                    continue
+                if t == i:
+                    if self._has_z(i):
+                        return i, how
+                    continue
+                if t not in self.layer_name:
+                    continue
+                r = res(t, seen)[0]
+                if r is not None:
+                    return r, how
+            return None, None
+        self.layer_draw = dict((i, res(i, frozenset()))
+                               for i in self.layer_name)
+
+    def draw_id(self, i):
+        """Layer id that draws the shapes of layer id i (its own id when
+        no layer of the plotLayer > capLayer > ID chain has a z: then the
+        first one that exists names the shapes with explicit z)."""
+        d = self.layer_draw.get(i)
+        if d is not None and d[0] is not None:
+            return d[0]
+        for t in (self.layer_plot.get(i), self.layer_cap.get(i)):
+            if t is not None and t in self.layer_name:
+                return t
+        return i
+
+    def ground_z(self):
+        """z (um) of the ground plane marked in the stack, or None."""
+        if self.ground_z_raw is None:
+            return None
+        return self.ground_z_raw * self.z_scale
+
+    def layer_report(self):
+        """Lines for layers_debug.txt: the stack and every layer id with
+        its plotLayer / capLayer, the layer that draws it and its z."""
+        out = ["STRUCTURE STACK (%s, z in um, z_scale %g)" % (
+            self.path, self.z_scale)]
+        for nm in sorted(self.stack, key=lambda n: -self.stack[n][1]):
+            z = self.layer_z(nm)
+            out.append("  %-28s %10.5g %10.5g" % (nm, z[0], z[1]))
+        if self.ground_z_raw is not None:
+            out.append("  ground plane at z = %g" % self.ground_z())
+        out.append("")
+        out.append("STRUCTURE LAYER IDS (drawn as: plotLayer > capLayer > "
+                   "ID, the first with a stack z)")
+        out.append("  %-6s %-24s %-14s %-6s %-6s %7s  %s" % (
+            "ID", "name", "kind", "plot", "cap", "shapes", "drawn as"))
+        bad = []
+        for i in sorted(self.layer_name):
+            d, how = self.layer_draw.get(i, (None, None))
+            n = self.shape_count.get(i, 0)
+            if d is None:
+                what = "NO Z (no stack z for the layer, its plotLayer or " \
+                    "capLayer)"
+                if n:
+                    bad.append(i)
+            else:
+                z = self.layer_z(self.layer_name[d])
+                what = "%s (ID %d, by %s) z %.5g .. %.5g" % (
+                    self.layer_name[d], d, how, z[0], z[1])
+            pl, cp = self.layer_plot.get(i), self.layer_cap.get(i)
+            out.append("  %-6d %-24s %-14s %-6s %-6s %7d  %s" % (
+                i, self.layer_name[i], self.layer_kind.get(i, ""),
+                "-" if pl is None else pl, "-" if cp is None else cp, n,
+                what))
+        out.append("")
+        if bad:
+            out.append("WARNING: layers with shapes but no z; their shapes "
+                       "without explicit z are not drawn:")
+            for i in bad:
+                pl, cp = self.layer_plot.get(i), self.layer_cap.get(i)
+                why = []
+                for lab, t in (("plotLayer", pl), ("capLayer", cp)):
+                    if t is None:
+                        continue
+                    why.append("%s=%d %s" % (
+                        lab, t, "(no such ID)" if t not in self.layer_name
+                        else "(%s: not in the stack)" % self.layer_name[t]))
+                why.append("own name %s not in the stack" %
+                           self.layer_name[i])
+                out.append("  ID %d %s, %d shapes: %s" % (
+                    i, self.layer_name[i], self.shape_count.get(i, 0),
+                    "; ".join(why)))
+        else:
+            out.append("every layer with shapes has a z")
         return out
 
     def tag_nets(self):
@@ -152,7 +274,10 @@ class Structure(object):
         polys: list of (lid, z1, z2, vertices)
         """
         s, zs = self.xy_scale, self.z_scale
-        lid = self.b_lid
+        dmap = dict((i, self.draw_id(i)) for i in self.layer_name)
+        olid = self.b_lid
+        lid = np.array([dmap.get(int(i), int(i)) for i in olid],
+                       dtype=np.int64) if len(olid) else olid
         x1, y1 = self.b_x1 * s, self.b_y1 * s
         x2, y2 = self.b_x2 * s, self.b_y2 * s
         z1, z2 = self.b_z1.copy(), self.b_z2.copy()
@@ -185,10 +310,12 @@ class Structure(object):
         idx = np.nonzero(m)[0]
         out = {"lid": lid[idx], "x1": xa[idx], "y1": ya[idx],
                "x2": xb[idx], "y2": yb[idx], "z1": lo[idx], "z2": hi[idx],
-               "tag": self.b_tag[idx]}
+               "tag": self.b_tag[idx], "olid": olid[idx]}
         polys = []
         ptag = []
-        for k, (pl, pz1, pz2, v) in enumerate(self.polys):
+        polid = []
+        for k, (pl0, pz1, pz2, v) in enumerate(self.polys):
+            pl = dmap.get(pl0, pl0)
             nm = self.layer_name.get(pl, "id%d" % pl)
             if layer_ok and not layer_ok(nm):
                 continue
@@ -207,6 +334,7 @@ class Structure(object):
                     continue
             polys.append((pl, min(a, b), max(a, b), vv))
             ptag.append(self.p_tag[k])
+            polid.append(pl0)
         truncated = 0
         if limit is not None and len(idx) + len(polys) > limit:
             # keep the largest shapes
@@ -222,8 +350,10 @@ class Structure(object):
                 truncated += len(polys) - limit
                 polys = polys[:limit]
                 ptag = ptag[:limit]
+                polid = polid[:limit]
         out["polys"] = polys
         out["ptag"] = np.asarray(ptag, dtype=np.int64)
+        out["polid"] = np.asarray(polid, dtype=np.int64)
         out["no_z"] = no_z
         out["truncated"] = truncated
         return out
@@ -506,6 +636,8 @@ def read_structure(path):
                         z = float(m.group(1))
                         close_slab(z)
                         zs.append(z)
+                        if "ground" in m.group(2).lower():
+                            st.ground_z_raw = z
                         continue
                     for nm in re.split(r"[,\s]+", body):
                         nm = nm.rstrip(".")
@@ -525,6 +657,11 @@ def read_structure(path):
                             lid = int(m.group(3))
                             st.layer_name[lid] = m.group(2)
                             st.layer_kind[lid] = m.group(1)
+                            for rx, dst in ((_PLOT_RE, st.layer_plot),
+                                            (_CAP_RE, st.layer_cap)):
+                                mm = rx.search(s)
+                                if mm:
+                                    dst[lid] = int(mm.group(1))
                     continue
             # ---- body ----
             comment = ""
@@ -612,13 +749,25 @@ def read_structure(path):
                            ", ".join(str(i) for i in missing_id))
         for i in missing_id:
             st.layer_name[i] = "id%d" % i
-    no_z = sorted(st.layer_name[i] for i in used
-                  if st.layer_name[i] not in st.stack and
-                  st.layer_name[i].lower() not in st._ci)
+    st.resolve_layers()
+    st.shape_count = {}
+    for i in st.b_lid:
+        st.shape_count[int(i)] = st.shape_count.get(int(i), 0) + 1
+    for p in polys:
+        st.shape_count[p[0]] = st.shape_count.get(p[0], 0) + 1
+    no_z = sorted("%s (ID %d)" % (st.layer_name[i], i) for i in used
+                  if st.layer_draw.get(i, (None,))[0] is None)
     if no_z:
-        st.warnings.append("layers used in the body but not in the stack "
-                           "(only shapes with explicit z are kept): %s" %
-                           ", ".join(no_z))
+        st.warnings.append("layers used in the body without a stack z "
+                           "(also not through plotLayer / capLayer; only "
+                           "shapes with explicit z are kept, see "
+                           "layers_debug.txt): %s" % ", ".join(no_z))
+    alias = sorted("%s -> %s (%s)" % (st.layer_name[i],
+                                      st.layer_name[d[0]], d[1])
+                   for i, d in st.layer_draw.items()
+                   if i in used and d[0] is not None and d[0] != i)
+    if alias:
+        st.notes.append("layers drawn as another layer: " + ", ".join(alias))
     return st
 
 

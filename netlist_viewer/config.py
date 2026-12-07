@@ -177,6 +177,22 @@ SETTINGS = [
      "in the structure stack.  The netlist_cmp form canonical: {a: [...], "
      "b: [...]} is accepted too.  A raw name that is not listed maps to "
      "itself"),
+    ("layer_z_map", [],
+     "z of netlist layers missing from the structure stack, one rule per "
+     "entry: 'REGEX TARGET'.  TARGET: a stack layer name (same z), two "
+     "layer names (between them) or two numbers (z bottom, z top in um).  "
+     "The first rule whose regex matches the layer name wins.  CLI: "
+     "--z-map FILE (one rule per line, # comments)"),
+    ("ground_z", "auto",
+     "capacitors to nodes at or below this z (um) are ground "
+     "capacitors (substrate / NSUB ...), not coupling.  auto: the z line of "
+     "the stack marked 'groundplane', else 0 (only with a structure "
+     "file); off: no z rule"),
+    ("ground_z_tol", 0.001,
+     "tolerance (um) of ground_z"),
+    ("ground_layers", "",
+     "regex: netlist layers whose nodes are ground (in addition to "
+     "ground_z), e.g. '^(NSUB|PSUB|NWELL)$'"),
 ]
 DEFAULTS = dict((k, v) for k, v, _ in SETTINGS)
 HELP = dict((k, h) for k, _, h in SETTINGS)

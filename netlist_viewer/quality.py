@@ -162,6 +162,28 @@ def check_run(run, label, cfg, structure=None, mapping=None, faces=None):
               _examples(nport))
     for w in nl.warnings[:10]:
         c.add(INFO, a, "reader note", "", w)
+    if idx is not None and getattr(idx, "cs_ground", None) is not None:
+        g = idx.cs_ground
+        gl = [nm for i, nm in enumerate(layers.names)
+              if getattr(layers, "is_ground", None) is not None and
+              layers.is_ground[i]]
+        rule = "ground plane %s%s" % (
+            "off" if layers.ground_z is None else "z <= %g + %g um" % (
+                layers.ground_z, layers.ground_tol),
+            ", ground_layers '%s'" % layers.ground_rx.pattern
+            if layers.ground_rx is not None else "")
+        if g.any():
+            caps = np.unique(idx.cs_cap[g])
+            oth = idx.cs_other[g]
+            lays = sorted(set(layers.names[l] for l in
+                              rc.node_canon[oth] if l >= 0))
+            c.add(INFO, a, "capacitors to ground layers", "%d (%.4g fF)" % (
+                len(caps), float(nl.c_val[caps].sum()) * 1e15),
+                "counted as ground, not coupling: other end on %s (%s)" % (
+                    ", ".join(lays) or "nodes below the ground plane", rule))
+        else:
+            c.add(INFO, a, "capacitors to ground layers", "0",
+                  "ground layers: %s (%s)" % (", ".join(gl) or "none", rule))
     # ---- layers and structure -------------------------------------------
     a = "%s layers" % label
     if structure is None:
@@ -174,8 +196,8 @@ def check_run(run, label, cfg, structure=None, mapping=None, faces=None):
               "%d of %d" % (len(layers.names) - len(unknown),
                             len(layers.names)),
               "" if not unknown else "not in the stack (not drawn on "
-              "shapes; map them with layer_map), z %s" % _examples(
-                  ["%s %s" % (u, layers.z_src.get(u, "")) for u in unknown],
+              "shapes; map them with layer_map), z from: %s" % _examples(
+                  ["%s (%s)" % (u, layers.z_src.get(u, "")) for u in unknown],
                   10))
         for w in structure.warnings:
             c.add(WARN, a, "structure file", "", w)

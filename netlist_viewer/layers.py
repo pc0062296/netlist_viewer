@@ -109,6 +109,81 @@ def _place_between(unknown, near, zinfo, step, src, is_via):
     return pending
 
 
+def _zmap_rules(cfg, structure):
+    """Rules of layer_z_map: (regex, target text, fn(name, zinfo, step,
+    is_via) -> (zb, zt) or None) and warnings."""
+    rules, warn = [], []
+
+    def stack_z(nm, zinfo):
+        z = zinfo.get(nm)
+        if z is None and structure is not None:
+            z = structure.layer_z(nm)
+        return z
+
+    for line in cfg.get("layer_z_map") or []:
+        t = str(line).split()
+        if len(t) < 2:
+            warn.append("z map rule %r: needs a regex and a target" % line)
+            continue
+        try:
+            rx = re.compile(t[0])
+        except re.error as e:
+            warn.append("z map rule %r: bad regex (%s)" % (line, e))
+            continue
+        tgt = t[1:3]
+        text = " ".join(tgt)
+        try:
+            nums = [float(v) for v in tgt]
+        except ValueError:
+            nums = None
+        if nums is not None:
+            if len(nums) == 1:
+                def fn(c, zinfo, step, via, z=nums[0]):
+                    return (z - 0.5 * step, z + 0.5 * step)
+            else:
+                def fn(c, zinfo, step, via, z=nums):
+                    return (min(z), max(z))
+        elif len(tgt) == 1:
+            def fn(c, zinfo, step, via, nm=tgt[0]):
+                return stack_z(nm, zinfo)
+        else:
+            def fn(c, zinfo, step, via, a=tgt[0], b=tgt[1]):
+                za, zb = stack_z(a, zinfo), stack_z(b, zinfo)
+                if za is None or zb is None:
+                    return None
+                lo, hi = (za, zb) if za[0] + za[1] <= zb[0] + zb[1] \
+                    else (zb, za)
+                g0, g1 = lo[1], hi[0]
+                if g1 - g0 < 0.1 * step:
+                    mid = 0.25 * (lo[0] + lo[1] + hi[0] + hi[1])
+                    h = 0.25 * min(step, 0.5 * (hi[0] + hi[1] - lo[0] -
+                                                lo[1]))
+                    return (mid - h, mid + h)
+                mid = 0.5 * (g0 + g1)
+                h = 0.5 * ((g1 - g0) if via else min(step, g1 - g0))
+                return (mid - h, mid + h)
+        for nm in ([] if nums is not None else tgt):
+            if structure is not None and structure.layer_z(nm) is None:
+                warn.append("z map rule '%s': layer %s is not in the "
+                            "structure stack" % (" ".join(t), nm))
+        rules.append((rx, text, fn))
+    return rules, warn
+
+
+def _ground_z(cfg, structure):
+    """(z of the ground plane in um or None, tolerance)."""
+    v = str(cfg.get("ground_z", "auto")).strip().lower()
+    tol = float(cfg.get("ground_z_tol", 0.001))
+    if v in ("off", "none", "no", ""):
+        return None, tol
+    if v == "auto":
+        if structure is None:
+            return None, tol
+        g = structure.ground_z() if hasattr(structure, "ground_z") else None
+        return (0.0 if g is None else g), tol
+    return float(v), tol
+
+
 class Layers(object):
     """Canonical layer table shared by all netlists of a run.
 
@@ -142,6 +217,22 @@ class Layers(object):
             step = max(0.05, np.median([z[1] - z[0] for z in known]))
         else:
             base, step = 0.0, 0.1
+        # z map rules (layer_z_map / --z-map) first
+        self.zmap_rules, self.zmap_warnings = _zmap_rules(cfg, structure)
+        self.zmap_used = {}
+        if unknown and self.zmap_rules:
+            for c in list(unknown):
+                for k, (rx, text, fn) in enumerate(self.zmap_rules):
+                    if rx.search(c):
+                        z = fn(c, zinfo, step if known else 0.1,
+                               bool(via_re.match(c)))
+                        if z is None:
+                            continue
+                        zinfo[c] = z
+                        self.z_src[c] = "z map '%s %s'" % (rx.pattern, text)
+                        self.zmap_used.setdefault(k, []).append(c)
+                        unknown.remove(c)
+                        break
         if unknown and known:
             near = _layer_neighbours(netlists, self.lmap, set(unknown))
             rest = _place_between(unknown, near, zinfo, step, self.z_src,
@@ -162,10 +253,22 @@ class Layers(object):
         self.index = dict((c, i) for i, c in enumerate(order))
         self.zb = np.array([zinfo[c][0] for c in order], dtype=float)
         self.zt = np.array([zinfo[c][1] for c in order], dtype=float)
-        self.known_z = np.array([c not in unknown for c in order], dtype=bool)
+        self.known_z = np.array([self.z_src.get(c) == "structure"
+                                 for c in order], dtype=bool)
         self.is_via = np.array([bool(via_re.match(c)) for c in order],
                                dtype=bool)
-        self.unknown_z = sorted(unknown)
+        self.unknown_z = sorted(c for c in names
+                                if not self.z_src.get(c) == "structure")
+        # ground layers: at or below the ground plane, or by name
+        self.ground_z, self.ground_tol = _ground_z(cfg, structure)
+        grx = re.compile(cfg["ground_layers"]) if cfg["ground_layers"] \
+            else None
+        self.ground_rx = grx
+        self.is_ground = np.array([
+            bool(grx and grx.search(c)) or
+            (self.ground_z is not None and
+             self.zt[i] <= self.ground_z + self.ground_tol)
+            for i, c in enumerate(order)], dtype=bool)
         # via / contact layers of the structure stack, to name resistors
         # between two layers after the via layer between them
         self.stack_vias = []
@@ -186,6 +289,47 @@ class Layers(object):
         found = [nm for nm, zb, zt in self.stack_vias
                  if zb >= z0 - eps and zt <= z1 + eps]
         return found[0] if len(found) == 1 else None
+
+    def debug_lines(self):
+        """Lines for layers_debug.txt: the netlist layers, their z and
+        where it came from, the z map rules and the ground layers."""
+        out = ["NETLIST LAYERS (z in um)"]
+        out += ["  " + x for x in self.lines()]
+        out.append("")
+        if self.zmap_rules:
+            out.append("Z MAP RULES (layer_z_map / --z-map, first match "
+                       "wins, only for layers missing from the stack)")
+            for k, (rx, text, _) in enumerate(self.zmap_rules):
+                out.append("  %-24s %-20s used by: %s" % (
+                    rx.pattern, text, ", ".join(self.zmap_used.get(k, []))
+                    or "-"))
+            out.append("")
+        for w in self.zmap_warnings:
+            out.append("WARNING: " + w)
+        one = [c for c in self.names if "only connection" in
+               self.z_src.get(c, "") or "name order" in self.z_src.get(c, "")]
+        if one:
+            out.append("CHECK: z guessed from one side or from the name "
+                       "order (add a z map rule if wrong): " +
+                       ", ".join(one))
+        g = [c for i, c in enumerate(self.names) if self.is_ground[i]]
+        out.append("ground plane z: %s (tolerance %g um); ground layers: %s"
+                   % ("off" if self.ground_z is None else
+                      "%g um" % self.ground_z, self.ground_tol,
+                      ", ".join(g) or "none"))
+        return out
+
+    def ground_nodes(self, nl, rc):
+        """Nodes that are ground: on a ground layer, or without a layer
+        and at or below the ground plane."""
+        lay = rc.node_canon
+        g = np.append(self.is_ground, False)[lay]
+        if self.ground_z is not None:
+            nolay = lay < 0
+            if nolay.any():
+                z = self.node_z(nl, rc)
+                g |= nolay & (z <= self.ground_z + self.ground_tol)
+        return g
 
     def zmid(self, i):
         return 0.5 * (self.zb[i] + self.zt[i])
@@ -261,8 +405,10 @@ class Layers(object):
             out.append("%-24s %9.4f %9.4f  %s%s" % (
                 c, self.zb[i], self.zt[i],
                 "via" if self.is_via[i] else "wire",
-                "" if self.known_z[i] else "  (not in the stack: z %s)" %
-                self.z_src.get(c, "")))
+                ("" if self.known_z[i] else "  (not in the stack; %s)" %
+                 self.z_src.get(c, "")) +
+                ("  ground" if getattr(self, "is_ground", None) is not None
+                 and self.is_ground[i] else "")))
         return out
 
 
