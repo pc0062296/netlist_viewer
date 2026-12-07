@@ -195,10 +195,11 @@ def check_run(run, label, cfg, structure=None, mapping=None, faces=None):
               "netlist layers found in the stack",
               "%d of %d" % (len(layers.names) - len(unknown),
                             len(layers.names)),
-              "" if not unknown else "not in the stack (not drawn on "
-              "shapes; map them with layer_map), z from: %s" % _examples(
-                  ["%s (%s)" % (u, layers.z_src.get(u, "")) for u in unknown],
-                  10))
+              "" if not unknown else "(the other %d are not drawn on "
+              "shapes, map them with layer_map; their z: %s)" % (
+                  len(unknown), _examples(
+                      ["%s (%s)" % (u, layers.z_src.get(u, ""))
+                       for u in unknown], 10)))
         for w in structure.warnings:
             c.add(WARN, a, "structure file", "", w)
         tc = structure.tag_counts()

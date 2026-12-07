@@ -130,6 +130,7 @@ class Structure(object):
         self.stack_src = {}         # name -> 'layer line' / '; z= stack'
         self.z_compare = []         # (name, line z, '; z=' z, status)
         self.z_line_notes = []
+        self.own_z = False          # shapes: own z before plotLayer z
         self.shape_count = {}
         self.notes = []
 
@@ -189,6 +190,18 @@ class Structure(object):
                 return t
         return i
 
+    def shape_z(self, i):
+        """(z bottom, z top) in um of the shapes of layer id i without
+        explicit z: the z of the layer that draws them (plotLayer >
+        capLayer > ID); with own_z (struct_layer_z = own) the layer's own
+        z when it has one.  None: no z."""
+        if self.own_z:
+            z = self.layer_z(self.layer_name.get(i, "id%d" % i))
+            if z is not None:
+                return z
+        d = self.draw_id(i)
+        return self.layer_z(self.layer_name.get(d, "id%d" % d))
+
     def ground_z(self):
         """z (um) of the ground plane marked in the stack, or None."""
         if self.ground_z_raw is None:
@@ -209,7 +222,10 @@ class Structure(object):
         out.append("")
         out += self.z_check_lines()
         out.append("STRUCTURE LAYER IDS (drawn as: plotLayer > capLayer > "
-                   "ID, the first with a stack z)")
+                   "ID, the first with a stack z; z of the shapes: %s)" % (
+                       "own z first (struct_layer_z = own)" if self.own_z
+                       else "of the layer that draws them (struct_layer_z "
+                       "= plotLayer)"))
         out.append("  %-6s %-24s %-14s %-6s %-6s %7s  %s" % (
             "ID", "name", "kind", "plot", "cap", "shapes", "drawn as"))
         bad = []
@@ -222,9 +238,18 @@ class Structure(object):
                 if n:
                     bad.append(i)
             else:
-                z = self.layer_z(self.layer_name[d])
+                z = self.shape_z(i)
+                zd = self.layer_z(self.layer_name[d])
                 what = "%s (ID %d, by %s) z %.5g .. %.5g" % (
                     self.layer_name[d], d, how, z[0], z[1])
+                if d != i:
+                    own = self.layer_z(self.layer_name[i])
+                    if self.own_z and own is not None:
+                        what += " (own z; %s has %.5g .. %.5g)" % (
+                            self.layer_name[d], zd[0], zd[1])
+                    elif own is not None and own != zd:
+                        what += " (own z %.5g .. %.5g not used: " \
+                            "struct_layer_z = plotLayer)" % own
             pl, cp = self.layer_plot.get(i), self.layer_cap.get(i)
             out.append("  %-6d %-24s %-14s %-6s %-6s %7d  %s" % (
                 i, self.layer_name[i], self.layer_kind.get(i, ""),
@@ -337,11 +362,11 @@ class Structure(object):
         keep_layer = {}
         for i in np.unique(lid):
             nm = self.layer_name.get(int(i), "id%d" % i)
-            ok = layer_ok(nm) if layer_ok else True
-            keep_layer[int(i)] = ok
-            z = self.layer_z(nm)
+            keep_layer[int(i)] = layer_ok(nm) if layer_ok else True
+        for i in np.unique(olid):
+            z = self.shape_z(int(i))
             if z is not None:
-                m = lid == i
+                m = olid == i
                 zb[m] = z[0]
                 zt[m] = z[1]
         z1 = np.where(np.isnan(z1), zb, z1 * zs)
@@ -371,7 +396,7 @@ class Structure(object):
             if layer_ok and not layer_ok(nm):
                 continue
             if math.isnan(pz1):
-                z = self.layer_z(nm)
+                z = self.shape_z(pl0)
                 if z is None:
                     no_z += 1
                     continue

@@ -689,7 +689,176 @@ def _spf(b, nm):
     return nm
 
 
+DEMO_README = """\
+Demo inputs (netlist_viewer synth --kind demo): an inverter chain (I ->
+ZN) with the cases of the layer and structure handling.
+
+demo.sp / demo.pos       SPICE netlist and node positions
+demo.struct              structure file
+demo_zmap.txt            z rules for netlist layers missing from the stack
+demo.toml                settings for -c (struct_layer_z = plotLayer)
+demo_own.toml            the same with struct_layer_z = own
+
+What to look at:
+- layers_debug.txt
+    NETLIST LAYERS: V1X (not in the stack, placed between M1 and M2 by
+    its neighbours), V2_x (z map rule '^V2_ M2 M3': between M2 and M3),
+    NSUB is a ground layer
+    STACK Z CHECK: M3 MISMATCH (layer line 0.66 .. 0.8, ; z= 0.64 ..
+    0.8), M4 '; z= only', M5 'layer line only', 'bad' one number
+    STRUCTURE LAYER IDS: M1_dr drawn as M1 by its plotLayer (its own z
+    0.21 .. 0.29 is used only with demo_own.toml), OD_dr drawn as OD by
+    its capLayer, junk: plotLayer=77 does not exist (WARNING)
+- the 3D view
+    edges on (demo.toml: view_edges = true), x / y / z scale 1
+    click a shape, a wire or a node: it is coloured with thick edges;
+    shift + click adds; a click on empty space clears
+    hover the M1 shapes of net A1: 'structure layer M1_dr (id 91), drawn
+    as M1 by its plotLayer' (with demo_own.toml: 'at its own z')
+    Show: nodes; hover the node ZN&5: a second node ZN&dup is at the same
+    point ('same point')
+    nodes Z1&4 .. Z1&6 have no layer in demo.pos: their z comes from
+    their wires
+    Signal path: I -> ZN (show), device regions panel
+    Nets: ZN; its aggressors do not include VSUB: the capacitors to
+    VSUB&1 (layer NSUB, below the ground plane) are ground capacitors
+"""
+
+
+def make_demo(outdir):
+    """Inputs that use the layer and structure features: z on layer
+    lines (one differs from the '; z=' stack), groundplane and NSUB,
+    plotLayer / capLayer layers (one with its own z), a missing
+    plotLayer, netlist layers missing from the stack (one by its
+    neighbours, one by a z map rule), nodes without a layer, two nodes at
+    the same point and capacitors to the substrate."""
+    b = build("a")
+    write(b, outdir, "demo")
+    for ext in (".spf", "_cfg.toml"):
+        os.remove(os.path.join(outdir, "demo" + ext))
+    sp = os.path.join(outdir, "demo.sp")
+    pos = os.path.join(outdir, "demo.pos")
+    st = os.path.join(outdir, "demo.struct")
+    _demo_struct(b, st)
+    _demo_netlist(sp, pos)
+    files = [sp, pos, st]
+    for name, text in (
+            ("demo_zmap.txt",
+             "# netlist layer   z from\n"
+             "^V2_             M2 M3     # between stack layers M2 and "
+             "M3\n"),
+            ("demo.toml",
+             "# settings of the demo (used with -c, after "
+             "config/config.toml)\n"
+             "struct_xy_scale = 0.001     # structure file in nm\n"
+             "view_edges = true           # the 3D view opens with edge "
+             "lines\n"),
+            ("demo_own.toml",
+             "# as demo.toml, and structure layers with plotLayer at "
+             "their own z\n"
+             "struct_xy_scale = 0.001\n"
+             "view_edges = true\n"
+             "struct_layer_z = \"own\"\n"),
+            ("README.txt", DEMO_README)):
+        p = os.path.join(outdir, name)
+        with open(p, "w") as f:
+            f.write(text)
+        files.append(p)
+    return files
+
+
+def _demo_struct(b, path):
+    with open(path) as f:
+        text = f.read()
+    # ground plane and substrate below OD
+    text = text.replace("; z=0\n;\n", "; z=0 --- groundplane ----\n"
+                        "; NSUB\n; z=-0.0001\n;\n")
+    lines = []
+    for s in STACK:
+        nm, zb, zt = s[0], s[1], s[2]
+        kind = "layer" if nm not in VIA_R else "viaLayer"
+        if nm == "M4":
+            z = ""                                  # '; z=' only
+        elif nm == "M3":
+            z = " %g %g" % (zb + 0.02, zt)          # MISMATCH
+        else:
+            z = " %g %g" % (zb, zt)
+        lines.append("%s %s%s thickness=%g ID=%d color=auto" % (
+            kind, nm, z, zt - zb, STRUCT_ID[nm]))
+    lines += ["layer NSUB -0.0001 0 ID=5",
+              "layer M1_dr 0.21 0.29 ID=91 capLayer=21 plotLayer=21",
+              "layer OD_dr ID=92 capLayer=11",
+              "layer junk ID=93 plotLayer=77",
+              "layer M5 1.2 1.4 ID=61",
+              "layer bad 0.5 ID=95"]
+    a = text.index("; LAYERS (FROM THE TECHNOLOGY FILE)...\n")
+    a += len("; LAYERS (FROM THE TECHNOLOGY FILE)...\n")
+    z = text.index(";*************** BODY")
+    text = text[:a] + "\n".join(lines) + "\n" + text[z:]
+    # body: substrate box, a shape of a layer without z, M1 of net A1 on
+    # M1_dr, the first OD shapes on OD_dr
+    xs = [v[1] for v in b._info.values()]
+    ys = [v[2] for v in b._info.values()]
+    box = (round((min(xs) - 0.5) * 1000), round((min(ys) - 0.5) * 1000),
+           round((max(xs) + 0.5) * 1000), round((max(ys) + 0.5) * 1000))
+    head = ";*************** BODY ******************\n"
+    text = text.replace(head, head + "(setLayer 5\n%d %d %d %d)\n\n"
+                        "(setLayer 93\n0 0 200 200)\n\n" % box)
+    out, tag, n_od = [], None, 0
+    for line in text.split("\n"):
+        w = line.split()
+        if w and w[0].lower() in ("net", "node", "deviceregion",
+                                  "simplefloat", "complexfloat"):
+            tag = " ".join(w[:2])
+        if line == "(setLayer 21" and tag == "net A1":
+            line = "(setLayer 91"
+        elif line == "(setLayer 11" and tag is None and n_od < 4:
+            line = "(setLayer 92"
+            n_od += 1
+        out.append(line)
+    with open(path, "w") as f:
+        f.write("\n".join(out))
+
+
+def _demo_netlist(sp, pos):
+    with open(pos) as f:
+        plines = f.read().split("\n")
+    at = {}
+    for k, line in enumerate(plines):
+        t = line.split()
+        if len(t) >= 5:
+            at[t[1]] = (t[2], t[3], t[4])
+        # nodes without a layer: their z comes from their wires
+        if len(t) >= 5 and t[1] in ("Z1&4", "Z1&5", "Z1&6"):
+            plines[k] = " ".join(t[:4])
+    x, y, lay = at["ZN&5"]
+    plines.insert(0, "N ZN&dup %s %s %s" % (x, y, lay))
+    plines.insert(0, "N VSUB&1 %s %s NSUB" % (x, y))
+    with open(pos, "w") as f:
+        f.write("\n".join(plines))
+    with open(sp) as f:
+        slines = f.read().split("\n")
+    for k, line in enumerate(slines):
+        t = line.split()
+        if len(t) < 5 or not t[0].upper().startswith("R"):
+            continue
+        if t[1].startswith("A1&") and t[4] == "$lvl=VIA1":
+            slines[k] = line.replace("$lvl=VIA1", "$lvl=V1X")
+        elif t[1].startswith("ZN&") and t[4] == "$lvl=VIA2":
+            slines[k] = line.replace("$lvl=VIA2", "$lvl=V2_x")
+    end = slines.index(".ENDS")
+    slines[end:end] = [
+        "* a second node at the same point as ZN&5",
+        "Rdup ZN&5 ZN&dup 0.5 $lvl=%s" % lay,
+        "* capacitors to the substrate (NSUB, below the ground plane)",
+        "Cg1 ZN&5 VSUB&1 3e-16", "Cg2 ZN&6 VSUB&1 2e-16"]
+    with open(sp, "w") as f:
+        f.write("\n".join(slines))
+
+
 def make(outdir, loads=3, seg=0.25, kind="cell"):
+    if kind == "demo":
+        return make_demo(outdir)
     if kind == "bus":
         b = build_bus(seg=seg)
         write(b, outdir, "bus")

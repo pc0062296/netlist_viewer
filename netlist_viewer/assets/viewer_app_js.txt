@@ -2568,7 +2568,8 @@
     var rows = [["layer", lay.name + " (id " + lay.id + ")"]], tg = stTag(sid), title = "Structure shape";
     if (st.o) {
       var oi = arr(st, "o", "i2")[sid];
-      if (oi >= 0) { var al = st.alias[oi]; rows.push(["structure layer", al.name + " (id " + al.id + "), drawn as " + lay.name + " by its " + al.how]); }
+      if (oi >= 0) { var al = st.alias[oi]; rows.push(["structure layer", al.name + " (id " + al.id + "), drawn as " + lay.name + " by its " + al.how +
+        (al.own ? ", at its own z" : "")]); }
     }
     if (tg) {
       if (tg.k === "float") { title = "Floating shape"; rows.push(["tag", tg.s + " (no signal)"]); }

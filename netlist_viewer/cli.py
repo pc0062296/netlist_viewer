@@ -84,6 +84,7 @@ def _load_structure(path, cfg, nls):
                      "(set struct_xy_scale to override)" % sc)
     st.xy_scale = float(sc)
     st.z_scale = float(cfg["struct_z_scale"])
+    st.own_z = cfg["struct_layer_z"] == "own"
     _log("read %s (%.1f s)" % (st.summary(), time.time() - t))
     for w in st.warnings:
         _log("  warning: " + w)
@@ -395,6 +396,7 @@ def cmd_stack(args):
             st.stack_src.get(nm, "; z= stack")))
     print("")
     st.z_scale = float(cfg["struct_z_scale"])
+    st.own_z = cfg["struct_layer_z"] == "own"
     for line in st.layer_report()[st.layer_report().index("") + 1:]:
         print(line)
     if args.netlist:
@@ -461,6 +463,16 @@ def cmd_synth(args):
                        kind=args.kind)
     for f in files:
         print(f)
+    if args.kind == "demo":
+        d = args.out
+        print("example (see %s):" % os.path.join(d, "README.txt"))
+        for cf, o in (("demo.toml", "_out"), ("demo_own.toml", "_own")):
+            print("  %s analyze %s -s %s --z-map %s -c %s -o %s%s" % (
+                command(), os.path.join(d, "demo.sp"),
+                os.path.join(d, "demo.struct"),
+                os.path.join(d, "demo_zmap.txt"), os.path.join(d, cf),
+                d.rstrip("/"), o))
+        return 0
     cfgf = os.path.join(args.out, "bus_cfg.toml" if args.kind == "bus"
                         else "cell_a_cfg.toml")
     print("example:\n  %s analyze %s -s %s -c %s -o %s_out" % (
@@ -630,9 +642,12 @@ def main(argv=None):
     p.add_argument("-o", "--out", default="synth")
     p.add_argument("--loads", type=int, default=3)
     p.add_argument("--seg", type=float, default=0.25)
-    p.add_argument("--kind", choices=("cell", "bus"), default="cell",
+    p.add_argument("--kind", choices=("cell", "bus", "demo"),
+                   default="cell",
                    help="cell: driver, loads, neighbour (and version b); "
-                   "bus: dense coupling between many nets")
+                   "bus: dense coupling between many nets; demo: the "
+                   "cell with the layer / structure cases (z on layer "
+                   "lines, plotLayer, z map, ground plane, ...)")
     p.set_defaults(func=cmd_synth)
     args = ap.parse_args(argv)
     if not getattr(args, "func", None):

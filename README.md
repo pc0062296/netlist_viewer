@@ -52,6 +52,7 @@ pyyaml; otherwise the first such `python3.x` on the PATH.
 ```
 bin/netlist_viewer synth -o demo
 bin/netlist_viewer synth --kind bus -o demo2      # dense coupling between many nets
+bin/netlist_viewer synth --kind demo -o demo3     # layer / structure cases, see demo3/README.txt
 bin/netlist_viewer analyze demo/cell_a.spf -s demo/cell_a.struct -o demo_out
 bin/netlist_viewer diff demo/cell_a.spf demo/cell_b.sp -s demo/cell_a.struct -o demo_diff
 bin/netlist_viewer stack demo/cell_a.struct --netlist demo/cell_a.spf -o layer_map.toml
@@ -281,6 +282,14 @@ also a warning in the log and on the summary page.  A single number after
 the name is ignored with a CHECK line.  The plotLayer > capLayer > ID
 order above still decides which layer draws the shapes, with each
 layer's z taken from its line first.
+
+z of a layer with plotLayer / capLayer that has a z of its own (e.g.
+`layer M1_dr 0.21 0.29 ID=91 plotLayer=21`): by default its shapes are at
+the z of the layer that draws them (M1); with the setting
+`struct_layer_z = "own"` they are at their own z (0.21 .. 0.29), still
+named, coloured and switched as M1.  A layer without a z of its own keeps
+the plotLayer z.  `layers_debug.txt` shows which z is used ("own z ... not
+used" / "own z"), the hover says "at its own z".
 
 A layer listed in several slabs of the stack spans all of them (VIA12
 above: 6 .. 7.3).  x/y are scaled by `struct_xy_scale` (`auto` matches the

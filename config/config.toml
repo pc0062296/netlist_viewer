@@ -198,6 +198,16 @@ struct_xy_scale = "auto"
 # default: 1.0
 struct_z_scale = 1.0
 
+# z of the shapes of a structure layer with plotLayer / capLayer: plotLayer
+# = the z of the layer that draws them (plotLayer > capLayer > ID, the first
+# with a z); own = the layer's own z (z0 z1 on its layer line, else its ';
+# z=' stack entry) when it has one, else as plotLayer.  Name, layer row and
+# colour always come from plotLayer > capLayer > ID
+# example:
+#   struct_layer_z = "own"
+# default: "plotLayer"
+struct_layer_z = "plotLayer"
+
 # 3D view: structure shapes within this distance (um) of the viewed nets are
 # included
 # default: 1.0

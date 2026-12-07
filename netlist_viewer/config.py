@@ -115,6 +115,13 @@ SETTINGS = [
     ("struct_z_scale", 1.0,
      "structure file z unit in um (stack z values and explicit z in "
      "boxes / poly)"),
+    ("struct_layer_z", "plotLayer",
+     "z of the shapes of a structure layer with plotLayer / capLayer: "
+     "plotLayer = the z of the layer that draws them (plotLayer > "
+     "capLayer > ID, the first with a z); own = the layer's own z (z0 z1 "
+     "on its layer line, else its '; z=' stack entry) when it has one, "
+     "else as plotLayer.  Name, layer row and colour always come from "
+     "plotLayer > capLayer > ID"),
     ("struct_margin", 1.0,
      "3D view: structure shapes within this distance (um) of the viewed "
      "nets are included"),
@@ -254,6 +261,7 @@ EXAMPLES = {
     "driver_res": ["driver_res = 500.0"],
     "diff_tile": ["diff_tile = 2.0"],
     "struct_xy_scale": ["struct_xy_scale = 0.001   # structure file in nm"],
+    "struct_layer_z": ['struct_layer_z = "own"'],
     "signal_paths": ["signal_paths = ['I:ZN', 'A1:ZN']"],
     "layer_map": ['M1 = ["metal1", "M1_dr"]',
                   'VIA1 = ["via1", "V1"]',
@@ -277,6 +285,8 @@ _OFF = ("none", "off", "no", "0", "-")
 _TABLES = {"layer_map": "canonical name = [netlist layer names]",
            "process_sigma": "layer = { r = 0.12, c = 0.06 }"}
 TABLE_ORDER = ("layer_map", "process_sigma")
+# settings with a fixed set of values (case-insensitive in the file)
+CHOICES = {"struct_layer_z": ("plotLayer", "own")}
 # regular expressions: written in single quotes (backslashes as typed)
 REGEX_KEYS = ("pmos_models", "nmos_models", "via_layers", "power_nets",
               "vdd_nets", "vss_nets", "signal_nets", "ground_layers",
@@ -410,6 +420,12 @@ def _coerce(path, key, v):
     """Give a value the type of its default.  YAML reads '1e-6' (no dot)
     as a string, so numbers are converted explicitly."""
     default = DEFAULTS[key]
+    if key in CHOICES:
+        for c in CHOICES[key]:
+            if str(v).strip().lower() == c.lower():
+                return c
+        raise ConfigError("%s: %s must be one of %s, got %r" % (
+            path, key, " / ".join(CHOICES[key]), v))
     try:
         if key in ("diff_tile", "struct_xy_scale"):
             if isinstance(v, str) and v.strip().lower() == "auto":

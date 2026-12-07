@@ -752,7 +752,10 @@ def pack_structure(st, bbox, cfg, layer_ok=None):
         aidx = dict((i, k) for k, i in enumerate(al))
         out["alias"] = [{"name": st.layer_name.get(i, "id%d" % i), "id": i,
                          "how": (st.layer_draw.get(i) or (None, None))[1] or
-                         "name"} for i in al]
+                         "name",
+                         "own": bool(st.own_z and st.layer_z(
+                             st.layer_name.get(i, "id%d" % i)) is not None)}
+                        for i in al]
         out["o"] = b64(np.array([aidx[int(a)] if a != d else -1
                                  for a, d in zip(ol, dl)],
                                 dtype=np.int64), "<i2")

@@ -153,6 +153,12 @@ class TestConfigFile(unittest.TestCase):
         with self.assertRaises(config.ConfigError) as cm:
             config.load(_write(self.d, "typo.toml", "miler_factor = 2\n"))
         self.assertIn("did you mean miller_factor", str(cm.exception))
+        self.assertEqual(config.load(_write(
+            self.d, "own.toml", "struct_layer_z = 'OWN'\n"))[
+                "struct_layer_z"], "own")
+        with self.assertRaises(config.ConfigError):
+            config.load(_write(self.d, "bad2.toml",
+                               "struct_layer_z = 'mine'\n"))
         # a TOML file named .yaml (e.g. an old -o template name) still reads
         self.assertEqual(config.load(_write(
             self.d, "t.yaml", "view_nets = 9\n"))["view_nets"], 9)
