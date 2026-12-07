@@ -675,9 +675,9 @@ def write(b, outdir, name="cell", struct_unit=0.001):
                 f.write("(setLayer %d\npoly %g %g\n(%s))\n\n" % (
                     lid, z0, z1, pts))
         f.write("RCchecksum 0000 %d\n" % len(b.shapes))
-    with open(os.path.join(outdir, name + "_cfg.yaml"), "w") as f:
+    with open(os.path.join(outdir, name + "_cfg.toml"), "w") as f:
         f.write("# settings for the synthetic cell (only non-defaults)\n"
-                "struct_xy_scale: %g\n" % struct_unit)
+                "struct_xy_scale = %g\n" % struct_unit)
 
 
 def _spf(b, nm):
@@ -693,10 +693,10 @@ def make(outdir, loads=3, seg=0.25, kind="cell"):
     if kind == "bus":
         b = build_bus(seg=seg)
         write(b, outdir, "bus")
-        with open(os.path.join(outdir, "bus_cfg.yaml"), "a") as f:
+        with open(os.path.join(outdir, "bus_cfg.toml"), "a") as f:
             f.write("# embed every signal net and its neighbours in 3D\n"
-                    "view_nets: 20\nview_aggressors: 8\n"
-                    "view_power_aggressors: true\n")
+                    "view_nets = 20\nview_aggressors = 8\n"
+                    "view_power_aggressors = true\n")
         return [os.path.join(outdir, "bus.%s" % e)
                 for e in ("sp", "spf", "struct")]
     for v in ("a", "b"):

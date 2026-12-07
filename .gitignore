@@ -6,3 +6,4 @@ demo/
 demo_out/
 demo_diff/
 synth/
+config/*.bak

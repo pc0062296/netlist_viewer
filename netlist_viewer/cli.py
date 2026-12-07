@@ -2,8 +2,11 @@
 
   netlist_viewer analyze NETLIST [-s STRUCT] [-c CFG] [-o OUT] ...
   netlist_viewer diff A B [-s STRUCT] [-c CFG] [-o OUT] ...
-  netlist_viewer stack STRUCT [--netlist N] [-o layer_map.yaml]
-  netlist_viewer config [-c CFG]
+  netlist_viewer stack STRUCT [--netlist N] [-o layer_map.toml]
+  netlist_viewer config [-c CFG] [--write FILE [--defaults]]
+
+Settings: config/config.toml of the program is read by every command,
+then -c CFG (see config.py).
   netlist_viewer synth -o DIR [--loads N]
 """
 
@@ -11,6 +14,7 @@ import argparse
 import io
 import os
 import re
+import shutil
 import sys
 import time
 
@@ -28,6 +32,17 @@ def command():
 def _log(msg):
     sys.stderr.write(msg + "\n")
     sys.stderr.flush()
+
+
+def _load_cfg(args):
+    """Settings: defaults, config/config.toml, -c FILE; the files read
+    are logged with the settings they change."""
+    cfg = config_mod.load(getattr(args, "config", None))
+    for path, _, changed in cfg.files:
+        _log("settings %s: %s" % (path, (
+            "%d changed (%s)" % (len(changed), ", ".join(changed))
+            if changed else "all defaults")))
+    return cfg
 
 
 def _bbox(text):
@@ -113,7 +128,7 @@ def _analyze(nl, layers, cfg, net_re):
 def cmd_analyze(args):
     from . import report, viewer
     from .layers import Layers
-    cfg = config_mod.load(args.config)
+    cfg = _load_cfg(args)
     _apply_roles(cfg, args)
     nl = _read(args.netlist, cfg, args.pos, args.format)
     st, notes = _load_structure(args.structure, cfg, [nl])
@@ -151,7 +166,7 @@ def cmd_diff(args):
     from . import report, viewer
     from .diff import diff_runs
     from .layers import Layers
-    cfg = config_mod.load(args.config)
+    cfg = _load_cfg(args)
     _apply_roles(cfg, args)
     na = _read(args.a, cfg, args.a_pos, args.a_format)
     nb = _read(args.b, cfg, args.b_pos, args.b_format)
@@ -211,7 +226,7 @@ def cmd_scale(args):
     from .diff import diff_runs
     from .layers import Layers, ResClasses
     from .netlist import detect_format
-    cfg = config_mod.load(args.config)
+    cfg = _load_cfg(args)
     _apply_zmap(cfg, args)
     fmt = args.format or detect_format(args.netlist)
     sc = scale.load_scaling(args.whatif, args.r, args.c)
@@ -345,9 +360,27 @@ def _report_checks(checks):
                                          r["detail"][:160]))
 
 
+STACK_TEMPLATE = """\
+# layer_map template (TOML).  Copy what you need into config/config.toml:
+# struct_xy_scale above its tables, the entries below its [layer_map]
+# header.  Or use this file with -c.
+#
+# Netlist layers without a stack entry are listed as TODO_<layer>: rename
+# the key to the stack layer they belong to (canonical name = [netlist
+# layer names]), or delete the line: their z is then guessed from the
+# neighbouring layers (see layers_debug.txt) or set by layer_z_map rules.
+#
+# stack layers: %s
+
+struct_xy_scale = %g
+
+[layer_map]
+"""
+
+
 def cmd_stack(args):
     from .layers import Layers
-    cfg = config_mod.load(args.config)
+    cfg = _load_cfg(args)
     _apply_zmap(cfg, args)
     st = read_structure(args.structure)
     print(st.summary())
@@ -373,27 +406,50 @@ def cmd_stack(args):
         for line in layers.debug_lines()[1:]:
             print(line)
         if args.out:
+            from .tomlmini import dump_key, dump_value
+            todo = [raw for raw in nl.layers
+                    if st.layer_z(layers.lmap(raw)) is None]
             with open(args.out, "w") as f:
-                f.write("# layer_map template: canonical (stack) name: "
-                        "[netlist layer names]\n")
-                f.write("# netlist layers without a stack entry are listed "
-                        "under TODO; move them to\n# the right stack layer "
-                        "or leave them (fallback z order).\n")
-                f.write("struct_xy_scale: %g\n" % sc)
-                f.write("layer_map:\n")
-                for raw in nl.layers:
-                    c = layers.lmap(raw)
-                    if st.layer_z(c) is None:
-                        f.write("  TODO_%s: [%s]\n" % (raw, raw))
-                f.write("#\n# stack layers: %s\n" % ", ".join(
-                    sorted(st.stack)))
+                f.write(STACK_TEMPLATE % (", ".join(sorted(st.stack)), sc))
+                for raw in todo:
+                    f.write("%s = %s\n" % (dump_key("TODO_" + raw),
+                                           dump_value([raw])))
             print("\nwrote " + args.out)
     return 0
 
 
 def cmd_config(args):
-    cfg = config_mod.load(args.config)
-    print("\n".join(config_mod.settings_lines(cfg)))
+    if args.defaults:
+        cfg = config_mod.load(None, auto=False)
+    else:
+        cfg = config_mod.load(args.config)
+    if args.write:
+        path = args.write
+        if os.path.exists(path):
+            shutil.copyfile(path, path + ".bak")
+            _log("the old file is kept as %s.bak" % path)
+        d = os.path.dirname(os.path.abspath(path))
+        if not os.path.isdir(d):
+            os.makedirs(d)
+        with io.open(path, "w", encoding="ascii", newline="\n") as f:
+            f.write(config_mod.toml_text(cfg))
+        print("wrote %s (%d settings%s)" % (
+            path, len(config_mod.SETTINGS),
+            ", built-in defaults" if args.defaults else ", values in effect"))
+        return 0
+    out = ["# settings files read (later wins):"]
+    for path, keys, changed in cfg.files:
+        out.append("#   %s (%d settings, %d not the default%s)" % (
+            path, len(keys), len(changed),
+            ": " + ", ".join(changed) if changed else ""))
+    if not cfg.files:
+        out.append("#   none: built-in defaults only")
+    changed = [k for k, _, _ in config_mod.SETTINGS
+               if cfg[k] != config_mod.DEFAULTS[k]]
+    out.append("# changed from the default: %s" % (
+        ", ".join(changed) if changed else "none"))
+    out.append("")
+    print("\n".join(out) + config_mod.toml_text(cfg, mark_changed=True))
     return 0
 
 
@@ -403,11 +459,15 @@ def cmd_synth(args):
                        kind=args.kind)
     for f in files:
         print(f)
-    cfgf = os.path.join(args.out, "bus_cfg.yaml" if args.kind == "bus"
-                        else "cell_a_cfg.yaml")
+    cfgf = os.path.join(args.out, "bus_cfg.toml" if args.kind == "bus"
+                        else "cell_a_cfg.toml")
     print("example:\n  %s analyze %s -s %s -c %s -o %s_out" % (
         command(), files[0], files[2], cfgf, args.out))
     return 0
+
+
+CFG_HELP = ("settings file (TOML, or YAML for .yaml / .yml), read after "
+            "config/config.toml of the program")
 
 
 def _view_args(p):
@@ -422,7 +482,7 @@ def _view_args(p):
                    "below this (e.g. 0.001)")
     p.add_argument("--title")
     p.add_argument("-s", "--structure", help="structure file (3D shapes)")
-    p.add_argument("-c", "--config", help="YAML settings")
+    p.add_argument("-c", "--config", help=CFG_HELP)
     p.add_argument("--vdd", help="comma list: nets that are VDD rails "
                    "(default: power nets fed by P devices)")
     p.add_argument("--vss", help="comma list: nets that are VSS rails")
@@ -522,11 +582,11 @@ def main(argv=None):
     p.add_argument("structure")
     p.add_argument("--netlist")
     p.add_argument("--pos")
-    p.add_argument("-c", "--config")
+    p.add_argument("-c", "--config", help=CFG_HELP)
     p.add_argument("--z-map", metavar="FILE",
                    help="z rules for layers missing from the stack (see "
                    "analyze --help)")
-    p.add_argument("-o", "--out", help="layer_map template (YAML)")
+    p.add_argument("-o", "--out", help="layer_map template (TOML)")
     p.set_defaults(func=cmd_stack)
     p = sub.add_parser("scale", help="write a copy of a netlist with the "
                        "R / C of layers scaled (the What-if of the page); "
@@ -542,7 +602,7 @@ def main(argv=None):
     p.add_argument("--format", choices=("spice", "spf"))
     p.add_argument("-s", "--structure", help="structure file (via layer "
                    "names, as for analyze)")
-    p.add_argument("-c", "--config")
+    p.add_argument("-c", "--config", help=CFG_HELP)
     p.add_argument("-o", "--out", default="nlv_scaled")
     p.add_argument("--z-map", metavar="FILE",
                    help="z rules for layers missing from the stack (see "
@@ -551,8 +611,18 @@ def main(argv=None):
                    help="analyze the scaled copy, compare it with the "
                    "prediction (verify.csv) and write the diff page")
     p.set_defaults(func=cmd_scale)
-    p = sub.add_parser("config", help="print all settings in effect")
-    p.add_argument("-c", "--config")
+    p = sub.add_parser("config", help="print all settings in effect and "
+                       "the settings files read; --write FILE writes them "
+                       "as a settings file with every setting explained")
+    p.add_argument("-c", "--config", help=CFG_HELP)
+    p.add_argument("--write", metavar="FILE",
+                   help="write a complete settings file (TOML) with the "
+                   "values in effect; an existing FILE is kept as "
+                   "FILE.bak.  E.g. --write config/config.toml after an "
+                   "upgrade adds the new settings and keeps your values")
+    p.add_argument("--defaults", action="store_true",
+                   help="ignore config/config.toml and -c: print or write "
+                   "the built-in defaults")
     p.set_defaults(func=cmd_config)
     p = sub.add_parser("synth", help="write synthetic test data")
     p.add_argument("-o", "--out", default="synth")
@@ -572,6 +642,11 @@ def main(argv=None):
             ScaleError) as e:
         _log("error: %s" % e)
         return 2
+    except BrokenPipeError:
+        # output piped into head / less that stopped reading
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        return 0
 
 
 if __name__ == "__main__":

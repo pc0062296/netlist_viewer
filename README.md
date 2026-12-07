@@ -54,8 +54,8 @@ bin/netlist_viewer synth -o demo
 bin/netlist_viewer synth --kind bus -o demo2      # dense coupling between many nets
 bin/netlist_viewer analyze demo/cell_a.spf -s demo/cell_a.struct -o demo_out
 bin/netlist_viewer diff demo/cell_a.spf demo/cell_b.sp -s demo/cell_a.struct -o demo_diff
-bin/netlist_viewer stack demo/cell_a.struct --netlist demo/cell_a.spf -o layer_map.yaml
-bin/netlist_viewer config            # every setting with its default and meaning
+bin/netlist_viewer stack demo/cell_a.struct --netlist demo/cell_a.spf -o layer_map.toml
+bin/netlist_viewer config            # settings in effect and the files read
 ```
 
 Open `demo_out/index.html` in a browser.  Each run also writes
@@ -66,7 +66,7 @@ Options of `analyze` and `diff`:
 | option | meaning |
 |---|---|
 | `-s FILE` | structure file (3D shapes and the layer z stack) |
-| `-c FILE` | YAML settings (only the keys that differ from the defaults) |
+| `-c FILE` | another settings file, read after `config/config.toml` (TOML; YAML for `.yaml` / `.yml`) |
 | `--net REGEX` | analyze only these nets |
 | `--view-net REGEX` | nets embedded in the 3D view (default: the `view_nets` slowest) |
 | `--bbox x1,y1,x2,y2` | 3D view region in um |
@@ -81,6 +81,62 @@ Options of `analyze` and `diff`:
 The analysis always uses whole nets: the region, layer and share filters
 only decide what is drawn (cutting a net before solving would change its
 delay).
+
+## Settings: config/config.toml
+
+Every command reads `config/config.toml` of the program automatically, so
+the settings are kept in one place instead of a file per run.  The file
+lists every setting with its explanation, an example and its default;
+change a value and run the program.  The log shows which files were read
+and which settings differ from the default:
+
+```
+settings /path/netlist_viewer/config/config.toml: 2 changed (miller_factor, ground_layers)
+```
+
+Order, later wins:
+
+1. built-in defaults
+2. `config/config.toml` (environment variable `NETLIST_VIEWER_CONFIG=PATH`
+   reads another file instead; `NETLIST_VIEWER_CONFIG=none` no file)
+3. `-c FILE` (TOML; YAML for `.yaml` / `.yml`, as in older versions)
+4. command line options (`--vdd`, `--vss`, `--signal`, `--path`, `--z-map` ...)
+
+A setting that is deleted or commented out takes its default, so the file
+may also keep only the values you change.  TOML in short:
+
+```
+miller_factor = 2.0                       # number
+view_merge = false                        # true / false, lower case
+spice_delimiter = ":"                     # text in quotes
+ground_layers = '^(NSUB|PSUB|\w*WELL)$'   # regex: single quotes keep \ as typed
+ground_nodes = ["0", "gnd!"]              # list (may span lines)
+layer_z_map = [
+    '^M1_dr$     M1',
+    '^VIA_X\w*$  M1 M2',
+]
+
+[layer_map]                               # a table: every line below it
+M1 = ["metal1", "M1_dr"]                  # belongs to it, so the tables
+VIA1 = ["via1"]                           # (layer_map, process_sigma) come last
+```
+
+Mistakes are reported with the line: a regex in `"..."` with `\w`
+(`invalid escape`, use `'...'`), `auto` without quotes, a misspelt name
+(`did you mean ...`), a setting written below `[layer_map]`.
+
+```
+bin/netlist_viewer config                                   # values in effect, files read, changes marked
+bin/netlist_viewer config --write my.toml                   # complete file with the values in effect
+bin/netlist_viewer config --write config/config.toml --defaults   # reset to the defaults
+```
+
+`--write` keeps an existing file as `FILE.bak`.  Upgrading: unpacking a
+new version over the old directory replaces `config/config.toml`; keep a
+copy first (or unpack to a new directory), put it back, then run
+`bin/netlist_viewer config --write config/config.toml` to add the
+settings of the new version with your values kept (comments you wrote
+yourself are not kept; the `.bak` file has them).
 
 ## Input formats
 
@@ -122,7 +178,7 @@ classes as a DSPF with `$lvl`.
 Layer names: the .pos layer names of the SPICE + .pos flow are the names
 of the structure stack.  The DSPF `*LAYER_MAP` names / numbers are a
 different set: map them to the stack names with `layer_map` in the
-settings file (`stack_name: [dspf names]`).
+settings file (`[layer_map]` table, `stack_name = ["dspf names"]`).
 
 Structure file:
 
@@ -266,7 +322,7 @@ ground plane (`ground_z`, default `auto`: the stack z line marked
 matching `ground_layers` (regex, e.g. `^(NSUB|PSUB|NWELL)$`) is a
 capacitor to ground, not coupling: it is not drawn as a coupling stick,
 not listed as an aggressor and not multiplied by the Miller factor.
-`ground_z: off` turns the z rule off.  The data check counts these
+`ground_z = "off"` turns the z rule off.  The data check counts these
 capacitors; the summary page marks ground layers.
 
 Nodes at the same point (same net, x, y and layer) are kept as they are
@@ -549,6 +605,9 @@ a big design.
 ```
 python -m unittest discover -s tests
 ```
+
+The tests set `NETLIST_VIEWER_CONFIG=none`: they use the built-in
+defaults, whatever `config/config.toml` holds.
 
 ## Licenses of embedded libraries
 

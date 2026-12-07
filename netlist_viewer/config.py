@@ -1,14 +1,30 @@
-"""Configuration file (YAML) and layer mapping.
+"""Settings: built-in defaults, the settings file config/config.toml and
+the layer mapping.
 
 Every setting, its default value and its meaning is listed in SETTINGS.
-A configuration file only needs the keys that differ from the defaults;
-'netlist_viewer config -c FILE' prints all values in effect.
+Settings are taken in this order (later wins):
+
+  1. the defaults below
+  2. config/config.toml of the program, read automatically by every
+     command (NETLIST_VIEWER_CONFIG=PATH reads another file instead,
+     NETLIST_VIEWER_CONFIG=none no file)
+  3. -c FILE (TOML; YAML when the name ends with .yaml / .yml)
+  4. command line options
+
+'netlist_viewer config' prints the settings in effect and the files read;
+'netlist_viewer config --write FILE' writes a complete settings file with
+every setting explained (config/config.toml is such a file).
 """
 
 import copy
+import difflib
+import io
+import os
 import textwrap
 
 import yaml
+
+from . import tomlmini
 
 
 class ConfigError(Exception):
@@ -83,8 +99,8 @@ SETTINGS = [
      "process ranking: default relative variation of capacitance per "
      "layer (0.05 = 5%)"),
     ("process_sigma", {},
-     "process ranking: per layer overrides, e.g. {M1: {r: 0.12, c: "
-     "0.06}, VIA1: {r: 0.2}}"),
+     "process ranking: per layer overrides of process_sigma_r / "
+     "process_sigma_c: layer = { r = x, c = y }"),
     ("process_exact", True,
      "process ranking: also recompute the delay exactly with the "
      "resistance of each layer scaled (the linear value is first order)"),
@@ -150,7 +166,7 @@ SETTINGS = [
     # ---- signal paths ---------------------------------------------------
     ("signal_paths", [],
      "signal paths (input net -> output net through the devices) shown "
-     "in the 3D view, e.g. ['I:ZN']; empty: every input port net to the "
+     "in the 3D view, 'IN:OUT' each; empty: every input port net to the "
      "nets it reaches (at most max_signal_paths).  CLI: --path I:ZN"),
     ("max_signal_paths", 24,
      "at most this many input -> output paths (each with output rise "
@@ -172,11 +188,12 @@ SETTINGS = [
      "signal paths: transition time (ps) for the average current = "
      "charge / time (changeable in the page)"),
     ("layer_map", {},
-     "canonical_name: [raw layer names]; maps netlist layer names (SPF "
+     "canonical name = [raw layer names]: maps netlist layer names (SPF "
      "LAYER_MAP or .pos names) to one canonical name, which is looked up "
-     "in the structure stack.  The netlist_cmp form canonical: {a: [...], "
-     "b: [...]} is accepted too.  A raw name that is not listed maps to "
-     "itself"),
+     "in the structure stack (the netlist_cmp form with an a and a b "
+     "list is accepted too).  A raw name that is not listed maps to "
+     "itself.  'netlist_viewer stack STRUCT --netlist N -o FILE' "
+     "writes a template"),
     ("layer_z_map", [],
      "z of netlist layers missing from the structure stack, one rule per "
      "entry: 'REGEX TARGET'.  TARGET: a stack layer name (same z), two "
@@ -192,48 +209,185 @@ SETTINGS = [
      "tolerance (um) of ground_z"),
     ("ground_layers", "",
      "regex: netlist layers whose nodes are ground (in addition to "
-     "ground_z), e.g. '^(NSUB|PSUB|NWELL)$'"),
+     "ground_z)"),
 ]
 DEFAULTS = dict((k, v) for k, v, _ in SETTINGS)
 HELP = dict((k, h) for k, _, h in SETTINGS)
 
+# section titles of the settings file: first key of each section
+SECTIONS = {
+    "spice_delimiter": "netlist reading and net roles",
+    "miller_factor": "delay analysis",
+    "neck_factor": "sensitivity and process ranking",
+    "diff_tile": "version diff",
+    "struct_xy_scale": "structure file and 3D view",
+    "signal_paths": "signal paths",
+    "layer_map": "layer names, heights and ground",
+}
+
+# examples shown (commented out) in the settings file
+EXAMPLES = {
+    "spice_delimiter": ['spice_delimiter = ":"'],
+    "ground_nodes": ['ground_nodes = ["0", "gnd!"]'],
+    "pmos_models": ["pmos_models = '(?i)^(pch|pfet)\\w*'"],
+    "power_nets": ["power_nets = '(?i)^(vdd|vss|vcc|gnd)\\w*$'"],
+    "vdd_nets": ["vdd_nets = '^(VDD|VDDM)$'"],
+    "vss_nets": ["vss_nets = '^VSS$'"],
+    "signal_nets": ["signal_nets = '^VDD_SENSE$'"],
+    "miller_factor": ["miller_factor = 2.0       # worst case"],
+    "driver_res": ["driver_res = 500.0"],
+    "diff_tile": ["diff_tile = 2.0"],
+    "struct_xy_scale": ["struct_xy_scale = 0.001   # structure file in nm"],
+    "signal_paths": ["signal_paths = ['I:ZN', 'A1:ZN']"],
+    "layer_map": ['M1 = ["metal1", "M1_dr"]',
+                  'VIA1 = ["via1", "V1"]',
+                  "M2 = { a = ['metal2'], b = ['M2_dr'] }   "
+                  "# netlist_cmp form"],
+    "layer_z_map": ["layer_z_map = [",
+                    "    '^M1_dr$     M1',          # same z as M1",
+                    "    '^VIA_X\\w*$  M1 M2',       # between M1 and M2",
+                    "    '^NSUB$      -0.0001 0',   # z bottom, z top (um)",
+                    "]"],
+    "ground_z": ["ground_z = 0.0", 'ground_z = "off"'],
+    "ground_layers": ["ground_layers = '^(NSUB|PSUB|NWELL)$'"],
+    "process_sigma": ["M1 = { r = 0.12, c = 0.06 }",
+                      "VIA1 = { r = 0.2 }"],
+}
+
+ENV_VAR = "NETLIST_VIEWER_CONFIG"
+PROGRAM_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_FILE = os.path.join(PROGRAM_DIR, "config", "config.toml")
+_OFF = ("none", "off", "no", "0", "-")
+_TABLES = {"layer_map": "canonical name = [netlist layer names]",
+           "process_sigma": "layer = { r = 0.12, c = 0.06 }"}
+TABLE_ORDER = ("layer_map", "process_sigma")
+# regular expressions: written in single quotes (backslashes as typed)
+REGEX_KEYS = ("pmos_models", "nmos_models", "via_layers", "power_nets",
+              "vdd_nets", "vss_nets", "signal_nets", "ground_layers",
+              "layer_z_map")
+
 
 class Config(dict):
-    """Settings in effect.  path: file read (or None); file_keys: keys set
-    by that file."""
-    path = None
-    file_keys = ()
+    """Settings in effect.  files: [(path, keys set by that file, keys it
+    sets to a value other than the default)] in the order read."""
+    files = ()
 
 
-def load(path=None):
+def auto_file():
+    """The settings file read by every command: NETLIST_VIEWER_CONFIG if
+    set (none / off: no file), else config/config.toml of the program
+    when it exists."""
+    env = os.environ.get(ENV_VAR, "").strip()
+    if env:
+        if env.lower() in _OFF:
+            return None
+        p = os.path.expanduser(env)
+        if not os.path.isfile(p):
+            raise ConfigError("%s=%s: no such file (set it to none to read "
+                              "no settings file)" % (ENV_VAR, env))
+        return p
+    return DEFAULT_FILE if os.path.isfile(DEFAULT_FILE) else None
+
+
+def load(path=None, auto=True):
+    """Defaults, then the automatic settings file (auto=True), then the
+    file given with -c."""
     cfg = Config(copy.deepcopy(DEFAULTS))
-    cfg.path = path
-    cfg.file_keys = []
+    cfg.files = []
+    paths = []
+    if auto:
+        a = auto_file()
+        if a:
+            paths.append(a)
     if path:
-        try:
-            with open(path, "r") as fh:
-                data = yaml.safe_load(fh) or {}
-        except yaml.YAMLError as e:
-            raise ConfigError(
-                "%s is not valid YAML (%s).  Quote values with special "
-                "characters, e.g. spice_delimiter: '&'" % (
-                    path, str(e).replace("\n", " ")))
-        if not isinstance(data, dict):
-            raise ConfigError("%s: expected a mapping of settings" % path)
+        if not os.path.isfile(path):
+            raise ConfigError("%s: no such settings file" % path)
+        if not (paths and os.path.samefile(paths[0], path)):
+            paths.append(path)
+    for p in paths:
+        data = read_file(p)
+        keys, changed = [], []
         for k, v in data.items():
             if k not in DEFAULTS:
-                raise ConfigError("%s: unknown setting %r (see "
-                                  "'netlist_viewer config')" % (path, k))
-            if v is not None:
-                cfg[k] = _coerce(path, k, v)
-                cfg.file_keys.append(k)
-    if not isinstance(cfg["layer_map"], dict):
-        raise ConfigError("layer_map must be a mapping "
-                          "(canonical: [raw names])")
-    if not isinstance(cfg["process_sigma"], dict):
-        raise ConfigError("process_sigma must be a mapping "
-                          "(layer: {r: x, c: y})")
+                near = difflib.get_close_matches(str(k), list(DEFAULTS), 1)
+                raise ConfigError(
+                    "%s: unknown setting %r%s (see 'netlist_viewer "
+                    "config')" % (p, k, " - did you mean %s?" % near[0]
+                                  if near else ""))
+            if v is None:
+                continue
+            cfg[k] = _coerce(p, k, v)
+            keys.append(k)
+            if cfg[k] != DEFAULTS[k]:
+                changed.append(k)
+        _check_tables(p, cfg)
+        cfg.files.append((p, keys, changed))
     return cfg
+
+
+def read_file(path):
+    """A settings file as a dict: TOML, or YAML for .yaml / .yml (when
+    that fails, the other format is tried; the error is that of the
+    first)."""
+    with io.open(path, "rb") as fh:
+        text = fh.read().decode("utf-8", "replace")
+    ext = os.path.splitext(path)[1].lower()
+    order = [_read_toml, _read_yaml]
+    if ext in (".yaml", ".yml"):
+        order.reverse()
+    try:
+        return order[0](path, text)
+    except ConfigError as e:
+        first = e
+    try:
+        return order[1](path, text)
+    except ConfigError:
+        raise first
+
+
+def _read_toml(path, text):
+    try:
+        return tomlmini.loads(text, path)
+    except tomlmini.TomlError as e:
+        raise ConfigError(str(e))
+
+
+def _read_yaml(path, text):
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError as e:
+        raise ConfigError(
+            "%s is not valid YAML (%s).  Quote values with special "
+            "characters, e.g. spice_delimiter: '&'" % (
+                path, str(e).replace("\n", " ")))
+    if not isinstance(data, dict):
+        raise ConfigError("%s: expected a mapping of settings" % path)
+    return data
+
+
+def _check_tables(path, cfg):
+    for key, form in _TABLES.items():
+        v = cfg[key]
+        if not isinstance(v, dict):
+            raise ConfigError("%s: %s must be a table (%s)" % (path, key,
+                                                             form))
+        for k in v:
+            if k in DEFAULTS:
+                raise ConfigError(
+                    "%s: the table %s contains the setting %r.  Settings "
+                    "must come before the [%s] header: every line after "
+                    "a [name] header belongs to that table" % (
+                        path, key, k, key))
+    for layer, ent in cfg["process_sigma"].items():
+        ok = isinstance(ent, dict) and set(ent) <= set(("r", "c"))
+        try:
+            ok = ok and all(float(x) >= 0 for x in ent.values())
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise ConfigError("%s: process_sigma %s must be like "
+                              "{ r = 0.12, c = 0.06 }, got %r" % (
+                                  path, layer, ent))
 
 
 def _coerce(path, key, v):
@@ -263,26 +417,121 @@ def _coerce(path, key, v):
     return v
 
 
-def fmt_value(v):
-    """A value as YAML text, quoted where needed ('&', regexes, '0')."""
-    text = yaml.safe_dump(v, default_flow_style=True, width=1 << 20)
-    return text.split("\n...")[0].strip()
+def fmt_value(v, key=None):
+    """A value as TOML text; regular expressions in single quotes."""
+    if key in REGEX_KEYS and isinstance(v, str) and "'" not in v and \
+            all(32 <= ord(ch) <= 126 for ch in v):
+        return "'" + v + "'"
+    if key in REGEX_KEYS and isinstance(v, list):
+        return "[" + ", ".join(fmt_value(x, key) for x in v) + "]"
+    return tomlmini.dump_value(v)
 
 
-def settings_lines(cfg, comments=True):
-    """All settings as YAML lines with their values in effect; a value
-    that differs from the default says so."""
-    out = []
+def _value_lines(key, v):
+    """key = value, a long list over several lines."""
+    one = "%s = %s" % (key, fmt_value(v, key))
+    if not isinstance(v, list) or len(v) < 2 or (
+            len(one) <= 76 and key != "layer_z_map"):
+        return [one]
+    return ["%s = [" % key] + ["    %s," % fmt_value(x, key)
+                               for x in v] + ["]"]
+
+
+def _comment(text, width=74):
+    return ["# " + line for line in textwrap.wrap(text, width)]
+
+
+def _example(key, indent="#   "):
+    ex = EXAMPLES.get(key)
+    if not ex:
+        return []
+    return ["# example:"] + [indent + line for line in ex]
+
+
+FILE_HEADER = """\
+# netlist_viewer settings (TOML)
+#
+# Every netlist_viewer command (analyze, diff, stack, scale, config) reads
+# this file automatically, so the settings are kept here instead of in a
+# file given for every run.  Change a value below and run the program.
+#
+# Order, later wins:
+#   1. built-in defaults
+#   2. this file, <program>/config/config.toml
+#      (environment variable NETLIST_VIEWER_CONFIG=PATH: read that file
+#      instead; NETLIST_VIEWER_CONFIG=none: no automatic file)
+#   3. -c FILE on the command line (TOML; YAML for .yaml / .yml names)
+#   4. command line options (--vdd, --vss, --signal, --path, --z-map ...)
+#
+# A setting that is deleted or commented out takes its built-in default,
+# so this file may also keep only the values you change.
+#   bin/netlist_viewer config                 settings in effect, files read
+#   bin/netlist_viewer config --write FILE    write a complete file like this
+#                                             one with the values in effect
+#   bin/netlist_viewer config --write FILE --defaults   ... with the defaults
+#
+# TOML in short:
+#   text          key = "text"
+#   regex         key = '(?i)^vdd\\w*$'   single quotes keep backslashes as
+#                                        typed; in "..." write \\\\w
+#   number        key = 0.5     key = 1e-6     key = 200
+#   on / off      key = true    key = false    (lower case)
+#   list          key = ["a", "b"]   (may span lines, trailing comma ok)
+#   table         a [name] header; the key = value lines after it belong to
+#                 the table (layer_map and process_sigma, at the end)
+#   comment       # to the end of the line
+"""
+
+
+def toml_lines(cfg=None, mark_changed=False):
+    """A complete settings file: every setting with its explanation, an
+    example, its default and its value in cfg (default: the defaults).
+    The tables (layer_map, process_sigma) come last, as TOML requires."""
+    cfg = DEFAULTS if cfg is None else cfg
+    out = FILE_HEADER.rstrip("\n").split("\n")
+    tables = []
     for key, default, help_text in SETTINGS:
-        if comments:
-            out += ["# " + line for line in textwrap.wrap(help_text, 72)]
-        line = "%s: %s" % (key, fmt_value(cfg[key]))
-        if cfg[key] != default:
-            line += "   # default: %s" % fmt_value(default)
-        out.append(line)
-        if comments:
-            out.append("")
+        if key in SECTIONS:
+            out += ["", "", "# " + "-" * 70, "# " + SECTIONS[key],
+                    "# " + "-" * 70]
+        out.append("")
+        if isinstance(default, dict):
+            tables.append((key, default, help_text))
+            out.append("# %s: a table, see [%s] at the end of this file" %
+                       (key, key))
+            continue
+        out += _comment(help_text)
+        out += _example(key)
+        dline = "# default: %s" % fmt_value(default, key)
+        if mark_changed and cfg[key] != default:
+            dline += "      <-- changed"
+        out.append(dline)
+        out += _value_lines(key, cfg[key])
+    out += ["", "", "# " + "=" * 70,
+            "# Tables.  Every key = value line after a [name] header "
+            "belongs to that",
+            "# table, so the tables come last: put other settings above "
+            "them.",
+            "# " + "=" * 70]
+    tables.sort(key=lambda t: TABLE_ORDER.index(t[0]))
+    for key, default, help_text in tables:
+        out.append("")
+        out += _comment(help_text)
+        out += _example(key)
+        dline = "# default: empty"
+        if mark_changed and cfg[key] != default:
+            dline += "      <-- changed"
+        out.append(dline)
+        out.append("# add entries below the header")
+        out.append("[%s]" % key)
+        for k, v in cfg[key].items():
+            out.append("%s = %s" % (tomlmini.dump_key(k), fmt_value(v)))
+    out.append("")
     return out
+
+
+def toml_text(cfg=None, mark_changed=False):
+    return "\n".join(toml_lines(cfg, mark_changed))
 
 
 class LayerMap(object):

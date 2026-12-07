@@ -12,6 +12,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+# the tests use the built-in defaults, not the user's config/config.toml
+os.environ["NETLIST_VIEWER_CONFIG"] = "none"
 
 from netlist_viewer import config, synth  # noqa: E402
 from netlist_viewer.analysis import Solved, analyze_netlist  # noqa: E402
@@ -1021,7 +1023,8 @@ class TestAscii(unittest.TestCase):
                 continue
             for f in files:
                 if f.endswith((".py", ".js", ".css", ".html", ".md", ".txt",
-                               ".yaml", ".csh")) or f == "netlist_viewer":
+                               ".yaml", ".toml", ".csh")) or \
+                        f == "netlist_viewer":
                     p = os.path.join(base, f)
                     with io.open(p, "rb") as fh:
                         data = fh.read()
