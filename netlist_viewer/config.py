@@ -163,6 +163,22 @@ SETTINGS = [
      "smallest contributions are dropped beyond)"),
     ("max_view_polys", 200000,
      "3D view: at most this many structure shapes are embedded"),
+    ("view_x_scale", 1.0,
+     "3D view: x scale when the page opens and after 'reset scales' "
+     "(0.1 .. 100; changeable in the page)"),
+    ("view_y_scale", 1.0,
+     "3D view: y scale when the page opens and after 'reset scales'"),
+    ("view_z_scale", 1.0,
+     "3D view: z scale when the page opens and after 'reset scales' "
+     "(e.g. 5 to stretch thin layers)"),
+    ("view_edges", False,
+     "3D view: draw thin lines along the edges of the structure shapes "
+     "when the page opens (Structure panel: edges)"),
+    ("view_select", True,
+     "3D view: a click colours the clicked shape, wire or node and "
+     "draws its edges thick (View panel: click selection)"),
+    ("view_select_color", "#ff2bd6",
+     "3D view: colour of the click selection (#rrggbb)"),
     # ---- signal paths ---------------------------------------------------
     ("signal_paths", [],
      "signal paths (input net -> output net through the devices) shown "

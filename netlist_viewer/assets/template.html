@@ -166,6 +166,9 @@
       </select></label>
       <label>Faces making up <span id="face-cov-v">80%</span> of the total
         <input type="range" id="face-cov" min="5" max="100" step="1" value="80"></label>
+      <label class="cb"><input type="checkbox" id="st-edge"> edges (thin lines along the shape edges)</label>
+      <label>Edge opacity <span id="st-edge-op-v">0.35</span>
+        <input type="range" id="st-edge-op" min="0.05" max="1" step="0.05" value="0.35"></label>
     </details>
     <details id="d-dev" style="display:none"><summary>Device regions<span class="sum" id="sum-dev"></span></summary>
       <label>Colour <select id="dv-col">
@@ -204,7 +207,13 @@
       <label>Y scale <span id="ys-v">1</span>
         <input type="range" id="ys" min="-1" max="2" step="0.02" value="0"></label>
       <label>Z scale <span id="zs-v">1</span>
-        <input type="range" id="zs" min="-1" max="2" step="0.02" value="0.7"></label>
+        <input type="range" id="zs" min="-1" max="2" step="0.02" value="0"></label>
+      <label class="cb"><input type="checkbox" id="sel-on" checked> click selection: colour the clicked shape, wire or node and draw its edges thick</label>
+      <div class="row"><input type="color" id="sel-col" value="#ff2bd6"><span class="hint">colour</span>
+        <button id="sel-clear" class="mini">clear selection</button> <span class="hint" id="sel-n"></span></div>
+      <label>Selection edge width <span id="sel-w-v">4</span> px
+        <input type="range" id="sel-w" min="1" max="12" step="0.5" value="4"></label>
+      <div class="hint">Shift or Ctrl + click adds or removes; a click on empty space clears; a drag only turns the view.</div>
       <div class="btns">
         <button id="scale-reset">reset scales</button>
         <button id="v-iso">3D</button><button id="v-top">top</button>

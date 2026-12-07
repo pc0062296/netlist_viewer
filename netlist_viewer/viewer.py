@@ -874,6 +874,10 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         "path_pin_cap": cfg["path_pin_cap"],
         "path_port_load": cfg["path_port_load"],
         "driver_res": cfg["driver_res"], "summary": summary or "",
+        "view_scale": [cfg["view_x_scale"], cfg["view_y_scale"],
+                       cfg["view_z_scale"]],
+        "view_edges": cfg["view_edges"], "view_select": cfg["view_select"],
+        "view_select_color": cfg["view_select_color"],
         "cmd": os.environ.get("NETLIST_VIEWER_BIN") or
         "python -m netlist_viewer"},
         "datasets": [], "structure": None, "diff": None, "quality": []}

@@ -118,6 +118,7 @@
       if (nets3d().length) { recolorAll(); refilter(); legend(); }
       if (!S.dev.hex) { $("dv-hex").value = devHex(); }
       recolorStructure();
+      if (edgeMat) { edgeMat.color = edgeColour(); }
       if (S.sp !== null) { buildPathLines(); }
       render();
     }
@@ -138,11 +139,15 @@
     stWhich: "all",
     sp: null, spMetric: "dens", spVdd: DATA.meta.path_vdd || 0.75, spSlew: DATA.meta.path_slew || 20, spOnly: false,
     rows: {}, region: null, ccShownOnly: false, pickPoint: null, path: 0, pair: null,
-    faceSide: "both", faceCover: 0.8
+    faceSide: "both", faceCover: 0.8,
+    edge: { on: !!DATA.meta.view_edges, op: 0.35 },
+    sel: { on: DATA.meta.view_select !== false, w: 4, items: [],
+      col: /^#[0-9a-f]{6}$/i.test(DATA.meta.view_select_color || "") ? DATA.meta.view_select_color : "#ff2bd6" }
   };
   var renderer, scene, camera, controls, root, boxGeo;
   var stGroup = null, stLayers = [];
   var spLines = null, spDevs = [];
+  var downAt = null;
   var planes = [];
   var vmaxR = 1, vmaxC = 1, vminR = 0, vmaxF = 1;
   var ROWS = [], rowIndex = {};
@@ -181,6 +186,7 @@
     renderer.domElement.addEventListener("pointerleave", function () {
       $("hover").style.display = "none";
     });
+    renderer.domElement.addEventListener("pointerdown", function (ev) { downAt = [ev.clientX, ev.clientY]; });
     renderer.domElement.addEventListener("click", onClick);
     resize();
   }
@@ -715,6 +721,7 @@
     $("sel-ds").addEventListener("change", function () {
       hideAllNets();
       S.ds = +this.value; S.shown = {}; S.focus = 0; S.region = null; S.sp = null; buildPathLines();
+      S.sel.items = []; selRebuild();
       startDataset();
     });
     $("sel-net").addEventListener("change", function () { setFocus(+this.value); });
@@ -795,7 +802,7 @@
       stLayers.forEach(function (e) { if (e.cat === 2) { e.meshes.forEach(function (m) { m.material.opacity = S.dev.op; }); } });
       render();
     });
-    $("dv-style").addEventListener("change", function () { S.dev.style = this.value; devRedraw(); });
+    $("dv-style").addEventListener("change", function () { S.dev.style = this.value; buildEdges(); devRedraw(); });
     $("dv-top").addEventListener("change", function () {
       S.dev.top = this.checked; stLayers.forEach(function (e) { if (e.cat === 2) { devTop(e); } }); devRedraw();
     });
@@ -808,8 +815,25 @@
     ["xs", "ys", "zs"].forEach(function (id) {
       $(id).addEventListener("input", function () { readScales(); updateClip(); refilter(); render(); });
     });
+    $("st-edge").checked = S.edge.on;
+    $("st-edge").addEventListener("change", function () { S.edge.on = this.checked; buildEdges(); stSummary(); render(); });
+    $("st-edge-op").addEventListener("input", function () {
+      S.edge.op = +this.value; $("st-edge-op-v").textContent = this.value;
+      if (edgeMat) { edgeMat.opacity = S.edge.op; }
+      render();
+    });
+    $("sel-on").checked = S.sel.on;
+    $("sel-col").value = S.sel.col;
+    $("sel-on").addEventListener("change", function () {
+      S.sel.on = this.checked;
+      if (!S.sel.on) { S.sel.items = []; }
+      selRebuild();
+    });
+    $("sel-col").addEventListener("input", function () { S.sel.col = this.value; selRebuild(); });
+    $("sel-w").addEventListener("input", function () { S.sel.w = +this.value; $("sel-w-v").textContent = this.value; selRebuild(); });
+    $("sel-clear").addEventListener("click", function () { S.sel.items = []; selRebuild(); });
     $("scale-reset").addEventListener("click", function () {
-      $("xs").value = 0; $("ys").value = 0; $("zs").value = 0.7;
+      scaleDefaults();
       readScales(); updateClip(); refilter(); fitView(lastMode); render();
     });
     $("draw-r").addEventListener("change", function () {
@@ -870,6 +894,7 @@
       this.innerHTML = s.classList.contains("hidden") ? "&raquo;" : "&laquo;";
       resize();
     });
+    scaleDefaults();
     readScales();
     $("ws-row").style.display = "none";
     stSummary();
@@ -880,7 +905,16 @@
     }
   }
   function stSummary() {
-    $("sum-st").textContent = "opacity " + $("st-op").value + (S.stWhich === "nets" ? ", shown nets" : "");
+    $("sum-st").textContent = "opacity " + $("st-op").value + (S.stWhich === "nets" ? ", shown nets" : "") +
+      (S.edge.on ? ", edges" : "");
+  }
+  function scaleDefaults() {
+    // initial x / y / z scale: view_x_scale ... of the settings (1 = true proportions)
+    var d = DATA.meta.view_scale || [1, 1, 1];
+    ["xs", "ys", "zs"].forEach(function (id, k) {
+      var v = +d[k] > 0 ? +d[k] : 1;
+      $(id).value = Math.max(-1, Math.min(2, Math.log(v) / Math.LN10));
+    });
   }
   function readScales() {
     S.xs = Math.pow(10, +$("xs").value); S.ys = Math.pow(10, +$("ys").value); S.zs = Math.pow(10, +$("zs").value);
@@ -1699,6 +1733,7 @@
       e.on = on;
       e.meshes.forEach(function (m) { m.visible = on && (e.cat !== 2 || S.dev.style !== "outline"); });
       if (e.outline) { e.outline.visible = on; }
+      if (e.edges) { e.edges.visible = on; }
     });
     devSummary();
   }
@@ -1722,6 +1757,7 @@
       st.polys.forEach(function (p, k) { if (p.t >= 0 && tnet[p.t]) { keep[nb + k] = 1; } });
     } else if (!stFiltered && !S.dev.rx) {
       buildDevOutlines();
+      if (S.edge.on && !stLayers.some(function (e) { return e.edges; })) { buildEdges(); }
       return;
     }
     stFiltered = !!keep || !!S.dev.rx;
@@ -1751,6 +1787,7 @@
       e.nvis = n;
     });
     buildDevOutlines();
+    buildEdges();
     devSummary();
   }
   function recolorStructure() {
@@ -1794,6 +1831,215 @@
       }
     });
     buildDevOutlines();
+  }
+
+  // ---------------------------------------------------------- shape edges
+  // thin edge lines of the structure shapes (Structure: edges; off by default)
+  var edgeMat = null;
+  function edgeColour() { return new T3.Color(cssv("--text-primary")); }
+  function boxEdges(X, Y, Z, push) {
+    for (var zi = 0; zi < 2; zi++) {
+      push(X[0], Y[0], Z[zi], X[1], Y[0], Z[zi]); push(X[1], Y[0], Z[zi], X[1], Y[1], Z[zi]);
+      push(X[1], Y[1], Z[zi], X[0], Y[1], Z[zi]); push(X[0], Y[1], Z[zi], X[0], Y[0], Z[zi]);
+    }
+    for (var xi = 0; xi < 2; xi++) { for (var yi = 0; yi < 2; yi++) { push(X[xi], Y[yi], Z[0], X[xi], Y[yi], Z[1]); } }
+  }
+  function polyEdges(v, z1, z2, push) {
+    // top and bottom outline; vertical edges only at corners (turn > 10 degrees)
+    var n = v.length / 2;
+    for (var i = 0; i < n; i++) {
+      var j = (i + 1) % n, h = (i + n - 1) % n;
+      push(v[2 * i], v[2 * i + 1], z1, v[2 * j], v[2 * j + 1], z1);
+      push(v[2 * i], v[2 * i + 1], z2, v[2 * j], v[2 * j + 1], z2);
+      var ax = v[2 * i] - v[2 * h], ay = v[2 * i + 1] - v[2 * h + 1], bx = v[2 * j] - v[2 * i], by = v[2 * j + 1] - v[2 * i + 1];
+      if (Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)) > 0.17) {
+        push(v[2 * i], v[2 * i + 1], z1, v[2 * i], v[2 * i + 1], z2);
+      }
+    }
+  }
+  function buildEdges() {
+    if (!stGroup) { return; }
+    stLayers.forEach(function (e) {
+      if (e.edges) { stGroup.remove(e.edges); e.edges.geometry.dispose(); e.edges = null; }
+    });
+    if (!S.edge.on) { return; }
+    var st = DATA.structure;
+    var x1 = arr(st, "x1"), y1 = arr(st, "y1"), z1 = arr(st, "z1"), x2 = arr(st, "x2"), y2 = arr(st, "y2"), z2 = arr(st, "z2");
+    if (!edgeMat) {
+      edgeMat = clipMat(new T3.LineBasicMaterial({ color: edgeColour(), transparent: true, opacity: S.edge.op, depthWrite: false }));
+    }
+    stLayers.forEach(function (e) {
+      if (e.cat === 2 && S.dev.style !== "solid") { return; }   // device regions have their own outline
+      var nmax = 72 * e.boxes.length, k = 0;
+      e.polys.forEach(function (pk) { nmax += 9 * st.polys[pk].v.length; });
+      var pos = new Float32Array(nmax);
+      function push(a, b, c, d, f, g) { pos[k++] = a; pos[k++] = b; pos[k++] = c; pos[k++] = d; pos[k++] = f; pos[k++] = g; }
+      e.boxes.forEach(function (b, q) {
+        if (!(e.hid && e.hid[q])) { boxEdges([x1[b], x2[b]], [y1[b], y2[b]], [z1[b], z2[b]], push); }
+      });
+      e.polys.forEach(function (pk, q) {
+        if (!(e.phid && e.phid[q])) { var p = st.polys[pk]; polyEdges(p.v, p.z1, p.z2, push); }
+      });
+      if (!k) { return; }
+      var g = new T3.BufferGeometry();
+      g.setAttribute("position", new T3.BufferAttribute(pos.slice(0, k), 3));
+      var ls = new T3.LineSegments(g, edgeMat);
+      ls.userData = { kind: "edge", entry: stLayers.indexOf(e) };
+      ls.visible = e.on;
+      ls.renderOrder = 1;
+      stGroup.add(ls);
+      e.edges = ls;
+    });
+  }
+
+  // ---------------------------------------------------------- selection
+  // a click colours the picked shape / wire / node and draws its edges
+  // thick (View: click selection); shift / ctrl + click adds or removes
+  var selGroup = null, selLM = null, ringTex = null;
+  function selRing() {
+    if (!ringTex) {
+      var c = document.createElement("canvas"), g = c.getContext("2d");
+      c.width = c.height = 64;
+      g.lineWidth = 8; g.strokeStyle = "#ffffff";
+      g.beginPath(); g.arc(32, 32, 26, 0, 2 * Math.PI); g.stroke();
+      ringTex = new T3.CanvasTexture(c);
+    }
+    return ringTex;
+  }
+  function rootMat(obj) {
+    // object coordinates -> coordinates of root (before the x / y / z scale)
+    root.updateMatrixWorld(true);
+    return new T3.Matrix4().copy(root.matrixWorld).invert().multiply(obj.matrixWorld);
+  }
+  function meshPart(geo, tris, M) {
+    var pa = geo.attributes.position, ix = geo.index, out = new Float32Array(9 * tris.length), v = new T3.Vector3(), k = 0;
+    tris.forEach(function (t) {
+      for (var c = 0; c < 3; c++) {
+        v.fromBufferAttribute(pa, ix ? ix.getX(3 * t + c) : 3 * t + c).applyMatrix4(M);
+        out[k++] = v.x; out[k++] = v.y; out[k++] = v.z;
+      }
+    });
+    var g = new T3.BufferGeometry();
+    g.setAttribute("position", new T3.BufferAttribute(out, 3));
+    return g;
+  }
+  function selItem(h) {
+    // what is drawn for a picked object: fill (a geometry), segs (line positions) or pt (a node)
+    var obj = h.object, u = obj.userData, M = rootMat(obj), it = { key: obj.uuid + ":" };
+    var a = new T3.Vector3(), b = new T3.Vector3();
+    if (obj.isPoints) {
+      a.fromBufferAttribute(obj.geometry.attributes.position, h.index).applyMatrix4(M);
+      it.pt = [a.x, a.y, a.z]; it.key += h.index;
+      return it;
+    }
+    if (obj.isInstancedMesh) {
+      var im = new T3.Matrix4();
+      obj.getMatrixAt(h.instanceId, im);
+      it.fill = obj.geometry.clone().applyMatrix4(new T3.Matrix4().multiplyMatrices(M, im));
+      it.key += h.instanceId;
+      return it;
+    }
+    if (obj.isLineSegments2) {
+      var ga = obj.geometry.attributes, segs = [h.faceIndex];
+      if (u.kind === "devline") {
+        var sid = u.sids[h.faceIndex];
+        segs = [];
+        u.sids.forEach(function (s, k) { if (s === sid) { segs.push(k); } });
+        it.key += "s" + sid;
+      } else { it.key += h.faceIndex; }
+      it.segs = [];
+      segs.forEach(function (k) {
+        a.fromBufferAttribute(ga.instanceStart, k).applyMatrix4(M);
+        b.fromBufferAttribute(ga.instanceEnd, k).applyMatrix4(M);
+        it.segs.push(a.x, a.y, a.z, b.x, b.y, b.z);
+      });
+      return it;
+    }
+    if (obj.isMesh) {
+      var tris = [h.faceIndex], t;
+      if (u.kind === "poly") {
+        for (var q = 0; q < u.ranges.length; q++) {
+          var r = u.ranges[q];
+          if (3 * h.faceIndex >= r[0] && 3 * h.faceIndex < r[0] + r[1]) {
+            tris = [];
+            for (t = r[0] / 3; t < (r[0] + r[1]) / 3; t++) { tris.push(t); }
+            it.key += "p" + q;
+            break;
+          }
+        }
+      } else if (u.kind === "face" && u.o && u.o.faceOfTri) {
+        var fo = u.o.faceOfTri, f = fo[h.faceIndex];
+        tris = [];
+        for (t = 0; t < fo.length; t++) { if (fo[t] === f) { tris.push(t); } }
+        it.key += "f" + f;
+      } else { it.key += "t" + h.faceIndex; }
+      it.fill = meshPart(obj.geometry, tris, M);
+      return it;
+    }
+    return null;
+  }
+  function selPick(h, add) {
+    if (!S.sel.on) { return; }
+    var it = h ? selItem(h) : null, items = S.sel.items, k = -1, i;
+    for (i = 0; it && i < items.length; i++) { if (items[i].key === it.key) { k = i; } }
+    if (add) {
+      if (!it) { return; }
+      if (k >= 0) { items.splice(k, 1); } else { items.push(it); }
+    } else {
+      S.sel.items = it && !(k >= 0 && items.length === 1) ? [it] : [];
+    }
+    selRebuild();
+  }
+  function selRebuild() {
+    if (selGroup) {
+      root.remove(selGroup);
+      selGroup.traverse(function (c) {
+        if (c.geometry) { c.geometry.dispose(); }
+        if (c.material && c.material !== selLM) { c.material.dispose(); }
+      });
+      selGroup = null;
+    }
+    var items = S.sel.items;
+    $("sel-n").textContent = items.length ? items.length + " selected" : "";
+    if (!items.length) { render(); return; }
+    selGroup = new T3.Group();
+    root.add(selGroup);
+    var col = new T3.Color(S.sel.col), segs = [], pts = [];
+    items.forEach(function (it) {
+      if (it.fill) {
+        var m = new T3.Mesh(it.fill.clone(), clipMat(new T3.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.3,
+          depthWrite: false, side: T3.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })));
+        m.renderOrder = 7;
+        selGroup.add(m);
+        var eg = new T3.EdgesGeometry(it.fill, 20), ea = eg.attributes.position.array;
+        for (var i = 0; i < ea.length; i++) { segs.push(ea[i]); }
+        eg.dispose();
+      }
+      if (it.segs) { for (var j = 0; j < it.segs.length; j++) { segs.push(it.segs[j]); } }
+      if (it.pt) { pts.push(it.pt[0], it.pt[1], it.pt[2]); }
+    });
+    if (segs.length) {
+      if (!selLM) { selLM = lineMat(S.sel.w); selLM.depthTest = false; selLM.transparent = true; }
+      selLM.linewidth = S.sel.w;
+      var ls = new T3.LineSegments2(new T3.LineSegmentsGeometry(), selLM);
+      setLines(ls, segs);
+      lineColors(ls, segs.length / 6, function () { return [col.r, col.g, col.b]; });
+      ls.frustumCulled = false;
+      ls.renderOrder = 8;
+      selGroup.add(ls);
+    }
+    if (pts.length) {
+      var pg = new T3.BufferGeometry();
+      pg.setAttribute("position", new T3.Float32BufferAttribute(pts, 3));
+      var dot = new T3.Points(pg, clipMat(new T3.PointsMaterial({ size: S.nodeSize + 3, sizeAttenuation: false,
+        color: col, depthTest: false, transparent: true })));
+      var ring = new T3.Points(pg.clone(), clipMat(new T3.PointsMaterial({ size: S.nodeSize + 10 + 3 * S.sel.w,
+        sizeAttenuation: false, color: col, map: selRing(), transparent: true, alphaTest: 0.2, depthTest: false })));
+      dot.renderOrder = ring.renderOrder = 9;
+      selGroup.add(dot);
+      selGroup.add(ring);
+    }
+    render();
   }
 
   // ---------------------------------------------------------- region
@@ -2140,7 +2386,7 @@
     }
     if (stGroup && stGroup.visible) {
       var sobjs = [];
-      stGroup.children.forEach(function (m) { if (m.visible) { sobjs.push(m); } });
+      stGroup.children.forEach(function (m) { if (m.visible && m.userData.kind !== "edge") { sobjs.push(m); } });
       hits = ray.intersectObjects(sobjs, false);
       for (i = 0; i < hits.length; i++) {
         var hu = hits[i].object.userData;
@@ -2370,7 +2616,10 @@
     });
   }
   function onClick(ev) {
+    // a drag that turned the view is not a click
+    if (downAt && Math.abs(ev.clientX - downAt[0]) + Math.abs(ev.clientY - downAt[1]) > 6) { return; }
     var h = pick(ev), info = describe(h), el = $("info");
+    selPick(info ? h : null, ev.shiftKey || ev.ctrlKey || ev.metaKey);
     if (!info) { el.style.display = "none"; return; }
     if (info.node && S.lab !== "off" && S.labWhich === "picked") {
       var key = info.o.n.name + "|" + info.node.kind + "|" + info.node.i;

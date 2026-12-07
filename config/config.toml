@@ -273,6 +273,34 @@ max_view_elems = 300000
 # default: 200000
 max_view_polys = 200000
 
+# 3D view: x scale when the page opens and after 'reset scales' (0.1 .. 100;
+# changeable in the page)
+# default: 1.0
+view_x_scale = 1.0
+
+# 3D view: y scale when the page opens and after 'reset scales'
+# default: 1.0
+view_y_scale = 1.0
+
+# 3D view: z scale when the page opens and after 'reset scales' (e.g. 5 to
+# stretch thin layers)
+# default: 1.0
+view_z_scale = 1.0
+
+# 3D view: draw thin lines along the edges of the structure shapes when the
+# page opens (Structure panel: edges)
+# default: false
+view_edges = false
+
+# 3D view: a click colours the clicked shape, wire or node and draws its
+# edges thick (View panel: click selection)
+# default: true
+view_select = true
+
+# 3D view: colour of the click selection (#rrggbb)
+# default: "#ff2bd6"
+view_select_color = "#ff2bd6"
+
 
 # ----------------------------------------------------------------------
 # signal paths

@@ -201,6 +201,7 @@ Structure file:
 layer M1 ... ID=1 ...
 conformalLayer n_gpoly_var:qwer ... ID=333 ...
 layer a_dr ID=2 capLayer=1 plotLayer=1   drawn as ID 1 (see below)
+layer M2 0.2 0.3 ID=3 ...               z bottom, z top right after the name
 ;*************** BODY ******************
 (setLayer 41
 100 20 110 30)                     rectangle x1 y1 x2 y2, z from the stack
@@ -269,6 +270,17 @@ says "structure layer a_dr, drawn as a by its plotLayer".  A layer with
 shapes and no z on any of the three is listed with the reason in
 `layers_debug.txt` (and the data check); its shapes without explicit z
 are not drawn.
+
+Layer lines with two numbers right after the name (`layer M2 0.2 0.3
+ID=3`): z bottom and z top of the layer (file units, either order).  They
+win over the `; z=` stack; both are kept and compared, and
+`layers_debug.txt` lists every layer under STACK Z CHECK as `same`,
+`MISMATCH` (with the difference of bottom and top), `layer line only` or
+`; z= only` (no z on its line: the `; z=` value is used).  A mismatch is
+also a warning in the log and on the summary page.  A single number after
+the name is ignored with a CHECK line.  The plotLayer > capLayer > ID
+order above still decides which layer draws the shapes, with each
+layer's z taken from its line first.
 
 A layer listed in several slabs of the stack spans all of them (VIA12
 above: 6 .. 7.3).  x/y are scaled by `struct_xy_scale` (`auto` matches the
@@ -348,8 +360,15 @@ state.
 | Nodes and labels | node size; labels with the layer name, the node name or both, for all shown nodes, the focus net, the drivers and sinks, or only the nodes you click; name filter (regex); overlapping labels hidden; at most N labels drawn in the visible part of the view |
 | Signal path | input net, output net and transition; show / off; colour the path by current density, current, charge or share of the net charge; VDD and transition time; only the main current path; table of the nets (role, charge, current, peak density) and devices (see Signal path) |
 | Device regions | (with deviceRegion tags) colour: one colour / per device / by layer, opacity, solid / outline / both, in front of the other shapes, device names, name filter |
-| Structure | heat of the shown nets on the shapes, or grey by layer; opacity; all shapes or only the shapes of the shown nets; coupling on faces (own / aggressor / both, faces making up X % of the total) |
-| View | resistors drawn as lines (default; width in pixels, readable at any zoom) or as boxes (metal width and layer thickness); capacitor line width; x / y / z scale; 3D / top / front / side |
+| Structure | heat of the shown nets on the shapes, or grey by layer; opacity; all shapes or only the shapes of the shown nets; coupling on faces (own / aggressor / both, faces making up X % of the total); edges: thin lines along the shape edges with their opacity (off by default, setting `view_edges`) |
+| View | resistors drawn as lines (default; width in pixels, readable at any zoom) or as boxes (metal width and layer thickness); capacitor line width; x / y / z scale (1 when the page opens, settings `view_x_scale` ...); click selection on / off, its colour and edge width; 3D / top / front / side |
+
+Click selection (View, on by default, setting `view_select`): a click on
+a structure shape, a wire, a capacitor, a pin, a face or a node colours it
+and draws its edges thick (a node gets a ring); the info panel opens as
+before.  Shift or Ctrl + click adds or removes, a click on empty space
+clears, a drag only turns the view.  The selection stays while the view
+turns and the scales change.
 
 Coupling on faces (Show: C on faces): every coupling capacitor between a
 victim node and an aggressor node is drawn along the ray from one to the

@@ -390,7 +390,9 @@ def cmd_stack(args):
     print("STACK (file units, z_scale %g)" % cfg["struct_z_scale"])
     print("%-28s %10s %10s" % ("layer", "z_bottom", "z_top"))
     for nm in sorted(st.stack, key=lambda n: -st.stack[n][1]):
-        print("%-28s %10g %10g" % (nm, st.stack[nm][0], st.stack[nm][1]))
+        print("%-28s %10g %10g  from %s" % (
+            nm, st.stack[nm][0], st.stack[nm][1],
+            st.stack_src.get(nm, "; z= stack")))
     print("")
     st.z_scale = float(cfg["struct_z_scale"])
     for line in st.layer_report()[st.layer_report().index("") + 1:]:

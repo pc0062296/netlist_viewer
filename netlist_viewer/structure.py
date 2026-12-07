@@ -25,6 +25,10 @@ The file has three parts:
   layer a_dr ID=2 capLayer=1 plotLayer=1
       the shapes of ID 2 are drawn with the name and z of another id:
       plotLayer > capLayer > own ID, the first with a z in the stack.
+  layer a 0.1 0.2 ID=1 ...
+      two numbers right after the name: z bottom and z top of the layer.
+      They win over the '; z=' stack above; both are compared and the
+      differences are listed in layers_debug.txt (and as a warning).
 
   ;*************** BODY ******************
   (setLayer 41
@@ -75,6 +79,8 @@ _NAME_RE = re.compile(r"^[A-Za-z_][\w:.\-+$]*$")
 _LAYER_RE = re.compile(r"^\s*(\w+)\s+(\S+).*?\bID\s*=\s*(-?\d+)")
 _TOK_RE = re.compile(r"\(|\)|[^\s()]+")
 _PLOT_RE = re.compile(r"\bplotLayer\s*=\s*(-?\d+)", re.I)
+# z of a layer line and of the '; z=' stack agree within this (file units)
+_Z_TOL = 1e-6
 _CAP_RE = re.compile(r"\bcapLayer\s*=\s*(-?\d+)", re.I)
 _NUM_START = frozenset("0123456789-+.")
 
@@ -119,6 +125,11 @@ class Structure(object):
         self.layer_plot = {}        # id -> plotLayer id
         self.layer_cap = {}         # id -> capLayer id
         self.layer_draw = {}        # id -> (drawn as id or None, how)
+        self.layer_line_z = {}      # id -> (z bottom, z top) of its line
+        self.stack_comment = {}     # name -> z from the '; z=' lines
+        self.stack_src = {}         # name -> 'layer line' / '; z= stack'
+        self.z_compare = []         # (name, line z, '; z=' z, status)
+        self.z_line_notes = []
         self.shape_count = {}
         self.notes = []
 
@@ -191,10 +202,12 @@ class Structure(object):
             self.path, self.z_scale)]
         for nm in sorted(self.stack, key=lambda n: -self.stack[n][1]):
             z = self.layer_z(nm)
-            out.append("  %-28s %10.5g %10.5g" % (nm, z[0], z[1]))
+            out.append("  %-28s %10.5g %10.5g  from %s" % (
+                nm, z[0], z[1], self.stack_src.get(nm, "; z= stack")))
         if self.ground_z_raw is not None:
             out.append("  ground plane at z = %g" % self.ground_z())
         out.append("")
+        out += self.z_check_lines()
         out.append("STRUCTURE LAYER IDS (drawn as: plotLayer > capLayer > "
                    "ID, the first with a stack z)")
         out.append("  %-6s %-24s %-14s %-6s %-6s %7s  %s" % (
@@ -237,6 +250,44 @@ class Structure(object):
                     "; ".join(why)))
         else:
             out.append("every layer with shapes has a z")
+        return out
+
+    def z_check_lines(self):
+        """The z of the layer lines against the '; z=' stack."""
+        if not self.layer_line_z and not self.z_line_notes:
+            return ["STACK Z CHECK: no z on the layer lines (layer NAME z0 "
+                    "z1 ID=...); the '; z=' stack is used", ""]
+        out = ["STACK Z CHECK: z on the layer lines (layer NAME z0 z1 "
+               "ID=...) against the '; z=' stack, in file units; the "
+               "layer line is used",
+               "  %-28s %-22s %-22s  %s" % ("layer", "layer line",
+                                            "; z= stack", "check")]
+
+        def zt(z):
+            return "-" if z is None else "%.6g .. %.6g" % z
+        order = {"MISMATCH": 0, "layer line only": 1, "; z= only": 2,
+                 "same": 3}
+        bad = []
+        for nm, lz, sz, status in sorted(
+                self.z_compare, key=lambda r: (order.get(r[3], 9),
+                                              r[0].lower())):
+            text = status
+            if status == "MISMATCH":
+                text += " (bottom %+.6g, top %+.6g)" % (
+                    lz[0] - sz[0], lz[1] - sz[1])
+                bad.append("%s (layer line %s, ; z= %s)" % (nm, zt(lz),
+                                                           zt(sz)))
+            out.append("  %-28s %-22s %-22s  %s" % (nm, zt(lz), zt(sz),
+                                                    text))
+        for n in self.z_line_notes:
+            out.append("CHECK: " + n)
+        if bad:
+            out.append("WARNING: layer line z differs from the '; z=' "
+                       "stack (the layer line is used): " + ", ".join(bad))
+        else:
+            out.append("layer line z and '; z=' stack agree where both "
+                       "are given")
+        out.append("")
         return out
 
     def tag_nets(self):
@@ -657,6 +708,14 @@ def read_structure(path):
                             lid = int(m.group(3))
                             st.layer_name[lid] = m.group(2)
                             st.layer_kind[lid] = m.group(1)
+                            zz = _line_z(s[m.end(2):])
+                            if zz is not None and len(zz) == 2:
+                                st.layer_line_z[lid] = zz
+                            elif zz is not None:
+                                st.z_line_notes.append(
+                                    "line %d, layer %s: one number after "
+                                    "the name (z bottom and z top "
+                                    "expected); ignored" % (no, m.group(2)))
                             for rx, dst in ((_PLOT_RE, st.layer_plot),
                                             (_CAP_RE, st.layer_cap)):
                                 mm = rx.search(s)
@@ -730,7 +789,10 @@ def read_structure(path):
                            % (path, ", ".join(
                                "%s (%d)" % kv for kv in
                                sorted(st.unknown_headers.items()))))
-    st.stack = dict((k, (v[0], v[1])) for k, v in slabs.items())
+    st.stack_comment = dict((k, (v[0], v[1])) for k, v in slabs.items())
+    st.stack = dict(st.stack_comment)
+    st.stack_src = dict((k, "; z= stack") for k in st.stack)
+    _merge_line_z(st)
     st._ci = dict((k.lower(), v) for k, v in st.stack.items())
     st.b_lid = np.asarray(b_lid, dtype=np.int64)
     st.b_tag = np.asarray(b_tag, dtype=np.int64)
@@ -769,6 +831,80 @@ def read_structure(path):
     if alias:
         st.notes.append("layers drawn as another layer: " + ", ".join(alias))
     return st
+
+
+def _line_z(text):
+    """z bottom, z top from the two numbers right after the name on a
+    layer line; (z,) for a single number; None for none."""
+    vals = []
+    for w in text.split()[:2]:
+        try:
+            v = float(w)
+        except ValueError:
+            break
+        if math.isnan(v) or math.isinf(v):
+            break
+        vals.append(v)
+    if len(vals) == 2:
+        return (min(vals), max(vals))
+    return tuple(vals) if vals else None
+
+
+def _zsame(a, b):
+    tol = _Z_TOL * max(1.0, abs(a[0]), abs(a[1]))
+    return abs(a[0] - b[0]) <= tol and abs(a[1] - b[1]) <= tol
+
+
+def _merge_line_z(st):
+    """The z of the layer lines replaces the '; z=' stack z of the same
+    name (case-insensitive); both are compared in st.z_compare."""
+    by_name = {}
+    for lid in sorted(st.layer_line_z):
+        nm = st.layer_name[lid]
+        z = st.layer_line_z[lid]
+        old = by_name.get(nm)
+        if old is None:
+            by_name[nm] = (lid, z)
+        elif not _zsame(old[1], z):
+            st.z_line_notes.append(
+                "layer %s: ID %d has z %g .. %g, ID %d has %g .. %g; the "
+                "first is used" % (nm, old[0], old[1][0], old[1][1], lid,
+                                   z[0], z[1]))
+    ci = dict((k.lower(), k) for k in st.stack_comment)
+    done = set()
+    bad = []
+    for nm, (lid, z) in by_name.items():
+        key = ci.get(nm.lower())
+        sz = st.stack_comment.get(key) if key is not None else None
+        if sz is None:
+            status = "layer line only"
+        elif _zsame(sz, z):
+            status = "same"
+        else:
+            status = "MISMATCH"
+            bad.append(nm)
+        st.z_compare.append((nm, z, sz, status))
+        if key is not None:
+            done.add(key)
+            if key != nm:
+                del st.stack[key]
+                st.stack_src.pop(key, None)
+        if nm not in st.stack:
+            st.stack_order.append(nm)
+        st.stack[nm] = z
+        st.stack_src[nm] = "layer line"
+    if by_name:
+        for k, sz in st.stack_comment.items():
+            if k not in done:
+                st.z_compare.append((k, None, sz, "; z= only"))
+    if bad:
+        st.warnings.append(
+            "stack z: the z on the layer line of %d layer(s) differs from "
+            "the '; z=' stack; the layer line is used (see "
+            "layers_debug.txt): %s" % (len(bad), ", ".join(sorted(bad))))
+    if by_name:
+        st.notes.append("stack z from the layer lines for %d layer(s)" %
+                        len(by_name))
 
 
 def auto_xy_scale(st, net_extent):
