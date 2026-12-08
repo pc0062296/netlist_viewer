@@ -1077,13 +1077,18 @@ process/      one design in two processes (compare_process.toml)
   netlist_viewer compare version/compare_version.toml -o version_out
   netlist_viewer compare process/compare_process.toml -o process_out
 
-What to look at (Compare tab):
-- the index tables: base against the others, value, difference, %
-  (one net or all nets; absolute, share of the total or per um)
-- why the delay changed: the waterfall from the base to another netlist
-  by cap group / layer pair and by resistor layer, and the rest
-- the nets table and scatter, the sinks of one net (version mode)
-- matching (nets missing in a netlist) and the settings that differ
+What to look at (Compare tab, top to bottom):
+- the tiles: T, Ctot and Reff of the base, the others in %
+- capacitance share: one pie per netlist (cap group / layer pair, layer,
+  or ground / coupling)
+- the compact capacitance, resistance and delay tables: base, other,
+  difference, % (switch "chart" on for bars of the values)
+- delay sensitivity: elasticity per cap group / layer pair, C layer or
+  R layer, one bar per netlist; type a % in the What-if beside it (for
+  every netlist or one) and see T of every netlist change
+- Details (click to open): why the delay changed (waterfall), every table
+  and row, values, the nets table and scatter or the sinks of one net,
+  matching (nets missing in a netlist) and the settings that differ
 - Groups tab: the rules of each netlist (n2 has its own)
 """
 

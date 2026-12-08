@@ -310,3 +310,35 @@ table.t td.big { font-weight: 700; }
 .grid2.flush { padding: 0; }
 .tblwrap.free { max-height: none; }
 .card .ctitle select { font-weight: 600; }
+.ctitle.hd { display: flex; align-items: center; gap: 10px; }
+.ctitle.hd > span { flex: 1; }
+label.tog { font-weight: 400; color: var(--text-secondary); cursor: pointer;
+  user-select: none; white-space: nowrap; }
+.ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+  color: var(--text-secondary); margin: 4px 0 8px; }
+.cx:empty { display: none; }
+.cx { margin-top: 10px; border-top: 1px solid var(--grid); padding-top: 8px; }
+.minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  gap: 10px 16px; }
+.minis .mtitle { color: var(--text-secondary); font-weight: 600; margin-top: 4px; }
+.plot.sm { height: 250px; }
+.wigrid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(340px, 2fr);
+  gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .wigrid { grid-template-columns: 1fr; } }
+.ghead.sp { margin-top: 14px; }
+.dhead { margin: 20px 14px 0; font-weight: 600; color: var(--text-secondary);
+  text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; }
+details.cmpd > summary { cursor: pointer; font-weight: 600; list-style: none; }
+details.cmpd > summary::-webkit-details-marker { display: none; }
+details.cmpd > summary::before { content: "+"; display: inline-block; width: 14px;
+  color: var(--text-secondary); }
+details.cmpd[open] > summary::before { content: "-"; }
+details.cmpd[open] > summary { margin-bottom: 8px; }
+.tile .v small { font-size: 12px; font-weight: 400; color: var(--text-secondary); }
+table.wt th i.dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px;
+  margin-right: 4px; }
+.wigrid.one { grid-template-columns: 1fr; }
+.wigrid.one .wipanel { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 4px 24px; align-items: start; }
+.wigrid.one .wipanel > .ctl, .wigrid.one .wipanel > .hint { grid-column: 1 / -1; }
+#cm-wi-in td.l { white-space: nowrap; }

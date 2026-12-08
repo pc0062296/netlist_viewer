@@ -254,7 +254,18 @@ pin_map = ['X(\w+)  \1']   # the same for instance:pin of the sinks
   structure and no ground plane from the stack for that netlist (set
   `ground_layers` or `ground_z`; the comparison warns when the ground
   layers differ).  `--no-3d` leaves the 3D data out (smaller page).
-* **Tables** (Compare tab, `compare_tables.csv`): delay, capacitance
+* **Compare tab, basic first**: a tile per netlist (T, Ctot, Reff), the
+  capacitance share of every netlist as pies side by side (by cap group /
+  layer pair, by layer, or ground / coupling), compact tables of the
+  capacitance, the resistance and the delay (a chart of the values, one
+  bar per netlist, can be switched on), and the delay sensitivity: bars of
+  the elasticity per knob (C of a cap group / layer pair, C of a layer, R
+  of a layer), one bar per netlist, with a What-if beside it (a % per
+  knob for every netlist or one; T recomputed from the delay split, exact
+  for C and for R on nets without loops).  The rest is in Details, drawn
+  when opened: why the delay changed, all tables, values, nets / sinks,
+  matching and settings.
+* **Tables** (Details "All indices", `compare_tables.csv`): delay, capacitance
   (total, cap groups, layers, layer pairs), resistance (Reff, Reff /
   R sum / R per um / R per via / length / vias by layer), delay by layer,
   sensitivity (elasticities) and net size; for one net or all nets found

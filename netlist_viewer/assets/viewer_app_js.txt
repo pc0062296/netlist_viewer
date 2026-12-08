@@ -3886,6 +3886,24 @@
       var C = DATA.compare, j = net === undefined || net === null ? -1 : C.nets.indexOf(net);
       return cmpTables(scope || "all", j, sel || "slowest", how || "auto", C.base).rows;
     },
+    // the What-if of the Compare tab: w = {key, layer, r: {name: factor},
+    // allR, allC, to}; per netlist [T, What-if T, nets] summed over the nets
+    cmpNetSizes: function () {
+      var C = DATA.compare;
+      return { nets: C.nets, rows: C.net_rows.map(function (r) { return r[0]; }),
+        m: C.recs.map(function (rr) { return rr.map(function (r) { return r ? r.m : null; }); }) };
+    },
+    cmpWhatif: function (w, scope, net) {
+      var C = DATA.compare, keep = CP.wi, n = C.labels.length, order = [C.base], i;
+      for (i = 0; i < n; i++) { if (i !== C.base) { order.push(i); } }
+      var V = { C: C, base: C.base, order: order, scope: scope || "all", j: net ? C.nets.indexOf(net) : -1 };
+      CP.wi = cmpWiNew();
+      ["key", "layer", "r"].forEach(function (k) { Object.keys(w[k] || {}).forEach(function (x) { CP.wi[k]["#" + x] = w[k][x]; }); });
+      CP.wi.allR = w.allR || 1; CP.wi.allC = w.allC || 1; CP.wi.to = w.to === undefined ? -1 : w.to;
+      var out = cmpSensData(V).map(function (s, q) { return [s.T, cmpWiT(s, q), s.n]; });
+      CP.wi = keep;
+      return out;
+    },
     cmpAttrib: function (net, other) {
       var C = DATA.compare, j = C.nets.indexOf(net);
       return cmpAttrib(C.recs[C.base][j], DATA.datasets[C.base], C.recs[other][j], DATA.datasets[other], "slowest");
@@ -4460,7 +4478,8 @@
   // the nets and the sinks.  The rows follow compare.py (net_rows,
   // aggregate, tables, attribution) with the merged layers and cap groups
   // of every dataset as set on the Groups tab.
-  var CP = { init: false, base: 0, scope: "all", net: -1, sel: "slowest", how: "auto", norm: "abs", rows: 0, vs: -1, vsec: "" };
+  var CP = { init: false, base: 0, scope: "all", net: -1, sel: "slowest", how: "auto", norm: "abs", rows: 0, vs: -1, vsec: "",
+    pieBy: "key", ch: { cap: false, res: false, del: true }, knob: "key", sy: "el", wi: cmpWiNew(), relch: false, open: {} };
   var CMP_TABLES = [["delay", "Delay", "ps"], ["cap", "Capacitance", "fF"], ["res", "Resistance", ""],
     ["tdel", "Delay by layer (split of the Elmore delay)", "ps"],
     ["sens", "Sensitivity (elasticity of the Elmore delay: % per +1%)", ""], ["net", "Net size", ""]];
@@ -4788,9 +4807,7 @@
     $("cm-scope").addEventListener("change", function () { CP.scope = this.value; renderCompare(); });
     $("cm-net").addEventListener("change", function () { CP.net = +this.value; CP.scope = "net"; $("cm-scope").value = "net"; renderCompare(); });
     $("cm-arc").addEventListener("change", function () { CP.sel = this.value; fillCmpNets(); renderCompare(); });
-    $("cm-how").addEventListener("change", function () { CP.how = this.value; renderCompare(); });
     $("cm-norm").addEventListener("change", function () { CP.norm = this.value; renderCompare(); });
-    $("cm-rows").addEventListener("change", function () { CP.rows = +this.value; renderCompare(); });
     fillCmpNets();
     CP.init = true;
   }
@@ -4815,82 +4832,512 @@
     if (CP.net < 0 && items.length) { CP.net = +items[0][0]; }
     opt($("cm-net"), items, CP.net);
   }
+  // The main view, basic first: tiles, the capacitance share of every
+  // netlist, compact capacitance, resistance and delay tables (charts on
+  // request), the delay sensitivity with a What-if beside it.  Everything
+  // else in collapsed details, drawn when opened.
+  var CMP_HOWS = [["auto", "sum (C, R sums, sizes) / mean (delay, Reff, elasticity)"], ["sum", "sum"], ["mean", "mean"],
+    ["median", "median"], ["max", "max"]];
+  var CMP_KNOBS = [["key", "C of cap groups / layer pairs"], ["layer", "C of layers (half rule)"], ["r", "R of layers"]];
+  function cmpWiNew() { return { key: {}, layer: {}, r: {}, allR: 1, allC: 1, to: -1 }; }
+  function cmpSelHtml(id, items, v) {
+    return "<select id=\"" + id + "\">" + items.map(function (it) {
+      return "<option value=\"" + esc(it[0]) + "\"" + (String(it[0]) === String(v) ? " selected" : "") + ">" + esc(it[1]) + "</option>";
+    }).join("") + "</select>";
+  }
+  function cmpTog(id, on, text) {
+    return "<label class=\"tog\"><input type=\"checkbox\" id=\"" + id + "\"" + (on ? " checked" : "") + "> " + esc(text) + "</label>";
+  }
+  function cmpLegend(V) {
+    return "<div class=\"swl\">" + V.order.map(function (i) {
+      return "<span class=\"sw\"><i style=\"background:" + cmpCol(i) + "\"></i>" + esc(V.C.labels[i]) + (i === V.base ? " (base)" : "") + "</span>";
+    }).join("") + "</div>";
+  }
+  function cmpScopeText(V) {
+    return V.scope === "net" ? "Net " + V.C.nets[V.j] : V.TB.nets + " nets found in every netlist";
+  }
   function renderCompare() {
     var C = DATA.compare;
     if (!C) { return; }
     if (!CP.init) { initCompare(); }
-    var n = C.labels.length, base = CP.base, others = [], i;
-    for (i = 0; i < n; i++) { if (i !== base) { others.push(i); } }
+    var n = C.labels.length, base = CP.base, others = [], order = [base], i;
+    for (i = 0; i < n; i++) { if (i !== base) { others.push(i); order.push(i); } }
     if (CP.vs < 0 || CP.vs === base) { CP.vs = others[0]; }
     var scope = CP.scope, j = CP.net;
     if (scope === "net" && j < 0) { scope = "all"; }
     var TB = cmpTables(scope, j, CP.sel, CP.how, base);
-    var rows = cmpNormalize(TB.rows, TB.per, CP.norm);
-    // tiles: the main rows per other netlist
-    var tiles = "", pick = function (t, s, k) { return TB.rows.filter(function (r) { return r[0] === t && r[1] === s && r[2] === k; })[0]; };
-    var what = scope === "net" ? "net " + C.nets[j] : TB.nets + " nets in every netlist";
-    tiles += tile(what, (C.mode === "process" ? "processes" : "versions") + ", base " + C.labels[base]);
-    others.forEach(function (o) {
-      var parts = [["delay", "", "Elmore delay", "T"], ["cap", "total", "Ctotal", "Ctot"], ["res", "Reff (ohm)", "Reff", "Reff"]].map(function (q) {
-        var r = pick(q[0], q[1], q[2]);
-        return r ? q[3] + " " + fmtRel(cmpRel(r[4][base], r[4][o])) + "%" : null;
-      }).filter(function (x) { return x; });
-      tiles += "<div class=\"tile\"><div class=\"v\"><i class=\"dot\" style=\"background:" + cmpCol(o) + "\"></i>" + esc(C.labels[o]) +
+    var V = { C: C, base: base, others: others, order: order, scope: scope, j: j, TB: TB,
+      rows: cmpNormalize(TB.rows, TB.per, CP.norm) };
+    V.sens = cmpSensData(V);
+    $("cm-tiles").innerHTML = cmpTiles(V);
+    var h = "", over = scope === "all" ? (CP.how === "auto" ? "" : "  Over the nets: " + CP.how + ".") : "";
+    // 1. capacitance shares
+    h += "<div class=\"card\" id=\"cm-c-pie\"><div class=\"ctitle\">Capacitance share by " +
+      cmpSelHtml("cm-pie-by", [["key", "cap group / layer pair"], ["layer", "layer (half rule)"], ["kind", "ground / coupling"]], CP.pieBy) +
+      " " + qm("compare") + "</div><div class=\"csub\">" + esc(cmpScopeText(V) + (scope === "all" ? ", capacitance summed over the nets" : "") +
+      ".  One pie per netlist (total in the middle); a name has the same colour in every pie.") + "</div>" +
+      "<div id=\"cm-pies-l\" class=\"swl\"></div><div id=\"cm-pies\" class=\"plot\"></div></div>";
+    // 2.-4. compact tables
+    var subs = {
+      cap: (scope === "all" ? "Sum over the nets.  " : "") + "Cap groups and the layer pairs in no group: the largest of the base first, the rest summed in other.",
+      res: "Reff: driver to the compared sink" + (scope === "all" ? " (mean over the nets)" : "") +
+        ".  R per um and per via: R sum / wire length or via count of the layer.",
+      del: "Arc: " + (CP.sel === "slowest" ? "the slowest transition of the base" : CP.sel) + "; the sink of the base in every netlist" +
+        (scope === "all" ? "; mean over the nets" : "") + "." };
+    var comp = {};
+    [["cap", "Capacitance", "chart"], ["res", "Resistance", "chart"], ["del", "Delay", "sensitivity chart and What-if"]].forEach(function (c) {
+      var rs = comp[c[0]] = cmpCompact(V, c[0]);
+      h += "<div class=\"card\" id=\"cm-c-" + c[0] + "\"><div class=\"ctitle hd\"><span>" + esc(c[1]) + "</span>" + cmpTog("cm-tg-" + c[0], CP.ch[c[0]], c[2]) +
+        "</div><div class=\"csub\">" + esc(subs[c[0]] + over) + "</div>" +
+        "<div class=\"tblwrap free\">" + (rs.length ? cmpTableHtml(rs, base, others) : "<p class=\"note\">no rows</p>") + "</div>" +
+        "<div id=\"cm-cx-" + c[0] + "\" class=\"cx\"></div></div>";
+    });
+    // 5. details
+    var nwarn = C.labels.filter(function (l, q) { return C.unmatched[q].length || C.extra[q].length; }).length +
+      (C.dups || []).length + (C.checks || []).filter(function (c) { return c.indexOf("info:") !== 0; }).length;
+    var D = [["wf", "Why the delay changed: the change split onto layers and cap groups"],
+      ["all", "All indices: every table, every row"],
+      ["vals", "Values of every netlist: one section as bars"],
+      scope === "all" ? ["nets", "Nets: delay of every net, largest change first"] : ["sinks", "Sinks of the arc"],
+      ["info", "Netlists, matching and settings" + (nwarn ? " (" + nwarn + " to check)" : "")]];
+    h += "<div class=\"dhead\">Details</div>" + D.map(function (x) {
+      return "<details class=\"card cmpd\" data-k=\"" + x[0] + "\"" + (CP.open[x[0]] ? " open" : "") + "><summary>" + esc(x[1]) +
+        "</summary><div id=\"cm-d-" + x[0] + "\"></div></details>";
+    }).join("");
+    $("cm-body").innerHTML = h;
+    $("cm-pie-by").addEventListener("change", function () { CP.pieBy = this.value; cmpPies(V); });
+    cmpPies(V);
+    ["cap", "res", "del"].forEach(function (k) {
+      $("cm-tg-" + k).addEventListener("change", function () { CP.ch[k] = this.checked; cmpChart(V, k, comp[k]); });
+      cmpChart(V, k, comp[k]);
+    });
+    document.querySelectorAll("#cm-body details.cmpd").forEach(function (el) {
+      var k = el.dataset.k;
+      el.addEventListener("toggle", function () {
+        CP.open[k] = el.open;
+        if (el.open && !el.dataset.done) { el.dataset.done = "1"; cmpDetail(V, k); }
+      });
+      if (el.open) { el.dataset.done = "1"; cmpDetail(V, k); }
+    });
+  }
+  // one tile per netlist: the base with its values, the others relative
+  function cmpTiles(V) {
+    var C = V.C, b = V.base, mean = V.scope === "all" ? " (mean)" : "";
+    var get = function (t, s, k) { var r = V.TB.rows.filter(function (x) { return x[0] === t && x[1] === s && x[2] === k; })[0]; return r ? r[4] : null; };
+    var Q = [[get("delay", "", "Elmore delay"), "T", "ps"], [get("cap", "total", "Ctotal"), "Ctot", "fF"], [get("res", "Reff (ohm)", "Reff"), "Reff", "ohm"]];
+    var h = tile(cmpScopeText(V), (C.mode === "process" ? "processes" : "versions") + "; T and Reff" +
+      (V.scope === "all" ? ": mean over the nets, Ctot: sum" : ""));
+    V.order.forEach(function (i) {
+      var parts = Q.filter(function (q) { return q[0]; }).map(function (q) {
+        return i === b ? q[1] + " " + fmt(q[0][i], 4) + " " + q[2] : q[1] + " " + fmtRel(cmpRel(q[0][b], q[0][i])) + "%";
+      });
+      h += "<div class=\"tile\"><div class=\"v\"><i class=\"dot\" style=\"background:" + cmpCol(i) + "\"></i>" + esc(C.labels[i]) +
+        (i === b ? " <small>base" + esc(mean) + "</small>" : " <small>vs " + esc(C.labels[b]) + "</small>") +
         "</div><div class=\"k\">" + esc(parts.join(", ")) + "</div></div>";
     });
-    $("cm-tiles").innerHTML = tiles;
-    var h = "";
-    // waterfall
-    h += "<div class=\"card\"><div class=\"ctitle\">Why the delay changed: " + esc(C.labels[base]) + " to " +
-      "<select id=\"cm-vs\">" + others.map(function (o) { return "<option value=\"" + o + "\"" + (o === CP.vs ? " selected" : "") + ">" + esc(C.labels[o]) + "</option>"; }).join("") +
-      "</select> " + qm("compare") + "</div><div class=\"csub\" id=\"cm-wf-sub\"></div>" +
-      "<div class=\"grid2 flush\"><div id=\"cm-wf\" class=\"plot\"></div><div id=\"cm-wf-t\" class=\"tblwrap\"></div></div></div>";
-    // index tables
-    var thr = CP.rows;
-    CMP_TABLES.forEach(function (tt) {
-      var rs = rows.filter(function (r) { return r[0] === tt[0]; });
-      if (thr > 0) {
-        rs = rs.filter(function (r) {
-          return others.some(function (o) {
-            var x = cmpRel(r[4][base], r[4][o]);
-            return x === null ? (r[4][base] || 0) !== (r[4][o] || 0) : Math.abs(x) >= thr;
+    return h;
+  }
+  // capacitance of netlist i by cap key, layer (half rule) or kind
+  function cmpCapSplit(V, i, by) {
+    var C = V.C, d = DATA.datasets[i], G = grp(d), acc = {};
+    var add = function (k, v) { acc["#" + k] = (acc["#" + k] || 0) + v; };
+    (V.scope === "net" ? [V.j] : cmpMatched()).forEach(function (k) {
+      var rec = C.recs[i][k];
+      if (!rec) { return; }
+      if (by === "kind") {
+        add("ground", rec.c[0] || 0); add("coupling to signal nets", rec.c[1] || 0); add("coupling to power nets", rec.c[2] || 0);
+        return;
+      }
+      rec.cp.forEach(function (p) {
+        if (by === "layer") {
+          var o = {};
+          splitPair(G, p[0], p[1], o);
+          Object.keys(o).forEach(function (q) { add(q, o[q]); });
+        } else { add(pairLabel(G, p[0]), p[1]); }
+      });
+    });
+    return acc;
+  }
+  // keys of {"#key": value} per netlist: the largest of the base first, then
+  // the keys only in other netlists (largest first)
+  function cmpKeyOrder(V, per) {
+    var keys = [], seen = {}, pb = per[V.base];
+    V.order.forEach(function (i) { Object.keys(per[i]).forEach(function (k) { if (!seen[k]) { seen[k] = 1; keys.push(k); } }); });
+    var mx = function (k) { return Math.max.apply(null, V.order.map(function (i) { return Math.abs(per[i][k] || 0); })); };
+    keys.sort(function (a, b) {
+      var x = pb[a] !== undefined, y = pb[b] !== undefined;
+      if (x !== y) { return x ? -1 : 1; }
+      return (x ? Math.abs(pb[b]) - Math.abs(pb[a]) : mx(b) - mx(a)) || (a < b ? -1 : 1);
+    });
+    return keys;
+  }
+  function cmpPies(V) {
+    var C = V.C, by = CP.pieBy, per = {}, nq = V.order.length;
+    V.order.forEach(function (i) { per[i] = cmpCapSplit(V, i, by); });
+    var keys = cmpKeyOrder(V, per).filter(function (k) { return V.order.some(function (i) { return per[i][k]; }); });
+    var keep = keys.length > 8 ? keys.slice(0, 7) : keys, rest = keys.slice(keep.length);
+    // colours: the colour of the name on the other tabs (base netlist),
+    // else the next free colour of the palette
+    var dB = DATA.datasets[V.base], col = {}, used = {}, grey = greyHex();
+    keep.forEach(function (k) {
+      var nm = k.slice(1), c = by === "layer" ? layerHex(dB, nm) : by === "key" ? pairHex(dB, nm) : null;
+      if (c && c !== grey && !used[c.toLowerCase()]) { col[k] = c; used[c.toLowerCase()] = 1; }
+    });
+    var fp = freePal().filter(function (c) { return !used[c.toLowerCase()]; }), q = 0;
+    keep.forEach(function (k) { if (!col[k]) { col[k] = q < fp.length ? fp[q++] : grey; } });
+    var labs = keep.map(function (k) { return k.slice(1); }), cols = keep.map(function (k) { return col[k]; });
+    if (rest.length) { labs.push("other (" + rest.length + ")"); cols.push(cssv("--neutral")); }
+    $("cm-pies-l").innerHTML = labs.map(function (l, x) { return "<span class=\"sw\"><i style=\"background:" + cols[x] + "\"></i>" + esc(l) + "</span>"; }).join("");
+    var w = 1 / nq, gap = Math.min(0.03, 0.12 * w);
+    var traces = V.order.map(function (i, x) {
+      var acc = per[i], vals = keep.map(function (k) { return acc[k] || 0; }), tot = 0;
+      if (rest.length) { vals.push(rest.reduce(function (s, k) { return s + (acc[k] || 0); }, 0)); }
+      vals.forEach(function (v) { tot += v; });
+      return { type: "pie", labels: labs, values: vals, sort: false, direction: "clockwise", rotation: 0, hole: 0.52,
+        domain: { x: [x * w + gap, (x + 1) * w - gap], y: [0, 1] },
+        marker: { colors: cols, line: { color: cssv("--surface-1"), width: 2 } },
+        text: vals.map(function (v) { return tot > 0 && v / tot >= 0.04 ? pct(v / tot) : ""; }), textinfo: "text",
+        textposition: "inside", insidetextorientation: "horizontal",
+        title: { text: C.labels[i] + (i === V.base ? " (base)" : "") + "<br>" + fmt(tot, 4) + " fF", position: "middle center",
+          font: { size: 12, color: cssv("--text-primary") } },
+        hovertemplate: C.labels[i] + ": %{label}<br>%{value:.4g} fF, %{percent}<extra></extra>" };
+    });
+    $("cm-pies").style.height = (nq > 3 ? 260 : 300) + "px";
+    Plotly.newPlot("cm-pies", traces, baseLayout({ margin: { l: 4, r: 4, t: 4, b: 4 }, showlegend: false }), PCFG);
+  }
+  // the rows of a compact table: [t, title, key, kind, vals, unit]
+  function cmpCompact(V, kind) {
+    var out = [], b = V.base;
+    function sec(t, s) { return V.rows.filter(function (r) { return r[0] === t && r[1] === s; }); }
+    function title(s) { return s.replace(/ \([^)]*\)$/, ""); }
+    function nz(r) { return r[4].some(function (v) { return v; }); }
+    function put(rs, s, nmax, sum) {
+      var per = {}, byKey = {};
+      V.order.forEach(function (i) { per[i] = {}; });
+      rs.forEach(function (r) {
+        byKey["#" + r[2]] = r;
+        V.order.forEach(function (i) { if (r[4][i] !== null) { per[i]["#" + r[2]] = r[4][i]; } });
+      });
+      var keys = cmpKeyOrder(V, per), keep = nmax ? keys.slice(0, nmax) : keys, rest = keys.slice(keep.length);
+      keep.forEach(function (k) { var r = byKey[k]; out.push([r[0], title(s), r[2], r[3], r[4], r[5]]); });
+      if (rest.length && sum) {
+        out.push([rs[0][0], title(s), "other (" + rest.length + ")", "ext", V.C.labels.map(function (l, i) {
+          var t = null;
+          rest.forEach(function (k) { var v = byKey[k][4][i]; if (v !== null) { t = (t || 0) + v; } });
+          return t;
+        }), rs[0][5]]);
+      }
+    }
+    if (kind === "cap") {
+      var tot = sec("cap", "total").filter(function (r) { return r[2] !== "coupling to power nets" || nz(r); });
+      tot.forEach(function (r) { out.push([r[0], "total", r[2], r[3], r[4], r[5]]); });
+      var ks = sec("cap", "layer pairs (cap groups whole)");
+      if (ks.length) { put(ks, "cap groups / layer pairs", 10, true); }
+    } else if (kind === "res") {
+      sec("res", "Reff (ohm)").forEach(function (r) { out.push([r[0], "Reff", r[2], r[3], r[4], r[5]]); });
+      [["Reff by layer (ohm)", true], ["R per length (ohm/um)", false], ["R per via (ohm)", false]].forEach(function (x) {
+        var rs = sec("res", x[0]);
+        if (rs.length) { put(rs, x[0], 10, x[1]); }
+      });
+    } else {
+      var dl = sec("delay", ""), get = function (k) { return dl.filter(function (r) { return r[2] === k; })[0]; };
+      var T = get("Elmore delay"), own = get("Elmore delay, own slowest sink"), ld = get("driver load term");
+      var lab = V.scope === "all" ? "Elmore delay of the compared sink" : "net " + V.C.nets[V.j];
+      var rows = [T, get("D2M")];
+      if (own && T && own[4].some(function (v, i) { return v !== null && T[4][i] !== null && Math.abs(v - T[4][i]) > 1e-9 * Math.abs(v); })) { rows.push(own); }
+      if (ld && nz(ld)) { rows.push(ld, get("Elmore + load")); }
+      rows.forEach(function (r) { if (r) { out.push([r[0], lab, r[2], r[3], r[4], r[5]]); } });
+    }
+    return out;
+  }
+  // the chart of a compact table: grouped bars, one bar per netlist; one
+  // small chart per section (own unit)
+  function cmpChart(V, kind, rs) {
+    var el = $("cm-cx-" + kind);
+    if (!CP.ch[kind]) { el.innerHTML = ""; return; }
+    if (kind === "del") { cmpDelayBlock(V); return; }
+    var secs = [], by = {};
+    rs.forEach(function (r) {
+      if (r[2] === "coupling share (%)") { return; }
+      if (!by[r[1]]) { by[r[1]] = []; secs.push(r[1]); }
+      by[r[1]].push(r);
+    });
+    // a one-row section joins the next one of the same unit (Reff and
+    // Reff by layer)
+    for (var q = secs.length - 2; q >= 0; q--) {
+      var a = by[secs[q]], b2 = by[secs[q + 1]];
+      if (a.length === 1 && a[0][5] === b2[0][5]) {
+        var nm = secs[q] + " and " + secs[q + 1];
+        by[nm] = a.concat(b2);
+        secs.splice(q, 2, nm);
+      }
+    }
+    el.innerHTML = cmpLegend(V) + "<div class=\"minis\">" + secs.map(function (s, q) {
+      var u = by[s][0][5];
+      return "<div><div class=\"mtitle\">" + esc(s + (u ? " [" + u + "]" : "")) + "</div><div id=\"cm-m-" + kind + q + "\" class=\"plot sm\"></div></div>";
+    }).join("") + "</div>";
+    secs.forEach(function (s, q) {
+      var r0 = by[s];
+      cmpBars("cm-m-" + kind + q, V, r0.map(function (r) { return r[2]; }), r0.map(function (r) { return r[4]; }), r0[0][5], r0[0][5]);
+    });
+  }
+  // vertical grouped bars: cats x netlists, vals[cat][dataset]
+  function cmpBars(id, V, cats, vals, ytitle, unit, height, tip) {
+    var C = V.C, b = V.base;
+    var traces = V.order.map(function (i) {
+      return { type: "bar", name: C.labels[i], x: cats, y: vals.map(function (v) { return v[i]; }),
+        marker: { color: cmpCol(i), line: { color: cssv("--surface-1"), width: 1 } },
+        hovertext: cats.map(function (c, q) {
+          if (tip) { return tip(i, q); }
+          var v = vals[q][i], x = vals[q][b];
+          return C.labels[i] + ": " + c + "<br>" + fmt(v, 4) + (unit ? " " + unit : "") +
+            (i !== b && v !== null && x ? "<br>" + fmtRel(cmpRel(x, v)) + "% vs " + C.labels[b] : "");
+        }), hoverinfo: "text" };
+    });
+    $(id).style.height = (height || 250) + "px";
+    Plotly.newPlot(id, traces, baseLayout({ barmode: "group", bargap: 0.28, bargroupgap: 0.06,
+      margin: { l: 60, r: 10, t: 8, b: 40 },
+      xaxis: { type: "category", tickangle: cats.length > 5 ? -30 : 0 },
+      yaxis: { title: { text: ytitle || "" }, zeroline: true } }), PCFG);
+  }
+
+  // ---- delay sensitivity and What-if of the Compare tab
+  // The delay split of the nets with it in every netlist: per netlist the
+  // parts M summed over the nets by [R layer, cap key, own layer, other
+  // layer ("" for ground / unknown)], the summed Elmore delay T and the
+  // count of nets.  The arc and sink of the base in every netlist.
+  function cmpSensData(V) {
+    var C = V.C, R = C.recs, b = V.base;
+    var list = (V.scope === "net" ? [V.j] : cmpMatched()).filter(function (k) {
+      return R.every(function (r) { var a = cmpPick(r[k], CP.sel, R[b][k]); return a && a.M; });
+    });
+    return C.labels.map(function (l, i) {
+      var d = DATA.datasets[i], G = grp(d), rcl = d.rclasses, acc = {}, keys = [], T = 0;
+      list.forEach(function (k) {
+        var a = cmpPick(R[i][k], CP.sel, R[b][k]);
+        T += a.T;
+        a.M.forEach(function (m) {
+          var o = gOwn(G, m[1]), t = gOth(G, m[1]);
+          var key = [dispOf(G, rcl[m[0]]), pairLabel(G, m[1]), G.disp[o], t < G.L ? G.disp[t] : ""].join("\n");
+          if (acc["#" + key] === undefined) { acc["#" + key] = 0; keys.push(key); }
+          acc["#" + key] += m[2];
+        });
+      });
+      return { T: T, n: list.length, parts: keys.map(function (k) { var p = k.split("\n"); p.push(acc["#" + k]); return p; }) };
+    });
+  }
+  // the What-if factor of a part [R layer, cap key, own layer, other layer]
+  // in netlist i: R of the layer x C of the cap key x C of the layers (two
+  // layers: the mean) x all R x all C
+  function cmpWiFac(i, p) {
+    var w = CP.wi;
+    if (w.to >= 0 && w.to !== i) { return 1; }
+    var f = function (o, k) { var v = o["#" + k]; return v === undefined ? 1 : v; };
+    var fl = p[3] ? 0.5 * (f(w.layer, p[2]) + f(w.layer, p[3])) : f(w.layer, p[2]);
+    return f(w.r, p[0]) * w.allR * f(w.key, p[1]) * fl * w.allC;
+  }
+  function cmpWiT(S, i) {
+    var t = S.T;
+    S.parts.forEach(function (p) { t += (cmpWiFac(i, p) - 1) * p[4]; });
+    return t;
+  }
+  // {"#knob": delay part} per netlist (index of the netlist); wi: with the
+  // What-if factors
+  function cmpKnobs(V, wi) {
+    var mode = CP.knob, per = {};
+    V.order.forEach(function (i) {
+      var acc = per[i] = {};
+      var add = function (k, v) { acc["#" + k] = (acc["#" + k] || 0) + v; };
+      V.sens[i].parts.forEach(function (p) {
+        var v = p[4] * (wi ? cmpWiFac(i, p) : 1);
+        if (mode === "r") { add(p[0], v); }
+        else if (mode === "key") { add(p[1], v); }
+        else if (!p[3] || p[3] === p[2]) { add(p[2], v); }
+        else { add(p[2], 0.5 * v); add(p[3], 0.5 * v); }
+      });
+    });
+    return { keys: cmpKeyOrder(V, per), per: per };
+  }
+  function cmpDelayBlock(V) {
+    var el = $("cm-cx-del"), C = V.C, S = V.sens;
+    if (!S[V.base].n) {
+      el.innerHTML = "<p class=\"note\">No delay split for " + (V.scope === "net" ? "this net" : "the nets") +
+        " in every netlist (a power net, no arc, or a net past compare_detail_nets).</p>";
+      return;
+    }
+    var w = CP.wi;
+    el.innerHTML = "<div class=\"ghead\">Delay sensitivity " + qm("compare") + "</div><div class=\"csub\">" +
+      esc("Elasticity: % change of the Elmore delay for +1% of the knob in that netlist" +
+        (V.scope === "all" ? " (delay summed over the " + S[V.base].n + " nets with the delay split in every netlist)" : "") +
+        ".  One bar per netlist.  What-if: type a % change; T is recomputed from the delay split of every netlist " +
+        "(exact for C; for R exact on nets without loops).") + "</div>" +
+      "<div class=\"ctl\"><label>Knobs " + cmpSelHtml("cm-knob", CMP_KNOBS, CP.knob) + "</label><label>Bars " +
+      cmpSelHtml("cm-sy", [["el", "elasticity (% of T per +1%)"], ["ps", "delay part (ps)"], ["wi", "delay part with the What-if (ps)"]], CP.sy) +
+      "</label></div>" + cmpLegend(V) +
+      // four or five netlists: the chart over the full width, the What-if below
+      "<div class=\"wigrid" + (V.order.length >= 4 ? " one" : "") + "\"><div id=\"cm-sens\" class=\"plot\"></div><div class=\"wipanel\">" +
+      "<div class=\"ctl\"><label>What-if for " + cmpSelHtml("cm-wi-to", [[-1, "every netlist"]].concat(V.order.map(function (i) { return [i, "only " + C.labels[i]]; })), w.to) +
+      "</label><label>all R % <input type=\"number\" class=\"num\" id=\"cm-wi-ar\" step=\"1\" min=\"-100\" value=\"" + pctOf(w.allR) + "\"></label>" +
+      "<label>all C % <input type=\"number\" class=\"num\" id=\"cm-wi-ac\" step=\"1\" min=\"-100\" value=\"" + pctOf(w.allC) + "\"></label>" +
+      "<button class=\"mini\" id=\"cm-wi-reset\">reset</button></div>" +
+      "<div id=\"cm-wi-in\" class=\"tblwrap\" style=\"max-height:250px\"></div>" +
+      "<div><div class=\"ghead sp\">Result</div><div id=\"cm-wi-res\" class=\"tblwrap\"></div></div><div class=\"hint\" id=\"cm-wi-act\"></div></div></div>";
+    $("cm-knob").addEventListener("change", function () { CP.knob = this.value; cmpSensChart(V); cmpWiInputs(V); });
+    $("cm-sy").addEventListener("change", function () { CP.sy = this.value; cmpSensChart(V); });
+    $("cm-wi-to").addEventListener("change", function () { CP.wi.to = +this.value; cmpWiChanged(V); });
+    [["cm-wi-ar", "allR"], ["cm-wi-ac", "allC"]].forEach(function (x) {
+      $(x[0]).addEventListener("input", function () {
+        var f = facOf(this.value);
+        this.classList.toggle("bad", f === null);
+        if (f === null) { return; }
+        CP.wi[x[1]] = f;
+        cmpWiChanged(V);
+      });
+    });
+    $("cm-wi-reset").addEventListener("click", function () { var to = CP.wi.to; CP.wi = cmpWiNew(); CP.wi.to = to; cmpDelayBlock(V); });
+    cmpSensChart(V);
+    cmpWiInputs(V);
+    cmpWiResults(V);
+  }
+  function cmpWiChanged(V) {
+    cmpWiResults(V);
+    if (CP.sy === "wi") { cmpSensChart(V); }
+  }
+  function cmpSensChart(V) {
+    var C = V.C, S = V.sens, y = CP.sy, K = cmpKnobs(V, y === "wi"), K0 = y === "wi" ? cmpKnobs(V, false) : K;
+    var keys = K0.keys.slice(0, 12), rest = K0.keys.slice(12);
+    var cats = keys.map(function (k) { return k.slice(1); });
+    if (rest.length) { cats.push("other (" + rest.length + ")"); }
+    function part(Kx, i, q) {
+      if (q < keys.length) { return Kx.per[i][keys[q]] || 0; }
+      return rest.reduce(function (s, k) { return s + (Kx.per[i][k] || 0); }, 0);
+    }
+    var conv = function (i, v) { return y === "el" ? (S[i].T ? v / S[i].T : null) : (S[i].n ? v / S[i].n : null); };
+    var vals = cats.map(function (c, q) { var o = {}; V.order.forEach(function (i) { o[i] = conv(i, part(K, i, q)); }); return o; });
+    var per = V.scope === "all" ? " per net (mean)" : "";
+    var tip = function (i, q) {
+      var p0 = part(K0, i, q), el = S[i].T ? p0 / S[i].T : null;
+      var s = C.labels[i] + ": " + (CP.knob === "r" ? "R of " : "C of ") + cats[q] + "<br>elasticity " + fmt(el, 3) +
+        ": +1% -> " + (el >= 0 ? "+" : "") + fmt(el, 3) + "% of T<br>delay part " + fmt(S[i].n ? p0 / S[i].n : null, 4) + " ps of T " +
+        fmt(S[i].n ? S[i].T / S[i].n : null, 4) + " ps" + per;
+      if (y === "wi") { s += "<br>with the What-if " + fmt(S[i].n ? part(K, i, q) / S[i].n : null, 4) + " ps"; }
+      return s;
+    };
+    var yt = y === "el" ? "elasticity (% of T per +1%)" : (y === "wi" ? "delay part, What-if (ps" : "delay part (ps") + (per ? ", mean per net)" : ")");
+    cmpBars("cm-sens", V, cats, vals, yt, "", 380, tip);
+  }
+  // the knobs of the chosen kind with the elasticity of every netlist and
+  // the % input
+  function cmpWiInputs(V) {
+    var C = V.C, S = V.sens, K = cmpKnobs(V, false), o = CP.wi[CP.knob];
+    var h = "<table class=\"wt\"><thead><tr><th class=\"l\">" + (CP.knob === "r" ? "R of" : "C of") + "</th>" + V.order.map(function (i) {
+      return "<th title=\"elasticity in " + esc(C.labels[i]) + "\"><i class=\"dot\" style=\"background:" + cmpCol(i) + "\"></i>" + esc(C.labels[i]) + "</th>";
+    }).join("") + "<th>change %</th></tr></thead><tbody>";
+    K.keys.forEach(function (k) {
+      var v = o[k] === undefined ? 1 : o[k];
+      h += "<tr><td class=\"l\">" + esc(k.slice(1)) + "</td>" + V.order.map(function (i) {
+        return "<td>" + (S[i].T ? fmt((K.per[i][k] || 0) / S[i].T, 3) : "-") + "</td>";
+      }).join("") + "<td><input type=\"number\" class=\"num" + (v !== 1 ? " chg" : "") + "\" step=\"1\" min=\"-100\" value=\"" + pctOf(v) +
+        "\" data-k=\"" + esc(k) + "\"></td></tr>";
+    });
+    $("cm-wi-in").innerHTML = h + "</tbody></table>";
+    $("cm-wi-in").querySelectorAll("input").forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        var f = facOf(inp.value);
+        inp.classList.toggle("bad", f === null);
+        if (f === null) { return; }
+        if (f === 1) { delete o[inp.dataset.k]; } else { o[inp.dataset.k] = f; }
+        inp.classList.toggle("chg", f !== 1);
+        cmpWiChanged(V);
+      });
+    });
+  }
+  function cmpWiResults(V) {
+    var C = V.C, S = V.sens, b = V.base, w = CP.wi;
+    var T0 = {}, T1 = {};
+    V.order.forEach(function (i) { T0[i] = S[i].n ? S[i].T / S[i].n : null; T1[i] = S[i].n ? cmpWiT(S[i], i) / S[i].n : null; });
+    var rows = V.order.map(function (i) {
+      return [C.labels[i] + (i === b ? " (base)" : ""), fmt(T0[i], 5), fmt(T1[i], 5), fmtRel(cmpRel(T0[i], T1[i])) + "%",
+        i === b ? "" : fmtRel(cmpRel(T0[b], T0[i])) + "% -> " + fmtRel(cmpRel(T1[b], T1[i])) + "%"];
+    });
+    var m = V.scope === "all" ? ", mean" : "";
+    $("cm-wi-res").innerHTML = tbl(["netlist", "T (ps" + m + ")", "What-if T", "change", "vs " + C.labels[b] + ": now -> What-if"], rows);
+    var act = [], here = { key: {}, layer: {}, r: {} };
+    V.order.forEach(function (i) {
+      S[i].parts.forEach(function (p) { here.r[p[0]] = 1; here.key[p[1]] = 1; here.layer[p[2]] = 1; if (p[3]) { here.layer[p[3]] = 1; } });
+    });
+    [["key", "C "], ["layer", "C of layer "], ["r", "R "]].forEach(function (x) {
+      Object.keys(w[x[0]]).forEach(function (k) {
+        act.push(x[1] + k.slice(1) + " " + (w[x[0]][k] >= 1 ? "+" : "") + pctOf(w[x[0]][k]) + "%" + (here[x[0]][k.slice(1)] ? "" : " (not in these nets)"));
+      });
+    });
+    if (w.allR !== 1) { act.push("all R " + (w.allR >= 1 ? "+" : "") + pctOf(w.allR) + "%"); }
+    if (w.allC !== 1) { act.push("all C " + (w.allC >= 1 ? "+" : "") + pctOf(w.allC) + "%"); }
+    $("cm-wi-act").textContent = act.length ? "Changes (" + (w.to >= 0 ? "only " + C.labels[w.to] : "every netlist") + "): " + act.join(", ") +
+      ".  The changes of every knob list apply together." : "No change yet: type a % for a knob (the knob lists of C keys, C layers and R apply together).";
+  }
+  // a detail block, drawn when opened
+  function cmpDetail(V, k) {
+    var el = $("cm-d-" + k), C = V.C, base = V.base, others = V.others, scope = V.scope, j = V.j;
+    if (k === "wf") {
+      el.innerHTML = "<div class=\"ctl\"><label>" + esc(C.labels[base]) + " to " + cmpSelHtml("cm-vs", others.map(function (o) { return [o, C.labels[o]]; }), CP.vs) +
+        "</label>" + qm("compare") + "</div><div class=\"csub\" id=\"cm-wf-sub\"></div>" +
+        "<div class=\"grid2 flush\"><div id=\"cm-wf\" class=\"plot\"></div><div id=\"cm-wf-t\" class=\"tblwrap\"></div></div>";
+      $("cm-vs").addEventListener("change", function () { CP.vs = +this.value; cmpWaterfall(scope, j); });
+      cmpWaterfall(scope, j);
+    } else if (k === "all") {
+      var thr = CP.rows, h = "<div class=\"ctl\">" + (scope === "all" ? "<label>Over the nets " + cmpSelHtml("cm-how", CMP_HOWS, CP.how) + "</label>" : "") +
+        "<label>Rows " + cmpSelHtml("cm-rows", [[0, "all"], [1, "change >= 1%"], [5, "change >= 5%"]], CP.rows) + "</label>" +
+        cmpTog("cm-relch", CP.relch, "relative-difference charts") + "</div>";
+      CMP_TABLES.forEach(function (tt) {
+        var rs = V.rows.filter(function (r) { return r[0] === tt[0]; });
+        if (thr > 0) {
+          rs = rs.filter(function (r) {
+            return others.some(function (o) {
+              var x = cmpRel(r[4][base], r[4][o]);
+              return x === null ? (r[4][base] || 0) !== (r[4][o] || 0) : Math.abs(x) >= thr;
+            });
           });
+        }
+        if (!rs.length) { return; }
+        var sub = tt[0] === "tdel" || tt[0] === "sens" ? (scope === "all" ? V.TB.withM + " nets with the delay split in every netlist. " : "") +
+          "The arc and sink of the base in every netlist." : "";
+        h += "<div class=\"ghead sp\">" + esc(tt[1]) + "</div>" + (sub ? "<div class=\"csub\">" + esc(sub) + "</div>" : "") +
+          "<div class=\"tblwrap free\">" + cmpTableHtml(rs, base, others) + "</div>" +
+          (CP.relch ? "<div id=\"cm-ch-" + tt[0] + "\" class=\"plot\"></div>" : "");
+      });
+      el.innerHTML = h;
+      if ($("cm-how")) { $("cm-how").addEventListener("change", function () { CP.how = this.value; renderCompare(); }); }
+      $("cm-rows").addEventListener("change", function () { CP.rows = +this.value; cmpDetail(V, "all"); });
+      $("cm-relch").addEventListener("change", function () { CP.relch = this.checked; cmpDetail(V, "all"); });
+      if (CP.relch) {
+        CMP_TABLES.forEach(function (tt) {
+          if ($("cm-ch-" + tt[0])) { cmpRelChart("cm-ch-" + tt[0], V.rows.filter(function (r) { return r[0] === tt[0]; }), base, others, thr); }
         });
       }
-      if (!rs.length) { return; }
-      var sub = tt[0] === "tdel" || tt[0] === "sens" ? (scope === "all" ? TB.withM + " nets with the delay split in every netlist. " : "") +
-        "The arc and sink of the base in every netlist." : "";
-      h += "<div class=\"card\"><div class=\"ctitle\">" + esc(tt[1]) + "</div>" + (sub ? "<div class=\"csub\">" + esc(sub) + "</div>" : "") +
-        "<div class=\"tblwrap free\">" + cmpTableHtml(rs, base, others) + "</div>" +
-        "<div id=\"cm-ch-" + tt[0] + "\" class=\"plot\"></div></div>";
-    });
-    // values of one section, every netlist
-    var secs = [];
-    rows.forEach(function (r) { var id = r[0] + "\n" + r[1]; if (secs.indexOf(id) < 0) { secs.push(id); } });
-    if (secs.indexOf(CP.vsec) < 0) { CP.vsec = secs.indexOf("cap\nlayers (half rule)") >= 0 ? "cap\nlayers (half rule)" : secs[0]; }
-    h += "<div class=\"card\"><div class=\"ctitle\">Values of every netlist: <select id=\"cm-vsec\">" + secs.map(function (id) {
-      var p = id.split("\n"), title = CMP_TABLES.filter(function (t) { return t[0] === p[0]; })[0][1].split(" (")[0];
-      return "<option value=\"" + esc(id) + "\"" + (id === CP.vsec ? " selected" : "") + ">" + esc(title + (p[1] ? ": " + p[1] : "")) + "</option>";
-    }).join("") + "</select></div><div id=\"cm-vals\" class=\"plot\"></div></div>";
-    // nets or sinks
-    if (scope === "all") {
-      h += "<div class=\"grid2\">" + card("cm-scat", "Elmore delay of every net: other netlists against the base",
-        "One dot per net and netlist; on the line: unchanged.  Click a dot to open the net.") +
-        "<div class=\"card\"><div class=\"ctitle\">Nets (largest relative change first; click a row to open the net)</div>" +
-        "<div id=\"cm-nets\" class=\"tblwrap\"></div></div></div>";
-    } else {
-      h += "<div class=\"card\"><div class=\"ctitle\">Sinks of the arc (the slowest sinks of every netlist, matched by instance:pin)</div>" +
-        "<div class=\"csub\" id=\"cm-rep\"></div><div id=\"cm-sinks\" class=\"tblwrap\"></div></div>";
+    } else if (k === "vals") {
+      var secs = [];
+      V.rows.forEach(function (r) { var id = r[0] + "\n" + r[1]; if (secs.indexOf(id) < 0) { secs.push(id); } });
+      if (secs.indexOf(CP.vsec) < 0) { CP.vsec = secs.indexOf("cap\nlayers (half rule)") >= 0 ? "cap\nlayers (half rule)" : secs[0]; }
+      el.innerHTML = "<div class=\"ctl\"><label>Section " + cmpSelHtml("cm-vsec", secs.map(function (id) {
+        var p = id.split("\n"), t = CMP_TABLES.filter(function (x) { return x[0] === p[0]; })[0][1].split(" (")[0];
+        return [id, t + (p[1] ? ": " + p[1] : "")];
+      }), CP.vsec) + "</label></div><div id=\"cm-vals\" class=\"plot\"></div>";
+      $("cm-vsec").addEventListener("change", function () { CP.vsec = this.value; cmpValues(V.rows, base); });
+      cmpValues(V.rows, base);
+    } else if (k === "nets") {
+      el.innerHTML = "<div class=\"grid2 flush\"><div><div class=\"csub\">Elmore delay of every net: other netlists against the base; " +
+        "on the line: unchanged.  Click a dot to open the net.</div><div id=\"cm-scat\" class=\"plot\"></div></div>" +
+        "<div><div class=\"csub\">Largest relative change first; click a row to open the net.</div><div id=\"cm-nets\" class=\"tblwrap\"></div></div></div>";
+      cmpNets(base, others);
+    } else if (k === "sinks") {
+      el.innerHTML = "<div class=\"csub\">The slowest sinks of every netlist, matched by instance:pin.</div>" +
+        "<div class=\"csub\" id=\"cm-rep\"></div><div id=\"cm-sinks\" class=\"tblwrap\"></div>";
+      cmpSinks(j, base, others);
+    } else if (k === "info") {
+      el.innerHTML = "<div id=\"cm-info\"></div>";
+      cmpInfo();
     }
-    h += "<div class=\"card\"><div class=\"ctitle\">Netlists, matching and settings</div><div id=\"cm-info\"></div></div>";
-    $("cm-body").innerHTML = h;
-    $("cm-vs").addEventListener("change", function () { CP.vs = +this.value; cmpWaterfall(scope, j); });
-    $("cm-vsec").addEventListener("change", function () { CP.vsec = this.value; cmpValues(rows, base); });
-    CMP_TABLES.forEach(function (tt) { if ($("cm-ch-" + tt[0])) { cmpRelChart("cm-ch-" + tt[0], rows.filter(function (r) { return r[0] === tt[0]; }), base, others, thr); } });
-    cmpWaterfall(scope, j);
-    cmpValues(rows, base);
-    if (scope === "all") { cmpNets(base, others); } else { cmpSinks(j, base, others); }
-    cmpInfo();
   }
   function cmpTableHtml(rs, base, others) {
     var C = DATA.compare;

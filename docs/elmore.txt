@@ -221,6 +221,16 @@ the rows of two netlists meet where their names are the same: give the
 layers of another process the names of the base with layer_merge or
 layer_map.
 
+The tab goes from the basic comparison to the finer one: a tile per netlist
+(T, Ctot, Reff; the others relative to the base), the capacitance share of
+every netlist as pies side by side (by cap group / layer pair, by layer or
+by ground / coupling), then compact tables of the capacitance, the
+resistance and the delay, each with a chart that can be switched on (bars of
+the values, one bar per netlist), and the delay sensitivity with a What-if.
+The finer parts are in Details, drawn when opened: why the delay changed
+(attribution), every table with every row, the values of one section, the
+nets or sinks, the matching and the settings.
+
   - Same arc in every netlist: the arc (transition) and the sink are those
     of the base's slowest sink; "Elmore delay, own slowest sink" is each
     netlist's own maximum.
@@ -254,6 +264,21 @@ up to the change exactly (rest 0) on trees, and for C changes on any net.
 The rest is what one ratio per layer or key does not explain: values moved
 along the net, other topology or segmentation, R changes on meshes. The
 waterfall chart goes from T of A through the terms to T of B.
+
+Delay sensitivity and What-if: the knobs are the C of a cap group / layer
+pair, the C of a layer (a pair between two layers half each) or the R of a
+layer. For every netlist the parts M of the nets with the delay split in
+every netlist are summed per knob:
+
+    elasticity(knob) = sum of M over the knob / T      (% change of T for +1% of the knob)
+    What-if T'       = T + sum over (r, p) of (f_R[r] f_key[p] f_layer[p] all_R all_C - 1) M[r, p]
+    f_layer[p]       = f of the layer for a pair to ground / unknown or inside one layer,
+                       else the mean of f of both layers
+
+The factors apply to every netlist (or to one: then the others stay), by
+name. T' is exact for C changes and, on nets without loops, for R changes
+(first order on meshes), as on the What-if tab. Example: apply the ratios of
+B to A only and compare T' of A with T of B.
 
 14. Settings of this run
 ------------------------
