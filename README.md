@@ -595,8 +595,9 @@ Reff' = Reff + sum (sR[r] - 1) Reff[r]     Ctot' = Ctot + sum (sC[p] - 1) Ctot[p
 
 This is exact for capacitance changes and for nets without loops (also R
 and C together); on nets with loops (via arrays, straps) the resistance
-part is first order (on the test cells: +/-10 % on the layers within
-0.02 % of the exact delay, +/-30 % within 0.2 %, x0.5 / x2 within 1.6 %).
+part is first order (on the synthetic cells, every layer's R changed at
+random: +/-10 % within 0.06 % of the exact delay, +/-30 % within 0.3 %,
+x0.5 .. x2 within 1.7 %).
 `scale --verify` recomputes the scaled netlist and reports the error.
 
 ## Data check
