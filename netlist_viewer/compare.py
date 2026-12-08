@@ -14,10 +14,19 @@ relative difference) for one net or summed / averaged over the nets found
 in every netlist: delay, capacitance, resistance, delay by layer,
 sensitivity and the size of the net.
 
+Capacitance terms (merged layer names, cap groups of every netlist):
+
+  Ctotal     every capacitor of the net; by layer (a capacitor between
+             two layers half to each, ground or unknown other end and one
+             layer whole to the own layer) or by net
+  Ccoupling  the capacitors to other nets (signal or power); by coupling
+             group (the cap group of the layer pair, else the pair)
+  Cground    Ctotal - Ccoupling: the capacitors to ground; by own layer
+
 Delay attribution (why the Elmore delay T of the slowest sink changed):
-with the split of T by resistor layer r and capacitor key p (a cap group
-or a layer pair), T = sum M[r, p], and the ratios of the other netlist B
-to the base A
+with the split of T by resistor layer r and capacitance key p (Ccoupling
+of a coupling group or Cground of a layer), T = sum M[r, p], and the
+ratios of the other netlist B to the base A
 
   rho_r   = Reff_B[r] / Reff_A[r]   resistance of layer r on the path
   gamma_p = C_B[p] / C_A[p]         capacitance of key p on the net (with
@@ -31,11 +40,12 @@ the change T_B - T_A is split into
 
 mA[p] = sum_r M_A[r, p] is the delay cost of key p in A, mA[r] = sum_p
 M_A[r, p] the delay contribution of layer r.  A key only in A gives -mA,
-only in B +mB.  When B is A with the resistance of every layer and the
-capacitance of every key scaled by one factor each, the split is exact
-(the rest is 0) on trees, and for capacitance changes on any net; the
-rest is what the per-layer ratios do not explain: capacitance or
-resistance moved along the net, other topology, R changes on meshes.
+only in B +mB.  When B is A with the resistance of every layer, the
+Ccoupling of every coupling group and the Cground of every layer scaled
+by one factor each, the split is exact (the rest is 0) on trees, and for
+capacitance changes on any net; the rest is what the ratios do not
+explain: capacitance or resistance moved along the net, other topology,
+R changes on meshes.
 The page computes the same (viewer_app_js.txt: cmpAttrib) and can change
 the merged layers and cap groups of every netlist.
 """
@@ -340,15 +350,38 @@ class Rows(object):
 
 SECTIONS = OrderedDict([
     ("delay", [""]),
-    ("cap", ["total", "cap groups", "layers (half rule)",
-             "layer pairs (cap groups whole)"]),
+    ("cap", ["total", "Ctotal by layer", "Ccoupling by coupling group",
+             "Ccoupling by layer pair", "Cground by layer"]),
     ("res", ["Reff (ohm)", "Reff by layer (ohm)", "R sum by layer (ohm)",
              "R per length (ohm/um)", "R per via (ohm)",
              "wire length (um)", "via count"]),
-    ("tdel", ["resistance contribution by layer",
-              "capacitance delay cost by layer pair / cap group"]),
-    ("sens", ["R of layer", "C of layer (half rule)", "C of cap group"]),
+    ("tdel", ["R by layer", "Ctotal by layer", "Ccoupling by coupling group",
+              "Cground by layer"]),
+    ("sens", ["R of layer", "Ctotal of layer", "Ccoupling of coupling group",
+              "Cground of layer"]),
     ("net", [""])])
+
+
+def _desc(d):
+    return sorted(d.items(), key=lambda kv: -kv[1])
+
+
+def cap_split(G, code, v, tot, coup, pair, gnd):
+    """v of a pair code into the capacitance terms (merged names):
+    tot: Ctotal by layer (half rule), coup: Ccoupling by coupling group
+    (cap group, else layer pair), pair: Ccoupling by layer pair, gnd:
+    Cground by own layer.  The page: cmpCapAdd."""
+    G.split_pair(code, v, tot)
+    own, oth = G.decode(code)
+    if oth == -2:
+        k = G.disp_name(own)
+        gnd[k] = gnd.get(k, 0.0) + v
+        return
+    k = G.pair_label(code)
+    coup[k] = coup.get(k, 0.0) + v
+    if pair is not None:
+        k = G.pair_key(code)
+        pair[k] = pair.get(k, 0.0) + v
 
 
 def net_rows(rec, G, rclasses, rvia, sel="slowest", ref=None):
@@ -367,28 +400,25 @@ def net_rows(rec, G, rclasses, rvia, sel="slowest", ref=None):
         out.put("delay", "", "driver load term", a["load"] or 0.0, "int")
         out.put("delay", "", "Elmore + load", a["T"] + (a["load"] or 0.0),
                 "int")
+    # Ctotal = Ccoupling (to other nets, signal or power) + Cground
     cg, cs, cp = [x or 0.0 for x in rec["c"]]
     ct = cg + cs + cp
     s = "total"
     out.put("cap", s, "Ctotal", ct, "ext")
-    out.put("cap", s, "ground", cg, "ext")
-    out.put("cap", s, "coupling to signal nets", cs, "ext")
-    out.put("cap", s, "coupling to power nets", cp, "ext")
+    out.put("cap", s, "Ccoupling", cs + cp, "ext")
+    out.put("cap", s, "Ccoupling to signal nets", cs, "ext")
+    out.put("cap", s, "Ccoupling to power nets", cp, "ext")
+    out.put("cap", s, "Cground", cg, "ext")
     out.ratio("cap", s, "coupling share (%)", cs + cp, ct, 100.0)
-    lay, pair, grp_ = {}, OrderedDict(), OrderedDict()
+    tot, coup, pair, gnd = {}, {}, {}, {}
     for code, c, _ in rec["cp"]:
-        G.split_pair(code, c, lay)
-        lab = G.pair_label(code)
-        pair[lab] = pair.get(lab, 0.0) + c
-        g = G.pair_group(code)
-        if g:
-            grp_[g] = grp_.get(g, 0.0) + c
-    for k, v in grp_.items():
-        out.put("cap", "cap groups", k, v, "ext")
-    for k, v in sorted(lay.items(), key=lambda kv: -kv[1]):
-        out.put("cap", "layers (half rule)", k, v, "ext")
-    for k, v in sorted(pair.items(), key=lambda kv: -kv[1]):
-        out.put("cap", "layer pairs (cap groups whole)", k, v, "ext")
+        cap_split(G, code, c, tot, coup, pair, gnd)
+    for s, d in (("Ctotal by layer", tot),
+                 ("Ccoupling by coupling group", coup),
+                 ("Ccoupling by layer pair", pair),
+                 ("Cground by layer", gnd)):
+        for k, v in _desc(d):
+            out.put("cap", s, k, v, "ext")
     if a is not None:
         out.put("res", "Reff (ohm)", "Reff", a["reff"] or 0.0, "int")
         for c, v in a["R"]:
@@ -404,31 +434,25 @@ def net_rows(rec, G, rclasses, rvia, sel="slowest", ref=None):
             out.ratio("res", "R per length (ohm/um)", k, rs, ln)
             out.put("res", "wire length (um)", k, ln, "ext")
     if a is not None and a["M"] is not None:
+        # the delay split by the same terms: cost (ps) and elasticity
         T = a["T"]
-        rr, cc = OrderedDict(), OrderedDict()
+        rr, tot, coup, gnd = {}, {}, {}, {}
         for c, code, v in a["M"]:
             k = G.disp_of(rclasses[c])
             rr[k] = rr.get(k, 0.0) + v
-            lab = G.pair_label(code)
-            cc[lab] = cc.get(lab, 0.0) + v
-        for k, v in sorted(rr.items(), key=lambda kv: -kv[1]):
-            out.put("tdel", "resistance contribution by layer", k, v, "int")
-        for k, v in sorted(cc.items(), key=lambda kv: -kv[1]):
-            out.put("tdel", "capacitance delay cost by layer pair / cap "
-                    "group", k, v, "int")
+            cap_split(G, code, v, tot, coup, None, gnd)
+        parts = (("R by layer", "R of layer", rr),
+                 ("Ctotal by layer", "Ctotal of layer", tot),
+                 ("Ccoupling by coupling group", "Ccoupling of coupling group",
+                  coup),
+                 ("Cground by layer", "Cground of layer", gnd))
+        for s, _, d in parts:
+            for k, v in _desc(d):
+                out.put("tdel", s, k, v, "int")
         if T and T > 0:
-            for k, v in rr.items():
-                out.put("sens", "R of layer", k, v / T, "int")
-            cl, cgp = {}, OrderedDict()
-            for c, code, v in a["M"]:
-                G.split_pair(code, v, cl)
-                g = G.pair_group(code)
-                if g:
-                    cgp[g] = cgp.get(g, 0.0) + v
-            for k, v in sorted(cl.items(), key=lambda kv: -kv[1]):
-                out.put("sens", "C of layer (half rule)", k, v / T, "int")
-            for k, v in cgp.items():
-                out.put("sens", "C of cap group", k, v / T, "int")
+            for _, s, d in parts:
+                for k, v in _desc(d):
+                    out.put("sens", s, k, v / T, "int")
     for (key, label, kind), v in zip(NET_ROWS, rec["m"]):
         out.put("net", "", label, v or 0.0, kind)
     return out
@@ -468,36 +492,46 @@ def aggregate(rows_list, how="auto"):
 
 # ------------------------------------------------------------ attribution
 def attribution(recA, GA, rcA, recB, GB, rcB, sel="slowest"):
-    """Split of T_B - T_A of the slowest sink by capacitor key and
+    """Split of T_B - T_A of the slowest sink by capacitance key and
     resistor layer (see the module text).  Returns None without the delay
     split, else {"TA", "TB", "rows": [(what, key, ratio, mA, mB, part)],
-    "rest"}."""
+    "rest"}; what: Ccoupling (key: coupling group), Cground (key: own
+    layer) or R (key: resistor layer)."""
     aA, aB = pick_arc(recA, sel), pick_arc(recB, sel, recA)
     if aA is None or aB is None or aA["M"] is None or aB["M"] is None:
         return None
+
+    def ckey(G, code):
+        # capacitance key: ("Ccoupling", coupling group) or ("Cground",
+        # own layer), the terms of the What-if of the page
+        own, oth = G.decode(code)
+        if oth == -2:
+            return ("Cground", G.disp_name(own))
+        return ("Ccoupling", G.pair_label(code))
 
     def sums(rec, a, G, rcn):
         mr, mp, rf, cp = {}, {}, {}, {}
         for c, code, v in a["M"]:
             k = G.disp_of(rcn[c])
             mr[k] = mr.get(k, 0.0) + v
-            lab = G.pair_label(code)
-            mp[lab] = mp.get(lab, 0.0) + v
+            k = ckey(G, code)
+            mp[k] = mp.get(k, 0.0) + v
         for c, v in a["R"]:
             k = G.disp_of(rcn[c])
             rf[k] = rf.get(k, 0.0) + v
         for code, _, w in rec["cp"]:
-            lab = G.pair_label(code)
-            cp[lab] = cp.get(lab, 0.0) + (w or 0.0)
+            k = ckey(G, code)
+            cp[k] = cp.get(k, 0.0) + (w or 0.0)
         return mr, mp, rf, cp
     mrA, mpA, rfA, cpA = sums(recA, aA, GA, rcA)
     mrB, mpB, rfB, cpB = sums(recB, aB, GB, rcB)
     rows = []
 
-    def part(what, keys, xa, xb, ma, mb):
-        for k in keys:
-            qa, qb = xa.get(k, 0.0), xb.get(k, 0.0)
-            pa, pb = ma.get(k, 0.0), mb.get(k, 0.0)
+    def part(keys, xa, xb, ma, mb):
+        for what, k in keys:
+            key = (what, k) if what != "R" else k
+            qa, qb = xa.get(key, 0.0), xb.get(key, 0.0)
+            pa, pb = ma.get(key, 0.0), mb.get(key, 0.0)
             if qa > 0 and qb > 0:
                 g = qb / qa
                 v = 0.5 * ((g - 1.0) * pa + (1.0 - 1.0 / g) * pb)
@@ -512,8 +546,8 @@ def attribution(recA, GA, rcA, recB, GB, rcB, sel="slowest"):
                                    list(cpB)))
     rk = list(OrderedDict.fromkeys(list(mrA) + list(mrB) + list(rfA) +
                                    list(rfB)))
-    part("C", ck, cpA, cpB, mpA, mpB)
-    part("R", rk, rfA, rfB, mrA, mrB)
+    part(ck, cpA, cpB, mpA, mpB)
+    part([("R", k) for k in rk], rfA, rfB, mrA, mrB)
     dT = aB["T"] - aA["T"]
     rest = dT - sum(r[5] for r in rows)
     rows.sort(key=lambda r: -abs(r[5]))
@@ -706,8 +740,8 @@ def rel(a, b):
 def write_csv(out, cmp):
     """compare_tables.csv (all matched nets), compare_nets.csv (every
     net: main values and differences to the base), compare_attribution.csv
-    (per net: the delay change split by layer and cap key).  Returns the
-    file names."""
+    (per net: the delay change split by R of layer, Ccoupling of coupling
+    group and Cground of layer).  Returns the file names."""
     import csv
     labels, base = cmp["labels"], cmp["base"]
     others = [i for i in range(len(labels)) if i != base]
@@ -775,7 +809,7 @@ def write_csv(out, cmp):
                                 what, k, _fmt(g), _fmt(pa), _fmt(pb),
                                 _fmt(v)])
                 w.writerow([c, labels[i], _fmt(at["TA"]), _fmt(at["TB"]),
-                            "rest", "not explained by the layer ratios", "",
+                            "rest", "not explained by the ratios", "",
                             "", "", _fmt(at["rest"])])
     files.append(p)
     return files
@@ -818,6 +852,8 @@ def summary_lines(cmp, data):
     for t, s, k, kind, vals in tables(cmp):
         if t in ("res",) and s not in ("Reff (ohm)", "Reff by layer (ohm)"):
             continue
+        if s == "Ccoupling by layer pair":
+            continue
         if (t, s) != last:
             title = dict((a, b) for a, b, _ in TABLES)[t]
             out.append("[%s%s]" % (title, (": " + s) if s else ""))
@@ -846,7 +882,8 @@ def summary_lines(cmp, data):
         rows.sort(key=lambda r: -abs(r[1]["TB"] / r[1]["TA"] - 1.0))
         out.append("")
         out.append("DELAY CHANGE %s vs %s (slowest arc; parts from the ratio "
-                   "of each layer R / cap key C, rest: not explained)" % (
+                   "of R per layer, Ccoupling per coupling group, Cground "
+                   "per layer; rest: not explained)" % (
                        labels[i], labels[base]))
         out.append("  %-12s %10s %10s %8s  %s" % (
             "net", "T " + labels[base][:8], "T " + labels[i][:8], "rel%",

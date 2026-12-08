@@ -259,7 +259,8 @@ pin_map = ['X(\w+)  \1']   # the same for instance:pin of the sinks
   layers half to each) or by net.  Ccoupling = the capacitance between two
   different nets (signal or power; the other end is not ground), split by
   coupling group (the cap groups; a layer pair in no group stays a pair).
-  Cground = Ctotal - Ccoupling.
+  Cground = Ctotal - Ccoupling (the capacitors to ground), split by own
+  layer.  The page, the Details tables and the CSV files use these terms.
 * **Compare tab, basic first**: a tile per netlist (T, Ctot, Reff), the
   capacitance share of every netlist as pies side by side (Ctotal by
   layer or net, Ccoupling by coupling group, or ground / coupling),
@@ -267,24 +268,29 @@ pin_map = ['X(\w+)  \1']   # the same for instance:pin of the sinks
   coupling group, by the other end), the resistance and the delay (a
   chart of the values, one bar per netlist, can be switched on), and the
   delay sensitivity: bars of the elasticity per knob (Ccoupling of a
-  coupling group, C of a layer, Cground of a layer, R of a layer), one bar
+  coupling group, Ctotal of a layer, Cground of a layer, R of a layer), one bar
   per netlist, with a What-if beside it (a % per knob for every netlist
   or one; T recomputed from the delay split, exact for C and for R on nets
   without loops).  The rest is in Details, drawn when opened: why the
   delay changed, all tables, values, nets / sinks, matching and settings.
-* **Tables** (Details "All indices", `compare_tables.csv`): delay, capacitance
-  (total, cap groups, layers, layer pairs), resistance (Reff, Reff /
-  R sum / R per um / R per via / length / vias by layer), delay by layer,
-  sensitivity (elasticities) and net size; for one net or all nets found
+* **Tables** (Details "All indices", `compare_tables.csv`): delay;
+  capacitance (total: Ctotal, Ccoupling to signal / power nets, Cground,
+  coupling share; Ctotal by layer; Ccoupling by coupling group and by
+  layer pair; Cground by layer); resistance (Reff, Reff / R sum / R per
+  um / R per via / length / vias by layer); delay by layer (R by layer,
+  Ctotal by layer, Ccoupling by coupling group, Cground by layer: delay
+  cost in ps); sensitivity (the same split / T, the knobs of the
+  What-if) and net size; for one net or all nets found
   in every netlist (C, R sums and sizes summed; delay, Reff and
   elasticities averaged); absolute, % of the netlist's own total, or
   capacitance per um of wire.
 * **Why the delay changed** (waterfall, `compare_attribution.csv`): the
-  change T_B - T_A split by cap key and resistor layer from the ratios
-  C_B / C_A and Reff_B / Reff_A (formulas in the Help tab, section 13).
-  Exact for a uniform scaling of every layer / key on trees and for any C
-  change; the rest is what one ratio per layer or key does not explain
-  (values moved along the net, other segmentation, R on meshes).
+  change T_B - T_A split by Ccoupling of coupling group, Cground of layer
+  and R of layer from the ratios C_B / C_A and Reff_B / Reff_A (formulas
+  in the Help tab, section 13).  Exact for a uniform scaling of every
+  term on trees and for any C change; the rest is what one ratio per term
+  does not explain (values moved along the net, other segmentation, R on
+  meshes).
 * The page computes the tables from the embedded records, so a change of
   the merged layers or cap groups of a netlist on the Groups tab (own
   rules per netlist, or "same rules for every dataset") updates them.
@@ -806,7 +812,7 @@ A and in B, not a causal attribution.
 | `diff_*.csv` | version diff: arcs, splits, net capacitances |
 | `compare_tables.csv` | compare: every index, base / other / difference / relative difference (all nets) |
 | `compare_nets.csv` | compare: every net, delay, Reff, C and length per netlist and relative to the base |
-| `compare_attribution.csv` | compare: per net and netlist, the delay change by cap key and resistor layer |
+| `compare_attribution.csv` | compare: per net and netlist, the delay change by Ccoupling of coupling group, Cground of layer and R of layer (column `what`) |
 | `<name>_*.csv` | compare: the tables above for every netlist |
 
 Units: R ohm, C fF, delay ps, coordinates um.

@@ -1084,12 +1084,15 @@ What to look at (Compare tab, top to bottom):
 - the compact capacitance (Ctotal by layer or net, Ccoupling by coupling
   group), resistance and delay tables: base, other, difference, %
   (switch "chart" on for bars of the values)
-- delay sensitivity: elasticity per coupling group, C of a layer, Cground
-  of a layer or R of a layer, one bar per netlist; type a % in the What-if
-  beside it (for every netlist or one) and see T of every netlist change
-- Details (click to open): why the delay changed (waterfall), every table
-  and row, values, the nets table and scatter or the sinks of one net,
-  matching (nets missing in a netlist) and the settings that differ
+- delay sensitivity: elasticity per coupling group, Ctotal of a layer,
+  Cground of a layer or R of a layer, one bar per netlist; type a % in the
+  What-if beside it (for every netlist or one) and see T of every netlist
+  change
+- Details (click to open): why the delay changed (waterfall: Ccoupling of
+  a coupling group, Cground of a layer, R of a layer), every table and row
+  (the same terms, also in compare_tables.csv), values, the nets table and
+  scatter or the sinks of one net, matching (nets missing in a netlist)
+  and the settings that differ
 - Groups tab: the rules of each netlist (n2 has its own)
 """
 

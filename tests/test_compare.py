@@ -80,9 +80,9 @@ class TestCompare(unittest.TestCase):
             self.assertAlmostEqual(at["rest"], 0.0, places=12)
 
     def test_scaled_exact(self):
-        """R of a layer and C of a layer pair scaled uniformly: on a net
-        without loops the parts add up to the change exactly (rest 0) and
-        the ratios are the factors."""
+        """R of a layer, Cground of a layer and Ccoupling of a layer pair
+        scaled uniformly: on a net without loops the parts add up to the
+        change exactly (rest 0) and the ratios are the factors."""
         cf = {frozenset(("a1", "GND")): 1.25,
               frozenset(("a_poly", "nsd")): 0.7,
               frozenset(("a1", "a2")): 1.4}
@@ -111,9 +111,12 @@ class TestCompare(unittest.TestCase):
                 self.assertAlmostEqual(ratio[("R", "CO")], 0.8, places=4)
             if ("R", "a1") in ratio:
                 self.assertAlmostEqual(ratio[("R", "a1")], 1.3, places=4)
-            if ("C", "a1 <-> GND") in ratio:
-                self.assertAlmostEqual(ratio[("C", "a1 <-> GND")], 1.25,
+            if ("Cground", "a1") in ratio:
+                self.assertAlmostEqual(ratio[("Cground", "a1")], 1.25,
                                        places=4)
+            for k, v in ratio.items():
+                if k[0] == "Ccoupling" and k[1] == "a1 <-> a2":
+                    self.assertAlmostEqual(v, 1.4, places=4)
         self.assertGreater(checked, 2)
         # the predicted total equals the recomputed one for a tree net:
         # sum over (class, pair) of M * rho * gamma
@@ -134,13 +137,27 @@ class TestCompare(unittest.TestCase):
         # v3 uses tool names mapped back by layer_map
         self.assertNotIn("metal1", names[2])
         tab = dict(((t, s, k), v) for t, s, k, _, v in compare.tables(cmp))
-        cf = tab[("cap", "cap groups", "cf")]
+        cf = tab[("cap", "Ccoupling by coupling group", "cf")]
         self.assertAlmostEqual(cf[1] / cf[0], 1.15, places=4)
-        up = tab[("cap", "cap groups", "up")]
+        up = tab[("cap", "Ccoupling by coupling group", "up")]
         self.assertAlmostEqual(up[1] / up[0], 0.9, places=4)
         self.assertAlmostEqual(cf[2], cf[0], places=9)
-        g = tab[("cap", "total", "ground")]
+        g = tab[("cap", "total", "Cground")]
         self.assertAlmostEqual(g[2] / g[0], 1.03, places=4)
+        # Ctotal = Ccoupling + Cground; the parts add up to their total
+        # (values of the records: 6 digits)
+        for i in range(3):
+            ct = tab[("cap", "total", "Ctotal")][i]
+            self.assertLess(abs(tab[("cap", "total", "Ccoupling")][i] +
+                                g[i] - ct), 1e-5 * ct)
+            for s, t in (("Ctotal by layer", "Ctotal"),
+                         ("Ccoupling by coupling group", "Ccoupling"),
+                         ("Ccoupling by layer pair", "Ccoupling"),
+                         ("Cground by layer", "Cground")):
+                parts = sum(v[i] or 0.0 for (a, b, _), v in tab.items()
+                            if a == "cap" and b == s)
+                self.assertLess(abs(parts - tab[("cap", "total", t)][i]),
+                                1e-5 * ct, s)
         # ties of the slowest sink: every netlist takes the base's sink
         j = cmp["names"].index("I")
         sinks = [compare.pick_arc(cmp["recs"][i][j],
@@ -160,7 +177,7 @@ class TestCompare(unittest.TestCase):
         tab = dict(((t, s, k), v) for t, s, k, _, v in compare.tables(cmp))
         # merged onto the names of the base: the rows meet
         for k in ("a", "poly", "nsd", "psd"):
-            v = tab[("cap", "layers (half rule)", k)]
+            v = tab[("cap", "Ctotal by layer", k)]
             self.assertTrue(v[0] and v[1], k)
         w = tab[("res", "wire length (um)", "a")]
         self.assertAlmostEqual(w[1] / w[0], 0.7, places=3)
