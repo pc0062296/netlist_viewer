@@ -342,3 +342,4 @@ table.wt th i.dot { display: inline-block; width: 8px; height: 8px; border-radiu
   gap: 4px 24px; align-items: start; }
 .wigrid.one .wipanel > .ctl, .wigrid.one .wipanel > .hint { grid-column: 1 / -1; }
 #cm-wi-in td.l { white-space: nowrap; }
+table.t.cmp td.l.sub { padding-left: 22px; }

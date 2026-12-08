@@ -257,7 +257,9 @@ pin_map = ['X(\w+)  \1']   # the same for instance:pin of the sinks
 * **Compare tab, basic first**: a tile per netlist (T, Ctot, Reff), the
   capacitance share of every netlist as pies side by side (by cap group /
   layer pair, by layer, or ground / coupling), compact tables of the
-  capacitance, the resistance and the delay (a chart of the values, one
+  capacitance (Ctotal with its parts by cap group / layer pair or by
+  layer; ground and coupling apart), the resistance and the delay (a
+  chart of the values, one
   bar per netlist, can be switched on), and the delay sensitivity: bars of
   the elasticity per knob (C of a cap group / layer pair, C of a layer, R
   of a layer), one bar per netlist, with a What-if beside it (a % per
