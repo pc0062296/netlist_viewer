@@ -233,6 +233,36 @@ SETTINGS = [
     ("ground_layers", "",
      "regex: netlist layers whose nodes are ground (in addition to "
      "ground_z)"),
+    # ---- layer groups and colours ---------------------------------------
+    ("layer_merge", {},
+     "merged layer = [member layers]: layers counted as one layer in the "
+     "statistics (Net report, Coupling, What-if, Sensitivity, pie "
+     "charts), e.g. a = ['a1', 'a2', 'a3'].  Each member is a regular "
+     "expression for the whole layer name, case-insensitive (a plain name "
+     "matches that layer).  A layer belongs to the first merged layer "
+     "that matches it; a layer with the name of a merged layer belongs "
+     "to it.  The 3D view, the z and the structure keep the single "
+     "layers.  Changeable in the page (Groups tab)"),
+    ("cap_groups", {},
+     "group = ['SIDE <-> SIDE', ...]: capacitance between these layers "
+     "counted as one group in the statistics, the What-if and the "
+     "Sensitivity, e.g. cf = ['a_poly|b_poly <-> nsd|psd'].  SIDE is a "
+     "regular expression for the whole layer name (its own or its merged "
+     "name), case-insensitive; GND is the side of ground capacitors; the "
+     "two sides in either order.  A layer pair belongs to the first group "
+     "that matches it.  Changeable in the page (Groups tab)"),
+    ("layer_colors", {},
+     "name = '#rrggbb': colour of a layer, merged layer or cap group in "
+     "the 3D view (structure, wires and nodes by layer) and in the "
+     "charts.  The name is a regular expression for the whole name, "
+     "case-insensitive; a key equal to the name wins over patterns.  "
+     "Layers without a colour take the default palette.  Changeable in "
+     "the page (Groups tab)"),
+    ("net_colors", {},
+     "net = '#rrggbb': colour of a net in the 3D view when 'net colours' "
+     "is on (several nets at once, each in its colour).  The net is a "
+     "regular expression for the whole net name, case-insensitive, e.g. "
+     "'CLK\\w*' = '#f47230'.  Changeable in the page (3D view, Nets)"),
 ]
 DEFAULTS = dict((k, v) for k, v, _ in SETTINGS)
 HELP = dict((k, h) for k, _, h in SETTINGS)
@@ -246,6 +276,7 @@ SECTIONS = {
     "struct_xy_scale": "structure file and 3D view",
     "signal_paths": "signal paths",
     "layer_map": "layer names, heights and ground",
+    "layer_merge": "layer groups and colours (statistics and the page)",
 }
 
 # examples shown (commented out) in the settings file
@@ -275,7 +306,20 @@ EXAMPLES = {
     "ground_z": ["ground_z = 0.0", 'ground_z = "off"'],
     "ground_layers": ["ground_layers = '^(NSUB|PSUB|NWELL)$'"],
     "process_sigma": ["M1 = { r = 0.12, c = 0.06 }",
-                      "VIA1 = { r = 0.2 }"],
+                      "VIA1 = { r = 0.2 }",
+                      "a = { r = 0.08 }       # a merged layer",
+                      "cf = { c = 0.1 }       # a cap group"],
+    "layer_merge": ["a = ['a1', 'a2', 'a3']",
+                    "poly = ['(a|b)_poly']",
+                    "M1 = ['M1', 'M1_\\w+']    # M1 and M1_dr, M1_x ..."],
+    "cap_groups": ["cf = ['a_poly|b_poly <-> nsd|psd']",
+                   "gate_gnd = ['poly <-> GND']     # a merged name",
+                   "m1_m2 = ['M1 <-> M2', 'M1 <-> VIA1']"],
+    "layer_colors": ["M1 = '#257de0'",
+                     "'V\\w*' = '#9c9c9c'     # every layer named V...",
+                     "cf = '#f47230'          # a cap group"],
+    "net_colors": ["ZN = '#00b894'",
+                   "'CLK\\w*' = '#f47230'"],
 }
 
 ENV_VAR = "NETLIST_VIEWER_CONFIG"
@@ -283,14 +327,21 @@ PROGRAM_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_FILE = os.path.join(PROGRAM_DIR, "config", "config.toml")
 _OFF = ("none", "off", "no", "0", "-")
 _TABLES = {"layer_map": "canonical name = [netlist layer names]",
-           "process_sigma": "layer = { r = 0.12, c = 0.06 }"}
-TABLE_ORDER = ("layer_map", "process_sigma")
+           "process_sigma": "layer = { r = 0.12, c = 0.06 }",
+           "layer_merge": "merged layer = ['a1', 'a2', 'a3']",
+           "cap_groups": "group = ['a_poly|b_poly <-> nsd|psd']",
+           "layer_colors": "layer = '#rrggbb'",
+           "net_colors": "net = '#rrggbb'"}
+TABLE_ORDER = ("layer_map", "layer_merge", "cap_groups", "layer_colors",
+               "net_colors", "process_sigma")
 # settings with a fixed set of values (case-insensitive in the file)
 CHOICES = {"struct_layer_z": ("plotLayer", "own")}
 # regular expressions: written in single quotes (backslashes as typed)
 REGEX_KEYS = ("pmos_models", "nmos_models", "via_layers", "power_nets",
               "vdd_nets", "vss_nets", "signal_nets", "ground_layers",
               "layer_z_map")
+# tables whose values are regular expressions (written in single quotes)
+GROUP_TABLES = ("layer_merge", "cap_groups")
 
 
 class Config(dict):
@@ -414,6 +465,13 @@ def _check_tables(path, cfg):
             raise ConfigError("%s: process_sigma %s must be like "
                               "{ r = 0.12, c = 0.06 }, got %r" % (
                                   path, layer, ent))
+    from . import groups
+    errs = groups.check(cfg)
+    if errs:
+        raise ConfigError("%s: %s" % (path, "; ".join(errs)))
+    for key in GROUP_TABLES:
+        cfg[key] = dict((str(k), groups.as_list(v))
+                        for k, v in cfg[key].items())
 
 
 def _coerce(path, key, v):
@@ -510,7 +568,8 @@ FILE_HEADER = """\
 #   on / off      key = true    key = false    (lower case)
 #   list          key = ["a", "b"]   (may span lines, trailing comma ok)
 #   table         a [name] header; the key = value lines after it belong to
-#                 the table (layer_map and process_sigma, at the end)
+#                 the table (layer_map, layer_merge, cap_groups,
+#                 layer_colors, net_colors, process_sigma: at the end)
 #   comment       # to the end of the line
 """
 
@@ -518,7 +577,7 @@ FILE_HEADER = """\
 def toml_lines(cfg=None, mark_changed=False):
     """A complete settings file: every setting with its explanation, an
     example, its default and its value in cfg (default: the defaults).
-    The tables (layer_map, process_sigma) come last, as TOML requires."""
+    The tables (layer_map, layer_merge ...) come last, as TOML requires."""
     cfg = DEFAULTS if cfg is None else cfg
     out = FILE_HEADER.rstrip("\n").split("\n")
     tables = []
@@ -557,7 +616,8 @@ def toml_lines(cfg=None, mark_changed=False):
         out.append("# add entries below the header")
         out.append("[%s]" % key)
         for k, v in cfg[key].items():
-            out.append("%s = %s" % (tomlmini.dump_key(k), fmt_value(v)))
+            out.append("%s = %s" % (tomlmini.dump_key(k), fmt_value(
+                v, "layer_z_map" if key in GROUP_TABLES else None)))
     out.append("")
     return out
 
@@ -600,3 +660,11 @@ def _as_list(v):
     if isinstance(v, (list, tuple)):
         return [str(x) for x in v]
     return [str(v)]
+
+
+def setting_help(key):
+    """Help text of a setting (one line), '' if unknown."""
+    for k, _, h in SETTINGS:
+        if k == key:
+            return " ".join(h.split())
+    return ""

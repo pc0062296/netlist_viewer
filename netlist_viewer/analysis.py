@@ -13,16 +13,23 @@ nodes, c the node capacitances:
     Reff_k = u_k = sum_e R_e i_e(k)^2,  dReff_k / dR_e = i_e(k)^2
     D2M_k = ln2 * m1^2 / sqrt(m2),  G m2 = c * v
 
+Split of T_k by resistor class r and capacitor layer pair p (what-if,
+sensitivity):  G V_p = c_p (the capacitance of pair p only),
+    M[r, p] = sum_{e in r} i_e(k) (V_p(a) - V_p(b)),   sum M = T_k.
+T is bilinear in (R of a class, C of a pair) on trees, so scaling R and C
+by factors gives T' = sum sR[r] sC[p] M[r, p] exactly there; on meshes
+the R part is first order.
+
 Units inside: ohm, farad, second.
 """
 
 import math
 
 import numpy as np
-from scipy.sparse import coo_matrix
+from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.linalg import splu
 
-from .rcnet import CAP_SIG, CAP_SELF, NetGraph, NetIndex, power_regex
+from .rcnet import CAP_GND, CAP_SIG, CAP_SELF, NetGraph, NetIndex, power_regex
 
 try:                                    # optional fast path
     from sksparse.cholmod import cholesky as _cholesky
@@ -138,6 +145,17 @@ def _cls_sum(cls, w, n):
     return np.bincount(cls, weights=w, minlength=n)
 
 
+def cap_pairs(ng, nlayers):
+    """Layer pair code per capacitor side: own * (nlayers + 2) + other.
+    own: the side's layer (nlayers: unknown); other: the layer at the
+    other end (nlayers: unknown, nlayers + 1: ground, also for ground
+    layer nodes and ground_z)."""
+    own = np.where(ng.cap_lown >= 0, ng.cap_lown, nlayers)
+    oth = np.where(ng.cap_kind == CAP_GND, nlayers + 1,
+                   np.where(ng.cap_loth >= 0, ng.cap_loth, nlayers))
+    return own * (nlayers + 2) + oth
+
+
 def layer_cap_groups(ng, w, nlayers):
     """Capacitor side weights w split into layer groups: ground and
     same-layer coupling to their layer, coupling between two layers half
@@ -156,8 +174,9 @@ def analyze_arc(ng, arc, cfg, ncls, keep_detail, nlayers=None):
     """Elmore / D2M / Reff for every sink of an arc; per-element
     decomposition for the slowest max_sinks sinks, full arrays kept for
     the slowest keep_detail sinks.  With nlayers, the kept sinks also get
-    M[resistor class, capacitance layer group]: the Elmore delay split by
-    both (sum = T), for the per-layer R / C scaling what-if."""
+    M[resistor class, capacitor layer pair] (pairs in res.pairs, codes of
+    cap_pairs): the Elmore delay split by both (sum = T), for the R / C
+    scaling what-if and the sensitivities of layers and groups."""
     mf = cfg["miller_factor"]
     res = ArcResult()
     res.trans = arc.trans
@@ -183,16 +202,7 @@ def analyze_arc(ng, arc, cfg, ncls, keep_detail, nlayers=None):
     ic = sol.edge_drop(v) * sol.g                  # charging current
     res.ic = ic
     wcap = ng.cap_weight(mf) * ng.cap_val
-    dVg = None
-    if nlayers is not None:
-        CG = layer_cap_groups(ng, wcap, nlayers)
-        groups = np.nonzero(np.abs(CG).sum(axis=0) > 0)[0]
-        res.groups = groups
-        if len(groups) and sol.nu:
-            Vg = sol.full(np.atleast_2d(sol.solve(
-                CG[sol.uidx >= 0][:, groups])).reshape(sol.nu, -1))
-            Vg = np.nan_to_num(Vg)
-            dVg = (Vg[ng.e_a] - Vg[ng.e_b]) * sol.e_live[:, None]
+    gdu = {}                   # kept sink -> g * du (signed), for M
     order = np.argsort(-np.nan_to_num(T, nan=-1.0))
     order = order[~res.open[order]]
     det = order[:max(1, cfg["max_sinks"])]
@@ -231,17 +241,44 @@ def analyze_arc(ng, arc, cfg, ncls, keep_detail, nlayers=None):
                 d.cur = np.abs(ik)
                 d.contrib_c = wcap * u[ng.cap_node]
                 d.R_kj = u
-                if dVg is not None:
-                    X = (sol.g * du)[:, None] * dVg
-                    d.M = np.zeros((ncls, len(res.groups)))
-                    for gi in range(len(res.groups)):
-                        d.M[:, gi] = _cls_sum(ng.e_cls, X[:, gi], ncls)
+                if nlayers is not None:
+                    gdu[int(k)] = np.where(sol.e_live, sol.g * du, 0.0)
                 res.details[int(k)] = d
     res.env = env
+    if nlayers is not None:
+        _pair_split(ng, res, sol, wcap, nlayers, ncls, gdu)
     res.worst = int(order[0]) if len(order) else -1
     res.detail_order = [int(k) for k in order[:max(1, keep_detail)]]
     res.solved = sol
     return res
+
+
+def _pair_split(ng, res, sol, wcap, nlayers, ncls, gdu):
+    """d.M[resistor class, layer pair] for the kept sinks.  The pairs are
+    solved in blocks so that the edge x pair array stays small."""
+    codes = cap_pairs(ng, nlayers)
+    live = wcap != 0
+    pairs, col = np.unique(codes[live], return_inverse=True)
+    res.pairs = pairs
+    for k in gdu:
+        res.details[k].M = np.zeros((ncls, len(pairs)))
+    E = len(ng.e_r)
+    if not len(pairs) or not sol.nu or not gdu or not E:
+        return
+    S = csr_matrix((np.ones(E), (ng.e_cls, np.arange(E))), shape=(ncls, E))
+    node = ng.cap_node[live]
+    w = wcap[live]
+    step = max(1, int(4e6 // E))
+    for c0 in range(0, len(pairs), step):
+        c1 = min(len(pairs), c0 + step)
+        m = (col >= c0) & (col < c1)
+        CG = np.zeros((ng.n, c1 - c0))
+        np.add.at(CG, (node[m], col[m] - c0), w[m])
+        Vg = sol.full(np.atleast_2d(sol.solve(CG[sol.uidx >= 0]))
+                      .reshape(sol.nu, -1))
+        dV = np.nan_to_num(Vg[ng.e_a] - Vg[ng.e_b])
+        for k, g in gdu.items():
+            res.details[k].M[:, c0:c1] = S.dot(g[:, None] * dV)
 
 
 def sink_detail(ng, ares, k, cfg):
@@ -274,9 +311,18 @@ def sink_detail(ng, ares, k, cfg):
     return d
 
 
-def process_rank(ng, arc, ares, layers_names, cls_names, cfg):
+def process_rank(ng, arc, ares, layers_names, cls_names, cfg, grouping=None):
     """Per layer elasticities of the worst sink delay and the delay
-    change at +sigma (linear; resistance also exact when enabled)."""
+    change at +sigma (linear; resistance also exact when enabled).
+
+    R knobs: every resistor class, and every merged layer of grouping
+    (its member classes together).  C knobs: every layer, merged layer and
+    cap group.  A capacitor between two different layers belongs half to
+    each layer (the What-if rule: its factor is the mean of both layer
+    factors), so the C elasticities of the layers add up to the share of
+    the delay from capacitance (1); a cap group takes its capacitors
+    whole.  Rows: knob, what (R / C), kind (layer / merged / group),
+    members, elasticity, sigma, dT_lin_pct, dT_exact_pct."""
     k = ares.worst
     if k < 0 or k not in ares.details:
         return []
@@ -287,25 +333,65 @@ def process_rank(ng, arc, ares, layers_names, cls_names, cfg):
     sig = cfg["process_sigma"]
     rows = []
     cd = ares.cls_delay[k]
-    for ci, nm in enumerate(cls_names):
-        e = cd[ci] / T
+    # a layer named like a merged layer is inside the merged knob only
+    mnames = set(m.lower() for m in grouping.members) if grouping else set()
+    rknobs = [(nm, "layer", [ci]) for ci, nm in enumerate(cls_names)
+              if nm.lower() not in mnames]
+    cidx = dict((nm.lower(), ci) for ci, nm in enumerate(cls_names))
+    if grouping is not None:
+        for m, mem in grouping.members.items():
+            idx = [cidx[x.lower()] for x in mem if x.lower() in cidx]
+            if idx:
+                rknobs.append((m, "merged", idx))
+    for nm, kind, idx in rknobs:
+        e = float(cd[idx].sum()) / T
         if abs(e) < 1e-6:
             continue
         s = _sigma(sig, nm, "r", cfg["process_sigma_r"])
-        rows.append({"knob": nm, "what": "R", "elasticity": e, "sigma": s,
+        rows.append({"knob": nm, "what": "R", "kind": kind,
+                     "members": [cls_names[i] for i in idx],
+                     "elasticity": e, "sigma": s,
                      "dT_lin_pct": 100.0 * e * s, "dT_exact_pct": None})
-    # capacitances touching a layer
-    cc = d.contrib_c
-    for li, nm in enumerate(layers_names):
-        m = ((ng.cap_lown == li) | (ng.cap_loth == li)) & \
-            (ng.cap_kind != CAP_SELF)
-        if not m.any():
-            continue
-        e = float(cc[m].sum()) / T
+    # capacitance: half of a two-layer capacitor to each layer
+    nL = len(layers_names)
+    cc = np.where(ng.cap_kind == CAP_SELF, 0.0, d.contrib_c)
+    codes = cap_pairs(ng, nL)
+    own, oth = codes // (nL + 2), codes % (nL + 2)
+    two = (oth < nL) & (oth != own)
+    lay = np.bincount(own, weights=np.where(two, 0.5, 1.0) * cc,
+                      minlength=nL + 1)
+    lay += np.bincount(np.where(two, oth, 0), weights=np.where(
+        two, 0.5 * cc, 0.0), minlength=nL + 1)
+    cknobs = [(nm, "layer", [li], lay[li]) for li, nm in
+              enumerate(layers_names) if nm.lower() not in mnames]
+    if lay[nL] != 0:
+        # capacitors without a layer (the page shows them as '?' too)
+        cknobs.append(("?", "layer", [], float(lay[nL])))
+    if grouping is not None:
+        lidx = dict((nm.lower(), li) for li, nm in enumerate(layers_names))
+        for m, mem in grouping.members.items():
+            idx = [lidx[x.lower()] for x in mem if x.lower() in lidx]
+            if idx:
+                cknobs.append((m, "merged", idx, float(lay[idx].sum())))
+        if grouping.groups:
+            uc, inv = np.unique(codes, return_inverse=True)
+            per = np.bincount(inv, weights=cc, minlength=len(uc))
+            gsum = {}
+            for j, c in enumerate(uc):
+                gs = grouping.pair_groups(*grouping.decode(c))
+                if gs:
+                    gsum[gs[0]] = gsum.get(gs[0], 0.0) + float(per[j])
+            for g, _ in grouping.groups:
+                if g in gsum:
+                    cknobs.append((g, "group", [], gsum[g]))
+    for nm, kind, idx, val in cknobs:
+        e = float(val) / T
         if abs(e) < 1e-6:
             continue
         s = _sigma(sig, nm, "c", cfg["process_sigma_c"])
-        rows.append({"knob": nm, "what": "C", "elasticity": e, "sigma": s,
+        rows.append({"knob": nm, "what": "C", "kind": kind,
+                     "members": [layers_names[i] for i in idx],
+                     "elasticity": e, "sigma": s,
                      "dT_lin_pct": 100.0 * e * s,
                      "dT_exact_pct": 100.0 * e * s})
     if cfg["process_exact"]:
@@ -313,8 +399,8 @@ def process_rank(ng, arc, ares, layers_names, cls_names, cfg):
                     key=lambda r: -abs(r["elasticity"]))[:12]
         c = ng.node_cap(cfg["miller_factor"])
         for r in rs:
-            ci = cls_names.index(r["knob"])
-            scale = np.where(ng.e_cls == ci, 1.0 + r["sigma"], 1.0)
+            idx = [cidx[x.lower()] for x in r["members"]]
+            scale = np.where(np.isin(ng.e_cls, idx), 1.0 + r["sigma"], 1.0)
             sol = Solved(ng, arc.drivers, r_scale=scale)
             v = sol.potentials(c)
             t2 = float(v[ares.sink_nodes[k]])
@@ -324,11 +410,17 @@ def process_rank(ng, arc, ares, layers_names, cls_names, cfg):
 
 
 def _sigma(table, name, key, default):
+    """process_sigma entry of a layer, merged layer or cap group (name
+    case-insensitive), else the default."""
     ent = table.get(name)
+    if ent is None:
+        low = str(name).lower()
+        for k, v in table.items():
+            if str(k).lower() == low:
+                ent = v
+                break
     if isinstance(ent, dict) and key in ent:
         return float(ent[key])
-    if "-" in name:                       # via class 'M1-M2'
-        return default
     return default
 
 
@@ -526,6 +618,8 @@ def analyze_netlist(nl, layers, rc, cfg, nets=None, keep_detail=None,
         keep_detail = cfg["view_sinks"]
     ncls = len(rc.names)
     rng = np.random.RandomState(1)
+    from .groups import Grouping
+    grouping = Grouping.from_cfg(layers.names, cfg)
     pw_net = np.array([bool(preg.search(n)) for n in nl.nets], dtype=bool)
     rc.medians(nl, ~pw_net[idx.r_net] if len(idx.r_net) else None)
     out = []
@@ -553,7 +647,7 @@ def analyze_netlist(nl, layers, rc, cfg, nets=None, keep_detail=None,
                 a.arc = arc
                 nr.arcs.append(a)
                 nr.process[arc.trans] = process_rank(
-                    ng, arc, a, layers.names, rc.names, cfg)
+                    ng, arc, a, layers.names, rc.names, cfg, grouping)
             worst = None
             for a in nr.arcs:
                 if a.worst >= 0 and (worst is None or

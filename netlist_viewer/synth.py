@@ -28,6 +28,7 @@ CUT = {"CO": ("PO", "M1"), "VIA1": ("M1", "M2"), "VIA2": ("M2", "M3"),
        "VIA3": ("M3", "M4")}
 STRUCT_ID = {"OD": 11, "PO": 12, "CO": 13, "M1": 21, "VIA1": 22, "M2": 31,
              "VIA2": 32, "M3": 41, "VIA3": 42, "M4": 51}
+DIEL = ("M1", "M4")     # the background dielectric spans these layers
 
 
 class Builder(object):
@@ -186,7 +187,7 @@ class Builder(object):
         return nm
 
 
-def build(variant="a", loads=3, seg=0.25):
+def build(variant="a", loads=3, seg=0.25, gate_caps=False):
     b = Builder(variant, seg, loads)
     W1, W2, W3 = 0.05, 0.05, 0.08
     neck_w = 0.018 if variant == "a" else W2
@@ -279,6 +280,11 @@ def build(variant="a", loads=3, seg=0.25):
         b.ports[net] = b.node(net, -0.4, y, "M1")
     b.fill()
     extract_caps(b)
+    if gate_caps:
+        # gate overlap: gate poly to the drain and source diffusion
+        for inst, model, nodes in b.insts:
+            for t in ("d", "s"):
+                b.caps.append((nodes["g"], nodes[t], 0.04e-15, "PO", "OD"))
     return b
 
 
@@ -615,9 +621,16 @@ def write(b, outdir, name="cell", struct_unit=0.001):
     with open(os.path.join(outdir, name + ".struct"), "w") as f:
         f.write("; synthetic structure file\n")
         f.write("; INTERCONNECT/VIA STACK (FROM THE TECHNOLOGY FILE)...\n")
-        # top down: z boundaries and the layers in each slab
+        # top down: z boundaries and the layers in each slab (layers with
+        # the same z in one slab)
+        slabs = []
         for st in reversed(STACK):
-            f.write("; z=%g\n;  %s\n" % (st[2], st[0]))
+            if slabs and slabs[-1][0] == st[2] and slabs[-1][1] == st[1]:
+                slabs[-1][2].insert(0, st[0])
+            else:
+                slabs.append([st[2], st[1], [st[0]]])
+        for top, _, nms in slabs:
+            f.write("; z=%g\n;  %s\n" % (top, ", ".join(nms)))
         f.write("; z=0\n;\n")
         f.write("; LAYERS (FROM THE TECHNOLOGY FILE)...\n")
         for st in STACK:
@@ -652,8 +665,8 @@ def write(b, outdir, name="cell", struct_unit=0.001):
                 body.append(("dielectricLayer IMD1 ; 3.9", None))
                 body.append(("(-1000 -1000 0 9000 9000 %g\n"
                              "-1000 -1000 %g 9000 9000 %g)\n" % (
-                                 LAY["M1"][1], LAY["M1"][1],
-                                 LAY["M4"][2]), None))
+                                 LAY[DIEL[0]][1], LAY[DIEL[0]][1],
+                                 LAY[DIEL[1]][2]), None))
         for head, shp in body:
             if head is not None:
                 f.write(head + "\n")
@@ -856,9 +869,126 @@ def _demo_netlist(sp, pos):
         f.write("\n".join(slines))
 
 
+GROUPS_README = """\
+Demo inputs (netlist_viewer synth --kind groups): the synthetic cell with
+layer names that call for merged layers and cap groups.
+
+groups.spf / groups.sp + groups.pos / groups.struct
+groups.toml              settings for -c: layer_merge, cap_groups,
+                         layer_colors, net_colors, process_sigma
+
+Layers: nsd / psd (N / P diffusion), a_poly (gates of the loads, net ZN)
+and b_poly (gates of the inverter, net I), a1 / a2 / a3 (metals).  The
+gate poly overlaps the drain and source diffusion (0.04 fF each).
+
+groups.toml:
+  [layer_merge]   a = a1, a2, a3        poly = a_poly, b_poly
+  [cap_groups]    cf = a_poly|b_poly <-> nsd|psd   (gate overlap)
+                  gate_gnd = poly <-> GND           (a merged name)
+                  up = a <-> a                     (metal to metal)
+
+What to look at:
+- Groups tab: the merged layers, the layer pairs of every group, the
+  check messages; change a rule and every page follows
+- Net report: pies by layer / layer pair (form: two rings)
+- Coupling: rows 'layer pair / cap group'
+- What-if: rows a and poly (merged), cf / gate_gnd / up (groups) in %
+- Sensitivity: bars per merged layer and cap group, all nets
+- 3D view: colour by 'layer colours', net colours on
+- layers_debug.txt: LAYER GROUPS
+"""
+GROUPS_TOML = """\
+# settings of the groups demo (netlist_viewer synth --kind groups)
+struct_xy_scale = 0.001
+
+[layer_merge]
+a = ['a\\d+']                 # a1, a2, a3
+poly = ['(a|b)_poly']
+
+[cap_groups]
+cf = ['a_poly|b_poly <-> nsd|psd']
+gate_gnd = ['poly <-> GND']
+up = ['a <-> a']
+
+[layer_colors]
+a = '#6a4ce2'
+cf = '#ec4647'
+
+[net_colors]
+ZN = '#00b894'
+'Z\\d' = '#f2a600'
+
+[process_sigma]
+a = { r = 0.08 }
+cf = { c = 0.1 }
+"""
+# groups demo: layer -> (lvl id, structure id); same z as the original
+GROUPS_STACK = [("nsd", "OD", 1, 11), ("psd", "OD", 11, 14),
+                ("a_poly", "PO", 2, 12), ("b_poly", "PO", 12, 15),
+                ("CO", "CO", 3, 13), ("a1", "M1", 4, 21),
+                ("VIA1", "VIA1", 5, 22), ("a2", "M2", 6, 31),
+                ("VIA2", "VIA2", 7, 32), ("a3", "M3", 8, 41),
+                ("VIA3", "VIA3", 9, 42), ("M4", "M4", 10, 51)]
+
+
+def make_groups(outdir):
+    """The cell with the layers of GROUPS_STACK: PO split into a_poly (net
+    ZN) and b_poly (net I), OD into nsd / psd by the device, M1..M3 named
+    a1..a3; gate overlap capacitors poly -> diffusion."""
+    global STACK, LAY, STRUCT_ID, DIEL
+    b = build("a", gate_caps=True)
+    model = dict((inst, m) for inst, m, _ in b.insts)
+    metal = {"M1": "a1", "M2": "a2", "M3": "a3"}
+
+    def new(lay, node):
+        if lay == "PO":
+            return "b_poly" if b.info(node)[0] == "I" else "a_poly"
+        if lay == "OD":
+            dev = b.pins.get(node, ("?",))[0]
+            return "psd" if model.get(dev) == "pch" else "nsd"
+        return metal.get(lay, lay)
+    for nm, (net, x, y, lay) in list(b._info.items()):
+        b._info[nm] = (net, x, y, new(lay, nm))
+    b.res = [(net, n1, n2, r, new(lay, n1 if n1 in b.pins else n2))
+             for net, n1, n2, r, lay in b.res]
+    b.caps = [(n1, n2, c, new(l1, n1), new(l2, n2) if l2 else l2)
+              for n1, n2, c, l1, l2 in b.caps]
+    shapes = []
+    for i, (lay, kind, data, tag) in enumerate(b.shapes):
+        if lay == "PO":
+            lay = "b_poly" if tag and tag[1] == "I" else "a_poly"
+        elif lay == "OD":
+            dev = tag[1] if tag and tag[0] == "device" else \
+                b.shapes[i + 2][3][1]
+            lay = "psd" if model.get(dev) == "pch" else "nsd"
+        else:
+            lay = metal.get(lay, lay)
+        shapes.append((lay, kind, data, tag))
+    b.shapes = shapes
+    old = (STACK, LAY, STRUCT_ID, DIEL)
+    try:
+        STACK = [(nm,) + LAY[src][1:5] + (lvl,)
+                 for nm, src, lvl, _ in GROUPS_STACK]
+        LAY = dict((st[0], st) for st in STACK)
+        STRUCT_ID = dict((nm, sid) for nm, _, _, sid in GROUPS_STACK)
+        DIEL = ("a1", "M4")
+        write(b, outdir, "groups")
+    finally:
+        STACK, LAY, STRUCT_ID, DIEL = old
+    os.remove(os.path.join(outdir, "groups_cfg.toml"))
+    with open(os.path.join(outdir, "groups.toml"), "w") as f:
+        f.write(GROUPS_TOML)
+    with open(os.path.join(outdir, "README.txt"), "w") as f:
+        f.write(GROUPS_README)
+    return [os.path.join(outdir, "groups.%s" % e)
+            for e in ("sp", "spf", "struct", "toml")]
+
+
 def make(outdir, loads=3, seg=0.25, kind="cell"):
     if kind == "demo":
         return make_demo(outdir)
+    if kind == "groups":
+        return make_groups(outdir)
     if kind == "bus":
         b = build_bus(seg=seg)
         write(b, outdir, "bus")

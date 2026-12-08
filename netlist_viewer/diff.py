@@ -21,7 +21,7 @@ import math
 import numpy as np
 
 from .analysis import sink_detail
-from .rcnet import CAP_GND, CAP_POW, CAP_SELF, CAP_SIG
+from .rcnet import CAP_GND, CAP_POW, CAP_SIG
 
 
 def cap_categories(ng, nl, layer_names):

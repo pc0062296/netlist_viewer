@@ -630,9 +630,13 @@ class TestWhatifAndQuality(Tmp):
         return float(sol.potentials(CG @ cf)[a.sink_nodes[k]])
 
     def _pred(self, rc, layers, a, d, rscale, cscale):
-        sR = np.array([rscale.get(n, 1.0) for n in rc.names])
-        names = list(layers.names) + ["?"]
-        sC = np.array([cscale.get(names[g], 1.0) for g in a.groups])
+        from netlist_viewer.groups import Grouping
+        g = Grouping(layers.names)
+        sc = {"r": dict((k.lower(), v) for k, v in rscale.items()),
+              "c": dict((k.lower(), v) for k, v in cscale.items()),
+              "g": {}, "all_r": 1.0, "all_c": 1.0}
+        sR = np.array([g.r_factor(n, sc) for n in rc.names])
+        sC = np.array(g.code_factors(a.pairs, sc))
         return float((sR[:, None] * sC[None, :] * d.M).sum())
 
     def test_layer_matrix(self):

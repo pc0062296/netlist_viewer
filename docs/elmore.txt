@@ -1,0 +1,296 @@
+netlist_viewer: how the delay is computed
+==========================================
+
+The same text as the Help tab of the page (index.html).  Units: ohm, fF,
+ps (1 ohm x 1 fF = 0.001 ps).
+
+1. The model
+------------
+
+Every signal net is an RC network: the resistors of the netlist between its
+nodes, and at every node the capacitors that touch it. For one transition
+(an arc: rise from the P transistor diffusion pins, fall from the N pins, or
+from the input port) the driver pins are an ideal voltage source (all of
+them held together); the sinks are the gate pins, the other device pins and
+the ports of the net.
+
+With G the conductance matrix of the nodes that are not drivers and c the
+capacitance at every node:
+
+    G v = c          v_k   = Elmore delay at node k
+    G u = e_k        u_j   = R_kj, the transfer resistance between sink k and node j
+
+Units: ohm, fF, ps (1 ohm x 1 fF = 0.001 ps). Resistors at or below
+short_threshold are shorts: their nodes are merged before anything is
+computed.
+
+2. Elmore delay
+---------------
+
+    T_k = sum over all nodes j of  c_j x R_kj
+
+R_kj is the resistance that the path from the driver to sink k and the path
+from the driver to node j have in common. On a tree: every resistor counts
+with all the capacitance behind it (downstream), for the sinks behind that
+resistor:
+
+    T_k = sum over resistors e on the path driver -> k of  R_e x C_downstream(e)
+
+On meshes (loops, via arrays, straps) the same formula T_k = sum c_j R_kj
+holds with R_kj from the matrix. The Elmore delay is the first moment of the
+impulse response; for an RC tree and a step input it is an upper bound of
+the 50% delay and a good measure to compare layouts. It does not include the
+driver resistance (see 7).
+
+3. A worked example
+-------------------
+
+    driver --R1 100 ohm--+--R2 200 ohm-- n2 (sink, C2 = 2 fF)
+                        n1 (C1 = 1 fF)
+                         +--R3  50 ohm-- n3 (C3 = 4 fF)
+
+Elmore at the sink n2:
+
+    T(n2) = R1 x (C1 + C2 + C3) + R2 x C2
+          = 100 x 7 fF + 200 x 2 fF = 700 + 400 ohm fF = 1.1 ps
+    same with R_kj:  C1 x 100 + C2 x (100 + 200) + C3 x 100 = 100 + 600 + 400 = 1100 ohm fF
+
+  - The branch n3 is not on the path, but its 4 fF still costs 0.4 ps
+    through the shared R1.
+  - Contribution of R1 = 0.7 ps (64%), of R2 = 0.4 ps (36%): the bars of
+    "Where the delay builds up" add up to T.
+  - Delay cost of C3 = C3 x R_kj = 4 fF x 100 ohm = 0.4 ps: the "capacitance
+    delay cost".
+  - Elasticity of R1 = 0.7 / 1.1 = 0.64: +10% on R1 gives +6.4% delay. Of
+    C3: 0.4 / 1.1 = 0.36.
+  - Reff driver -> n2 = R1 + R2 = 300 ohm (series); R3 is not on the path
+    and does not count.
+
+4. D2M
+------
+
+    D2M_k = ln 2 x m1^2 / sqrt(m2),   m1 = T_k,   G m2 = c x v
+
+A delay metric from the first two moments; closer to the 50% delay than
+Elmore at the far end of a line. Shown for comparison; the analysis, What-if
+and Sensitivity use Elmore.
+
+5. Effective resistance (Reff)
+------------------------------
+
+    Reff_k = u_k = sum over resistors e of  R_e x i_e(k)^2
+
+i_e(k) is the current in resistor e for 1 A into sink k (driver at 0). For a
+single path it is the sum of the resistances on the path; parallel paths
+(via arrays, loops) reduce it. The contribution of a resistor is R_e x
+i_e(k)^2; they add up to Reff. Power nets: Reff from the port to every
+device pin and an IR map with equal pin currents.
+
+6. Capacitance: Ctot, kinds, Miller factor
+------------------------------------------
+
+Every capacitor end on the net is one of:
+
+  - ground: the other end is the ground node, a node of a ground layer
+    (ground_layers), or a node without layer at or below the ground plane
+    (ground_z);
+  - coupling to a signal net: counts miller_factor times in the Elmore sum
+    (0 = the neighbour switches the same way, 1 = quiet, 2 = opposite);
+  - coupling to a power net (power_nets / vdd_nets / vss_nets): counts once,
+    like ground;
+  - inside the net (both ends on this net): not counted (0) in the delay and
+    not in Ctot.
+
+    Ctot = ground + signal coupling + power coupling     (without the Miller factor)
+
+7. Driver load term
+-------------------
+
+    load = driver_res x Ctot
+
+With driver_res > 0 every arc also shows R_drv x Ctot (the driver charging
+the whole net). It is reported separately and is not inside the Elmore delay
+T, the What-if or the Sensitivity.
+
+8. Where the delay comes from (contributions)
+---------------------------------------------
+
+    resistor e:   R_e x i_e(k) x i_e(C)          (i_e(C): charging current of all capacitors in e)
+    capacitor j:  c_j x R_kj                       (its delay cost)
+    both sum to T_k.  Per resistor class (layer) and per capacitor layer pair:
+    M[class, pair] = sum over e in class of i_e(k) x (V_p(a) - V_p(b)),   G V_p = c of pair p only
+    sum of M over all classes and pairs = T_k
+
+On a tree a resistor's contribution is R_e x C_downstream(e). On meshes a
+single element can have a small negative contribution (a resistor that
+carries current against the charging current); the sums stay exact.
+
+9. Sensitivity and process ranking
+----------------------------------
+
+    elasticity of T to the R of a layer = (delay contribution of that layer) / T
+    elasticity of T to the C of a layer = (delay cost of its capacitors) / T
+    change at +sigma (linear)           = 100% x elasticity x sigma
+
+  - +1% on a knob changes T by (elasticity)%. The R elasticities of all
+    layers add up to 1, the C elasticities of all layers too (T is
+    homogeneous of degree 1 in R and in C).
+  - A capacitor between two different layers belongs half to each layer (the
+    What-if rule); a cap group takes its capacitors whole.
+  - C is exact (T is linear in every capacitance). R is exact on trees,
+    first order on meshes; process_exact recomputes the delay with the R of
+    the largest R knobs scaled by +sigma ("exact").
+  - sigma: process_sigma per layer, merged layer or cap group, else
+    process_sigma_r / process_sigma_c.
+  - Reff depends on R only (elasticity = Reff contribution / Reff); Ctot on
+    C only (share of Ctot).
+
+10. What-if
+-----------
+
+    R factor of a resistor class = R% of its (merged) layer x all R
+    C factor of a capacitor      = C% of its layer            (other end ground or unknown)
+                                 = mean of the two layers' C%  (between two layers)
+                                   x C% of its cap group x all C
+    new T    = sum over classes r and layer pairs p of  sR[r] x sC[p] x M[r, p]
+             = T + sum of (sR[r] x sC[p] - 1) x M[r, p]   (the form used: 0% gives exactly T)
+    new Reff = Reff + sum over classes r of (sR[r] - 1) x Reff contribution of r
+    new Ctot = Ctot + sum over layer pairs p of (sC[p] - 1) x C of pair p
+
+Exact for C changes and for trees; first order for the R part on meshes.
+"Make it a netlist" writes these factors (and the groups of the page) to a
+file for the scale command, which writes a netlist with the scaled values;
+--verify recomputes it and compares.
+
+11. Merged layers and cap groups
+--------------------------------
+
+  - Merged layer (layer_merge): layers counted as one in the statistics (a1
+    + a2 + a3 = a). Each member is a regular expression for the whole layer
+    name, case-insensitive; a layer belongs to the first merged layer that
+    matches; a layer with the name of a merged layer belongs to it (M1 =
+    M1_\w+ also takes the layer M1). The 3D view and the z keep the single
+    layers.
+  - Cap group (cap_groups): the capacitance between some layer pairs counted
+    as one knob, e.g. cf = a_poly|b_poly <-> nsd|psd. A side matches a layer
+    by its own or its merged name; GND is the side of ground capacitors; the
+    order of the two sides does not matter; a pair belongs to the first
+    group that matches.
+  - Capacitance by layer: ground and same-layer capacitors to their layer, a
+    capacitor between two (merged) layers half to each. By layer pair: every
+    capacitor to its pair or group.
+  - Colours (layer_colors, net_colors): a name pattern of a layer, merged
+    layer or cap group (of a net) = #rrggbb; an exact name wins over
+    patterns. Without an entry, layers and groups get the palette colours in
+    the order of the dataset's capacitance (largest first), skipping the
+    colours of the custom entries; past the palette they are grey. Net
+    colours draw whole nets in their colour in the 3D view (Colour panel:
+    net colours; the colour boxes of the Nets list).
+  - The Groups tab changes the rules for all pages; its text goes into
+    config/config.toml.
+
+12. Things to know (built-in assumptions)
+-----------------------------------------
+
+  - Drivers are ideal (0 ohm) and all driver pins of an arc are tied
+    together; the driver resistance only appears in the load term (7).
+  - Resistors at or below short_threshold are merged (shorts).
+  - Sinks not connected to a driver are OPEN and left out.
+  - Coupling to signal nets counts miller_factor times in the delay, but
+    once in Ctot and in the capacitance charts; coupling to power nets
+    counts once.
+  - Capacitors with both ends on the net are left out of the delay and of
+    Ctot.
+  - Ground: capacitors to ground-layer nodes (and nodes at or below ground_z
+    without a layer) are ground capacitors, not coupling.
+  - Per-element data (contributions, Reff, the split M) is computed for the
+    slowest max_sinks sinks per arc; the page embeds view_sinks sinks per
+    arc; the What-if and the Sensitivity use those.
+  - The coupling page shows the delay cost at the victim's slowest sink.
+  - The 3D view joins resistors in series (view_merge) for drawing; their
+    values are summed.
+
+13. Settings of this run
+------------------------
+
+Settings used by these computations (values: config/config.toml and
+-c files; the page shows the values of its run):
+
+miller_factor
+    coupling capacitors to signal nets count miller_factor times (0 same
+    direction, 1 quiet neighbour, 2 opposite); to power nets always 1
+driver_res
+    driver resistance in ohm; adds the load term R_drv * Ctot to every arc
+    (0 = off)
+short_threshold
+    resistors <= short_threshold (ohm) are shorts: their nodes are merged
+max_sinks
+    per arc, the per-element decomposition is computed for at most this many
+    sinks (the slowest ones); delays of all sinks are always computed
+view_sinks
+    3D view: per arc, the per-element data of this many sinks (the slowest)
+    is embedded
+max_power_pins
+    power nets: effective resistance is computed for at most this many
+    device pins (a random subset beyond)
+neck_factor
+    a wire is a neck candidate when its resistance per length is >=
+    neck_factor times the median of its layer (a via: its resistance >=
+    neck_factor times the median of its via class)
+neck_min_share
+    neck candidates are reported only when their share of the delay or of
+    the effective resistance is >= neck_min_share (0.005 = 0.5%)
+single_via_share
+    a via carrying >= this fraction of the sink current alone is reported as
+    a single-via bottleneck
+process_sigma_r
+    process ranking: default relative variation of resistance per layer
+    (0.10 = 10%)
+process_sigma_c
+    process ranking: default relative variation of capacitance per layer
+    (0.05 = 5%)
+process_exact
+    process ranking: also recompute the delay exactly with the resistance of
+    each layer scaled (the linear value is first order)
+view_merge
+    3D view: resistors in series (same layer, straight, no branch, pin or
+    via in between) are drawn as one segment; their delay and Reff
+    contributions are summed (exact for a series chain)
+ground_z
+    capacitors to nodes at or below this z (um) are ground capacitors
+    (substrate / NSUB ...), not coupling. auto: the z line of the stack
+    marked 'groundplane', else 0 (only with a structure file); off: no z
+    rule
+ground_layers
+    regex: netlist layers whose nodes are ground (in addition to ground_z)
+path_vdd
+    signal paths: supply voltage (V): charge per transition = capacitance x
+    path_vdd (changeable in the page)
+path_slew
+    signal paths: transition time (ps) for the average current = charge /
+    time (changeable in the page)
+path_pin_cap
+    signal paths: capacitance (fF) put at every gate pin, so the current of
+    a net flows to the gates it drives (the netlist has no gate capacitance)
+path_port_load
+    signal paths: load capacitance (fF) at the port of an output net, so the
+    current flows out of the cell
+layer_merge
+    merged layer = [member layers]: layers counted as one layer in the
+    statistics (Net report, Coupling, What-if, Sensitivity, pie charts),
+    e.g. a = ['a1', 'a2', 'a3']. Each member is a regular expression for the
+    whole layer name, case-insensitive (a plain name matches that layer). A
+    layer belongs to the first merged layer that matches it; a layer with
+    the name of a merged layer belongs to it. The 3D view, the z and the
+    structure keep the single layers. Changeable in the page (Groups tab)
+cap_groups
+    group = ['SIDE <-> SIDE', ...]: capacitance between these layers counted
+    as one group in the statistics, the What-if and the Sensitivity, e.g. cf
+    = ['a_poly|b_poly <-> nsd|psd']. SIDE is a regular expression for the
+    whole layer name (its own or its merged name), case-insensitive; GND is
+    the side of ground capacitors; the two sides in either order. A layer
+    pair belongs to the first group that matches it. Changeable in the page
+    (Groups tab)
+process_sigma
+    process ranking: per layer overrides of process_sigma_r /
+    process_sigma_c: layer = { r = x, c = y }

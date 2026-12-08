@@ -16,9 +16,12 @@
     <button data-tab="trep">Net report</button>
     <button data-tab="tcpl">Coupling</button>
     <button data-tab="twhat">What-if</button>
+    <button data-tab="tsens">Sensitivity</button>
     <button data-tab="tport">Portfolio</button>
     <button data-tab="tdiff" id="tab-diff-btn">Version diff</button>
+    <button data-tab="tgrp">Groups</button>
     <button data-tab="tsum">Summary</button>
+    <button data-tab="thelp">Help</button>
   </nav>
   <div class="spacer"></div>
   <label class="theme">Theme
@@ -109,6 +112,9 @@
         <option value="grey">grey</option>
         <option value="own">own slowest arc, same scale</option>
       </select></label>
+      <label class="cb"><input type="checkbox" id="net-col-on"> net colours: nets with a colour drawn in it (Nets list, Groups tab)</label>
+      <div class="btns"><button id="net-col-auto" class="mini" title="a palette colour for every shown net without one">colour the shown nets</button>
+        <button id="net-col-clear" class="mini">clear net colours</button></div>
       <div class="row">
         <label class="cb"><input type="radio" name="scale" value="lin" checked> linear</label>
         <label class="cb"><input type="radio" name="scale" value="log"> log</label>
@@ -150,6 +156,7 @@
       <label>Colour <select id="st-mode">
         <option value="heat">heat of the shown nets (others grey)</option>
         <option value="layer">grey by layer</option>
+        <option value="lcol">layer colours (Groups tab)</option>
       </select></label>
       <label>Opacity <span id="st-op-v">0.25</span>
         <input type="range" id="st-op" min="0.02" max="1" step="0.01" value="0.25"></label>
@@ -237,6 +244,18 @@
     <label>Net <select id="r-net"></select></label>
     <label>Arc <select id="r-arc"></select></label>
     <label>Sink <select id="r-sink"></select></label>
+    <label>Pies by <select id="r-pby">
+      <option value="layer">layer</option>
+      <option value="pair">layer pair / cap group</option>
+    </select></label>
+    <label>value <select id="r-pval">
+      <option value="c">capacitance (fF)</option>
+      <option value="d">delay cost (ps)</option>
+    </select></label>
+    <label>form <select id="r-pform">
+      <option value="pie">pie</option>
+      <option value="sun">two rings (inner: merged layers / groups)</option>
+    </select></label>
   </div>
   <div id="r-tiles" class="tiles"></div>
   <div id="r-body"></div>
@@ -251,6 +270,10 @@
       <option value="d">delay cost (ps)</option>
       <option value="c">capacitance (fF)</option>
     </select></label>
+    <label>Pies <select id="c-pform">
+      <option value="pie">pie</option>
+      <option value="sun">two rings (inner: merged layers / groups)</option>
+    </select></label>
     <label>Show <select id="c-norm">
       <option value="row">% of the row</option>
       <option value="col">% of the column</option>
@@ -264,6 +287,14 @@
   </div>
   <div class="card"><div class="ctitle" id="c-title"></div><div class="csub" id="c-sub"></div>
     <div id="c-plot" class="plot tall"></div></div>
+  <div class="grid2">
+    <div class="card"><div class="ctitle" id="c-pie1t">By layer</div>
+      <div class="csub">Same selection as the matrix; a capacitor between two layers half to each, merged layers as one.</div>
+      <div id="c-pie1" class="plot"></div></div>
+    <div class="card"><div class="ctitle" id="c-pie2t">By layer pair / cap group</div>
+      <div class="csub">Same selection; layer pairs of a cap group as one slice (two rings: the pairs of a group outside).</div>
+      <div id="c-pie2" class="plot"></div></div>
+  </div>
   <div class="card"><div class="ctitle">Largest couplings (victim layer -> aggressor layer)</div>
     <div class="csub">Same selection as the matrix, finest level; the share is of the victim's total.</div>
     <div id="c-table" class="tblwrap"></div></div>
@@ -272,15 +303,16 @@
 <section id="twhat" class="tab">
   <div class="bar">
     <label>Dataset <select id="w-ds"></select></label>
-    <label>All R x <input type="number" id="w-rall" class="num" value="1" step="0.05" min="0"></label>
-    <label>All C x <input type="number" id="w-call" class="num" value="1" step="0.05" min="0"></label>
-    <button id="w-reset">reset all to 1</button>
+    <label>All R % <input type="number" id="w-rall" class="num" value="0" step="1" min="-100"></label>
+    <label>All C % <input type="number" id="w-call" class="num" value="0" step="1" min="-100"></label>
+    <button id="w-reset">reset all to 0%</button>
     <label>Nets <input type="search" id="w-q" class="q" style="width:140px" placeholder="regex"></label>
   </div>
   <div class="wgrid">
-    <div class="card wl"><div class="ctitle">Layer scaling</div>
-      <div class="csub">Multipliers of every layer's resistance (R) and capacitance (C).
-        A coupling capacitor between two layers takes the mean of both C factors.</div>
+    <div class="card wl"><div class="ctitle">Layer scaling <a href="#" class="qm" data-h="whatif">?</a></div>
+      <div class="csub">% change of every layer's resistance (R) and capacitance (C); +10 = x1.10.
+        Merged layers (Groups tab) are one row.  A capacitor between two layers takes the mean of
+        both C changes; a cap group scales the capacitors of its layer pairs on top.</div>
       <div id="w-layers"></div>
       <div class="ctitle" style="margin-top:12px">Make it a netlist</div>
       <div class="csub">Save the scaling and run the scale command: it writes a copy of the
@@ -308,6 +340,38 @@
   </div>
 </section>
 
+<section id="tsens" class="tab">
+  <div class="bar">
+    <label>Dataset <select id="s-ds"></select></label>
+    <label>Scope <select id="s-scope">
+      <option value="net">one net</option>
+      <option value="all">all nets (slowest sink of each)</option>
+    </select></label>
+    <label>Net <select id="s-net"></select></label>
+    <label>Arc <select id="s-arc"></select></label>
+    <label>Sink <select id="s-sink"></select></label>
+    <label>Index <select id="s-idx">
+      <option value="T">Elmore delay</option>
+      <option value="R">Reff</option>
+      <option value="C">Ctot</option>
+    </select></label>
+    <label>Show <select id="s-mode">
+      <option value="el">elasticity (% per +1%)</option>
+      <option value="sig">+/- sigma (process_sigma)</option>
+    </select></label>
+    <label>Knobs <select id="s-knobs">
+      <option value="all">layers and cap groups</option>
+      <option value="layer">layers (merged as one)</option>
+      <option value="group">cap groups</option>
+    </select></label>
+    <a href="#" class="qm" data-h="sens">?</a>
+  </div>
+  <div id="s-tiles" class="tiles"></div>
+  <div class="card"><div class="ctitle" id="s-title"></div><div class="csub" id="s-sub"></div>
+    <div id="s-plot" class="plot"></div></div>
+  <div class="card"><div class="ctitle">All knobs</div><div id="s-table" class="tblwrap"></div></div>
+</section>
+
 <section id="tport" class="tab">
   <div class="bar">
     <label>Dataset <select id="p-ds"></select></label>
@@ -330,8 +394,194 @@
   <div id="d-body"></div>
 </section>
 
+<section id="tgrp" class="tab">
+  <div class="bar">
+    <label>Dataset <select id="g-ds"></select></label>
+    <button id="g-export">save groups_colours.toml</button>
+    <label class="filebtn">load a .toml (e.g. config.toml) <input type="file" id="g-import" accept=".toml,.txt"></label>
+    <button id="g-reset">back to the settings file</button>
+    <a href="#" class="qm" data-h="groups">?</a>
+    <span id="g-msg" class="hint"></span>
+  </div>
+  <div class="grid2">
+    <div>
+      <div class="card"><div class="ctitle">Merged layers (layer_merge)</div>
+        <div class="csub">name = member layers: regular expressions for the whole layer name, case-insensitive,
+          several separated by ; (e.g. a = a1; a2; a3 or a = a\d+).  A layer belongs to the first merged layer that matches; a layer with the name of a merged layer belongs to it.</div>
+        <div id="g-merge"></div><div class="btns"><button id="g-merge-add">+ merged layer</button></div></div>
+      <div class="card"><div class="ctitle">Cap groups (cap_groups)</div>
+        <div class="csub">name = SIDE &lt;-&gt; SIDE entries separated by ; (e.g. cf = a_poly|b_poly &lt;-&gt; nsd|psd).
+          A side matches a layer by its own or its merged name; GND = ground capacitors; either order.
+          A layer pair belongs to the first group that matches.</div>
+        <div id="g-cap"></div><div class="btns"><button id="g-cap-add">+ cap group</button></div></div>
+      <div class="card"><div class="ctitle">Layer colours (layer_colors)</div>
+        <div class="csub">name pattern (layer, merged layer or cap group) = colour; an exact name wins over patterns.
+          Others: the default palette (largest capacitance first), past eight grey.</div>
+        <div id="g-lcol"></div><div class="btns"><button id="g-lcol-add">+ colour</button></div></div>
+      <div class="card"><div class="ctitle">Net colours (net_colors)</div>
+        <div class="csub">net name pattern = colour; used in the 3D view with "net colours" on (Colour panel).</div>
+        <div id="g-ncol"></div><div class="btns"><button id="g-ncol-add">+ net colour</button></div></div>
+    </div>
+    <div>
+      <div class="card"><div class="ctitle">Result for this dataset</div><div id="g-res"></div></div>
+      <div class="card"><div class="ctitle">Settings text</div>
+        <div class="csub">Changes apply to every page at once but are not saved: save the file (or copy this text)
+          and paste the tables into config/config.toml.</div>
+        <textarea id="g-toml" readonly rows="16" class="mono"></textarea></div>
+    </div>
+  </div>
+</section>
+
 <section id="tsum" class="tab">
   <div id="s-body"></div>
+</section>
+
+<section id="thelp" class="tab">
+  <div class="help">
+  <div class="card"><div class="ctitle">How the delay is computed</div>
+  <div class="csub">Reference for the numbers on every page.  The same text is in docs/elmore.txt of the program.</div>
+  <ul class="toc">
+    <li><a href="#" data-h="model">1. The model</a></li>
+    <li><a href="#" data-h="elmore">2. Elmore delay</a></li>
+    <li><a href="#" data-h="example">3. A worked example</a></li>
+    <li><a href="#" data-h="d2m">4. D2M</a></li>
+    <li><a href="#" data-h="reff">5. Effective resistance (Reff)</a></li>
+    <li><a href="#" data-h="ctot">6. Capacitance: Ctot, kinds, Miller factor</a></li>
+    <li><a href="#" data-h="load">7. Driver load term</a></li>
+    <li><a href="#" data-h="split">8. Where the delay comes from (contributions)</a></li>
+    <li><a href="#" data-h="sens">9. Sensitivity and process ranking</a></li>
+    <li><a href="#" data-h="whatif">10. What-if</a></li>
+    <li><a href="#" data-h="groups">11. Merged layers and cap groups</a></li>
+    <li><a href="#" data-h="notes">12. Things to know (built-in assumptions)</a></li>
+    <li><a href="#" data-h="params">13. Settings of this run</a></li>
+  </ul></div>
+
+  <div class="card" id="h-model"><div class="ctitle">1. The model</div>
+  <p>Every signal net is an RC network: the resistors of the netlist between its nodes, and at every node
+  the capacitors that touch it.  For one transition (an <b>arc</b>: rise from the P transistor
+  diffusion pins, fall from the N pins, or from the input port) the <b>driver pins</b> are an ideal
+  voltage source (all of them held together); the <b>sinks</b> are the gate pins, the other device pins
+  and the ports of the net.</p>
+  <p>With G the conductance matrix of the nodes that are not drivers and c the capacitance at every node:</p>
+  <pre>G v = c          v_k   = Elmore delay at node k
+G u = e_k        u_j   = R_kj, the transfer resistance between sink k and node j</pre>
+  <p>Units: ohm, fF, ps (1 ohm x 1 fF = 0.001 ps).  Resistors at or below short_threshold are shorts:
+  their nodes are merged before anything is computed.</p></div>
+
+  <div class="card" id="h-elmore"><div class="ctitle">2. Elmore delay</div>
+  <pre>T_k = sum over all nodes j of  c_j x R_kj</pre>
+  <p>R_kj is the resistance that the path from the driver to sink k and the path from the driver to node j
+  have in common.  On a tree: <b>every resistor counts with all the capacitance behind it</b>
+  (downstream), for the sinks behind that resistor:</p>
+  <pre>T_k = sum over resistors e on the path driver -> k of  R_e x C_downstream(e)</pre>
+  <p>On meshes (loops, via arrays, straps) the same formula T_k = sum c_j R_kj holds with R_kj from the
+  matrix.  The Elmore delay is the first moment of the impulse response; for an RC tree and a step
+  input it is an upper bound of the 50% delay and a good measure to compare layouts.  It does not
+  include the driver resistance (see 7).</p></div>
+
+  <div class="card" id="h-example"><div class="ctitle">3. A worked example</div>
+  <pre>driver --R1 100 ohm--+--R2 200 ohm-- n2 (sink, C2 = 2 fF)
+                    n1 (C1 = 1 fF)
+                     +--R3  50 ohm-- n3 (C3 = 4 fF)</pre>
+  <p>Elmore at the sink n2:</p>
+  <pre>T(n2) = R1 x (C1 + C2 + C3) + R2 x C2
+      = 100 x 7 fF + 200 x 2 fF = 700 + 400 ohm fF = 1.1 ps
+same with R_kj:  C1 x 100 + C2 x (100 + 200) + C3 x 100 = 100 + 600 + 400 = 1100 ohm fF</pre>
+  <ul>
+    <li>The branch n3 is not on the path, but its 4 fF still costs 0.4 ps through the shared R1.</li>
+    <li>Contribution of R1 = 0.7 ps (64%), of R2 = 0.4 ps (36%): the bars of "Where the delay builds up" add up to T.</li>
+    <li>Delay cost of C3 = C3 x R_kj = 4 fF x 100 ohm = 0.4 ps: the "capacitance delay cost".</li>
+    <li>Elasticity of R1 = 0.7 / 1.1 = 0.64: +10% on R1 gives +6.4% delay.  Of C3: 0.4 / 1.1 = 0.36.</li>
+    <li>Reff driver -> n2 = R1 + R2 = 300 ohm (series); R3 is not on the path and does not count.</li>
+  </ul></div>
+
+  <div class="card" id="h-d2m"><div class="ctitle">4. D2M</div>
+  <pre>D2M_k = ln 2 x m1^2 / sqrt(m2),   m1 = T_k,   G m2 = c x v</pre>
+  <p>A delay metric from the first two moments; closer to the 50% delay than Elmore at the far end
+  of a line.  Shown for comparison; the analysis, What-if and Sensitivity use Elmore.</p></div>
+
+  <div class="card" id="h-reff"><div class="ctitle">5. Effective resistance (Reff)</div>
+  <pre>Reff_k = u_k = sum over resistors e of  R_e x i_e(k)^2</pre>
+  <p>i_e(k) is the current in resistor e for 1 A into sink k (driver at 0).  For a single path it is the
+  sum of the resistances on the path; parallel paths (via arrays, loops) reduce it.  The
+  contribution of a resistor is R_e x i_e(k)^2; they add up to Reff.  Power nets: Reff from the port
+  to every device pin and an IR map with equal pin currents.</p></div>
+
+  <div class="card" id="h-ctot"><div class="ctitle">6. Capacitance: Ctot, kinds, Miller factor</div>
+  <p>Every capacitor end on the net is one of:</p>
+  <ul>
+    <li><b>ground</b>: the other end is the ground node, a node of a ground layer (ground_layers), or a node without layer at or below the ground plane (ground_z);</li>
+    <li><b>coupling to a signal net</b>: counts <b>miller_factor</b> times in the Elmore sum (0 = the neighbour switches the same way, 1 = quiet, 2 = opposite);</li>
+    <li><b>coupling to a power net</b> (power_nets / vdd_nets / vss_nets): counts once, like ground;</li>
+    <li><b>inside the net</b> (both ends on this net): not counted (0) in the delay and not in Ctot.</li>
+  </ul>
+  <pre>Ctot = ground + signal coupling + power coupling     (without the Miller factor)</pre></div>
+
+  <div class="card" id="h-load"><div class="ctitle">7. Driver load term</div>
+  <pre>load = driver_res x Ctot</pre>
+  <p>With driver_res &gt; 0 every arc also shows R_drv x Ctot (the driver charging the whole net).  It is
+  reported separately and is not inside the Elmore delay T, the What-if or the Sensitivity.</p></div>
+
+  <div class="card" id="h-split"><div class="ctitle">8. Where the delay comes from (contributions)</div>
+  <pre>resistor e:   R_e x i_e(k) x i_e(C)          (i_e(C): charging current of all capacitors in e)
+capacitor j:  c_j x R_kj                       (its delay cost)
+both sum to T_k.  Per resistor class (layer) and per capacitor layer pair:
+M[class, pair] = sum over e in class of i_e(k) x (V_p(a) - V_p(b)),   G V_p = c of pair p only
+sum of M over all classes and pairs = T_k</pre>
+  <p>On a tree a resistor's contribution is R_e x C_downstream(e).  On meshes a single element can have a
+  small negative contribution (a resistor that carries current against the charging current);
+  the sums stay exact.</p></div>
+
+  <div class="card" id="h-sens"><div class="ctitle">9. Sensitivity and process ranking</div>
+  <pre>elasticity of T to the R of a layer = (delay contribution of that layer) / T
+elasticity of T to the C of a layer = (delay cost of its capacitors) / T
+change at +sigma (linear)           = 100% x elasticity x sigma</pre>
+  <ul>
+    <li>+1% on a knob changes T by (elasticity)%.  The R elasticities of all layers add up to 1, the C elasticities of all layers too (T is homogeneous of degree 1 in R and in C).</li>
+    <li>A capacitor between two different layers belongs <b>half to each layer</b> (the What-if rule); a cap group takes its capacitors whole.</li>
+    <li>C is exact (T is linear in every capacitance).  R is exact on trees, first order on meshes; process_exact recomputes the delay with the R of the largest R knobs scaled by +sigma ("exact").</li>
+    <li>sigma: process_sigma per layer, merged layer or cap group, else process_sigma_r / process_sigma_c.</li>
+    <li>Reff depends on R only (elasticity = Reff contribution / Reff); Ctot on C only (share of Ctot).</li>
+  </ul></div>
+
+  <div class="card" id="h-whatif"><div class="ctitle">10. What-if</div>
+  <pre>R factor of a resistor class = R% of its (merged) layer x all R
+C factor of a capacitor      = C% of its layer            (other end ground or unknown)
+                             = mean of the two layers' C%  (between two layers)
+                               x C% of its cap group x all C
+new T    = sum over classes r and layer pairs p of  sR[r] x sC[p] x M[r, p]
+         = T + sum of (sR[r] x sC[p] - 1) x M[r, p]   (the form used: 0% gives exactly T)
+new Reff = Reff + sum over classes r of (sR[r] - 1) x Reff contribution of r
+new Ctot = Ctot + sum over layer pairs p of (sC[p] - 1) x C of pair p</pre>
+  <p>Exact for C changes and for trees; first order for the R part on meshes.  "Make it a netlist"
+  writes these factors (and the groups of the page) to a file for the scale command, which
+  writes a netlist with the scaled values; --verify recomputes it and compares.</p></div>
+
+  <div class="card" id="h-groups"><div class="ctitle">11. Merged layers and cap groups</div>
+  <ul>
+    <li><b>Merged layer</b> (layer_merge): layers counted as one in the statistics (a1 + a2 + a3 = a).  Each member is a regular expression for the whole layer name, case-insensitive; a layer belongs to the first merged layer that matches; a layer with the name of a merged layer belongs to it (M1 = M1_\w+ also takes the layer M1).  The 3D view and the z keep the single layers.</li>
+    <li><b>Cap group</b> (cap_groups): the capacitance between some layer pairs counted as one knob, e.g. cf = a_poly|b_poly &lt;-&gt; nsd|psd.  A side matches a layer by its own or its merged name; GND is the side of ground capacitors; the order of the two sides does not matter; a pair belongs to the first group that matches.</li>
+    <li>Capacitance by layer: ground and same-layer capacitors to their layer, a capacitor between two (merged) layers half to each.  By layer pair: every capacitor to its pair or group.</li>
+    <li><b>Colours</b> (layer_colors, net_colors): a name pattern of a layer, merged layer or cap group (of a net) = #rrggbb; an exact name wins over patterns.  Without an entry, layers and groups get the palette colours in the order of the dataset's capacitance (largest first), skipping the colours of the custom entries; past the palette they are grey.  Net colours draw whole nets in their colour in the 3D view (Colour panel: net colours; the colour boxes of the Nets list).</li>
+    <li>The Groups tab changes the rules for all pages; its text goes into config/config.toml.</li>
+  </ul></div>
+
+  <div class="card" id="h-notes"><div class="ctitle">12. Things to know (built-in assumptions)</div>
+  <ul>
+    <li>Drivers are ideal (0 ohm) and all driver pins of an arc are tied together; the driver resistance only appears in the load term (7).</li>
+    <li>Resistors at or below short_threshold are merged (shorts).</li>
+    <li>Sinks not connected to a driver are OPEN and left out.</li>
+    <li>Coupling to signal nets counts miller_factor times in the delay, but once in Ctot and in the capacitance charts; coupling to power nets counts once.</li>
+    <li>Capacitors with both ends on the net are left out of the delay and of Ctot.</li>
+    <li>Ground: capacitors to ground-layer nodes (and nodes at or below ground_z without a layer) are ground capacitors, not coupling.</li>
+    <li>Per-element data (contributions, Reff, the split M) is computed for the slowest max_sinks sinks per arc; the page embeds view_sinks sinks per arc; the What-if and the Sensitivity use those.</li>
+    <li>The coupling page shows the delay cost at the victim's slowest sink.</li>
+    <li>The 3D view joins resistors in series (view_merge) for drawing; their values are summed.</li>
+  </ul></div>
+
+  <div class="card" id="h-params"><div class="ctitle">13. Settings of this run</div>
+  <div id="h-ptab" class="tblwrap"></div></div>
+  </div>
 </section>
 
 <script>

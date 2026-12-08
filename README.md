@@ -25,7 +25,17 @@ For one netlist (SPICE + .pos or DSPF) and an optional structure file:
   region
 * **3D view** of the net (wires and vias) and of the structure shapes
   (metal, via, poly ... boxes and polygons), coloured by any of the above,
-  with layer toggles, clip box, z scale and picking
+  with layer toggles, clip box, z scale and picking; **own colours** per
+  layer and per net
+* **Merged layers** (a1 + a2 + a3 = a) and **cap groups** (cf = the
+  capacitance between a_poly|b_poly and nsd|psd), set in the settings or
+  in the page, used by the What-if, the Sensitivity, the net report and
+  the coupling page; pie charts of the capacitance by layer and by group
+* **What-if** in % per layer, merged layer and cap group, written back as
+  a netlist (`scale`) and verified; a **Sensitivity** tab with bar charts
+  per layer / group for the Elmore delay, Reff and Ctot
+* A **Help** tab (also `docs/elmore.txt`) that explains every number and
+  the settings behind it
 
 ## Install
 
@@ -53,6 +63,7 @@ pyyaml; otherwise the first such `python3.x` on the PATH.
 bin/netlist_viewer synth -o demo
 bin/netlist_viewer synth --kind bus -o demo2      # dense coupling between many nets
 bin/netlist_viewer synth --kind demo -o demo3     # layer / structure cases, see demo3/README.txt
+bin/netlist_viewer synth --kind groups -o demo4   # merged layers, cap groups, colours, see demo4/README.txt
 bin/netlist_viewer analyze demo/cell_a.spf -s demo/cell_a.struct -o demo_out
 bin/netlist_viewer diff demo/cell_a.spf demo/cell_b.sp -s demo/cell_a.struct -o demo_diff
 bin/netlist_viewer stack demo/cell_a.struct --netlist demo/cell_a.spf -o layer_map.toml
@@ -119,7 +130,9 @@ layer_z_map = [
 
 [layer_map]                               # a table: every line below it
 M1 = ["metal1", "M1_dr"]                  # belongs to it, so the tables
-VIA1 = ["via1"]                           # (layer_map, process_sigma) come last
+VIA1 = ["via1"]                           # (layer_map, layer_merge, cap_groups,
+                                          # layer_colors, net_colors,
+                                          # process_sigma) come last
 ```
 
 Mistakes are reported with the line: a regex in `"..."` with `\w`
@@ -138,6 +151,52 @@ copy first (or unpack to a new directory), put it back, then run
 `bin/netlist_viewer config --write config/config.toml` to add the
 settings of the new version with your values kept (comments you wrote
 yourself are not kept; the `.bak` file has them).
+
+## Merged layers, cap groups and colours
+
+Four tables of the settings (also editable in the Groups tab of the page,
+which applies a change to every page at once and saves the four tables as
+TOML to paste into `config/config.toml`):
+
+```
+[layer_merge]                 # merged layer = [patterns of its layers]
+a = ['a\d+']                  # a1, a2, a3
+poly = ['(a|b)_poly']
+
+[cap_groups]                  # group = ['SIDE <-> SIDE', ...]
+cf = ['a_poly|b_poly <-> nsd|psd']
+gate_gnd = ['poly <-> GND']   # GND: the ground capacitors
+up = ['a <-> a']              # coupling between a1, a2, a3
+
+[layer_colors]                # layer, merged layer or cap group = colour
+a = '#6a4ce2'
+cf = '#ec4647'
+
+[net_colors]                  # net name pattern = colour
+ZN = '#00b894'
+'Z\d' = '#f2a600'
+```
+
+* Every pattern is a regular expression for the whole name, not case
+  sensitive (`a\d+` matches A1 but not A1X).  Single quotes keep the `\`.
+* A layer belongs to the **first** merged layer that matches it; a layer
+  with the name of a merged layer belongs to it.  A merged layer named
+  like a layer of another merged layer is refused (ambiguous knobs).
+* A side of a cap group matches a layer by its own or its merged name;
+  `GND` is the ground side, `?` a capacitor end without layer.  The order
+  of the two sides does not matter.  A layer pair that matches several
+  groups belongs to the **first** one; the Groups tab and
+  `layers_debug.txt` list such pairs and patterns that match nothing.
+* Statistics by layer: ground and same-layer capacitors go to their
+  layer, a capacitor between two (merged) layers half to each.  By layer
+  pair or group: every capacitor to its pair; a pair in no group stays a
+  layer pair.  The 3D view and the z keep the single layers.
+* Colours: an exact name first, then the patterns in order; the other
+  layers and groups take the palette colours that are still free.
+  `process_sigma` also takes merged layers and cap groups
+  (`cf = { c = 0.1 }`).
+* Grouping is by name and per dataset, so the same settings apply to
+  every netlist of a run (also both sides of `diff`).
 
 ## Input formats
 
@@ -469,22 +528,39 @@ density, a device line for its stage, share and charge.
   row, of the column, of the total, or absolute), ground optional, with
   the largest couplings as a table; victim and aggressor nets can be
   filtered by name.
-* What-if: a multiplier for the resistance and the capacitance of every
-  layer (plus all-R / all-C multipliers); the page recomputes at once the
-  Elmore delay, Reff and Ctot of every embedded net and sink, with the
-  change per net as a chart and a sortable table.
+* Net report and coupling: pie charts (or two rings: merged layers /
+  groups inside, their layers / pairs outside) of the total capacitance
+  by layer and of the capacitance by layer pair or cap group; the
+  coupling matrix also has the dimension "layer pair / cap group".
+* What-if: a change in % for the resistance and the capacitance of every
+  layer, merged layer and cap group (plus all-R / all-C); the page
+  recomputes at once the Elmore delay, Reff and Ctot of every embedded
+  net and sink, with the change per net as a chart and a sortable table.
+* Sensitivity: the elasticity (or the change at +/- sigma) of the Elmore
+  delay, Reff or Ctot to the R and C of every layer, merged layer and cap
+  group, as bars, for one sink of a net or over all nets (median and
+  largest, at the slowest sink of each net).  Click a bar for the What-if
+  of that knob.
+* Groups: the editors of the four tables above, the result (members,
+  pairs of every group with their capacitance, pairs in no group) and the
+  check messages.
+* Help: how every number is computed (Elmore, Reff, D2M, Ctot, Miller
+  factor, contributions, sensitivity, What-if, groups, built-in
+  assumptions) and the settings of the run; the same text is
+  `docs/elmore.txt`.
 * Portfolio: all nets as a scatter plot and a sortable table.
 * Summary: the data check, the layer table, the estimated sheet
   resistance and summary.txt.
 
 ### From what-if to a netlist (verification)
 
-The What-if page saves its multipliers as `whatif_scaling.yaml` and shows
-the command that turns them into a real netlist:
+The What-if page saves its multipliers (and the merged layers and cap
+groups of the page) as `whatif_scaling.yaml` and shows the command that
+turns them into a real netlist:
 
 ```
 bin/netlist_viewer scale design.sp -w whatif_scaling.yaml -s design.struct -o scaled --verify
-bin/netlist_viewer scale design.sp --r M2=0.7 --r VIA1=1.5 --c M2=1.3 -o scaled
+bin/netlist_viewer scale design.sp --r M2=0.7 --r VIA1=1.5 --c M2=1.3 --g cf=1.2 -o scaled
 ```
 
 `scale` writes `scaled/design_scaled.sp` (and the .pos) in the same format
@@ -499,20 +575,29 @@ diff page (original A against scaled B, `index.html`).
 ### What-if: how it is computed
 
 For every embedded sink the Elmore delay is split exactly into a matrix
-over (resistor class, capacitance layer):
+over (resistor class, layer pair of the capacitor):
 
 ```
-T_k = sum_{r, g} M[r, g],   M[r, g] = sum_{e in class r} R_e i_e(k) i_e(C_g)
+T_k = sum_{r, p} M[r, p],   M[r, p] = sum_{e in class r} R_e i_e(k) i_e(C_p)
 ```
 
-where `i_e(C_g)` is the charging current of the capacitance of layer g
-alone (ground and same-layer coupling to its layer, coupling between two
-layers half to each).  With multipliers sR and sC the page evaluates
-`T' = sum sR[r] sC[g] M[r, g]`.  This is exact for capacitance changes
-and for nets without loops (also R and C together); on nets with loops
-(via arrays, straps) the resistance part is first order (a 30 % change of
-one layer was within 0.2 % of the exact value on the test cell).  Reff
-uses the per-class split of Reff, Ctot the per-layer capacitance.
+where `i_e(C_p)` is the charging current of the capacitors of layer pair
+p alone (own layer, other layer or ground).  The factors:
+
+```
+sR[r] = r[class] x r[merged layer of the class] x all_r
+sC[p] = c[own layer]                          (other end ground or no layer)
+      = (c[own layer] + c[other layer]) / 2   (two layers)
+        x g[cap group of the pair] x all_c,   c[layer] = c[name] x c[merged name]
+T' = T + sum (sR[r] sC[p] - 1) M[r, p]
+Reff' = Reff + sum (sR[r] - 1) Reff[r]     Ctot' = Ctot + sum (sC[p] - 1) Ctot[p]
+```
+
+This is exact for capacitance changes and for nets without loops (also R
+and C together); on nets with loops (via arrays, straps) the resistance
+part is first order (on the test cells: +/-10 % on the layers within
+0.02 % of the exact delay, +/-30 % within 0.2 %, x0.5 / x2 within 1.6 %).
+`scale --verify` recomputes the scaled netlist and reports the error.
 
 ## Data check
 
@@ -564,11 +649,21 @@ sparse solve.  In a mesh a few resistors can have a small negative
 contribution (circulating current); they are shown grey.
 
 Process ranking: the elasticity of the delay to all resistors of a class is
-`E_R = sum_class R_e i_e(k) i_e(C) / T`, to all capacitors that touch a
-layer `E_C = sum c_j R_kj / T`; the delay change at +sigma is `E * sigma`
-(linear, first order).  For resistance the change is also recomputed
-exactly (`process_exact`).  Sigmas: `process_sigma_r`, `process_sigma_c`,
-per layer in `process_sigma`.
+`E_R = sum_class R_e i_e(k) i_e(C) / T`, to the capacitors of a layer
+`E_C = sum c_j R_kj / T` (a capacitor between two layers half to each, a
+merged layer as one layer, a cap group with its capacitors whole); the
+delay change at +sigma is `E * sigma` (linear, first order).  The R
+elasticities of all layers add up to 1, the C elasticities too; a cap
+group overlaps the layers, so do not add groups and layers.  For
+resistance the change is also recomputed exactly (`process_exact`, the
+12 largest R knobs).  Sigmas: `process_sigma_r`, `process_sigma_c`, per
+layer, merged layer or cap group in `process_sigma`.
+
+The Help tab (and `docs/elmore.txt`) adds a worked example and the
+built-in assumptions: ideal drivers tied together, shorts merged, open
+sinks left out, the Miller factor in the delay only (not in Ctot and the
+capacitance charts), capacitors inside the net left out, ground layers,
+per-element data only for the slowest `max_sinks` sinks.
 
 Necks: resistance per length of each wire against the median of its layer
 over the signal nets (`neck_factor`), via resistance against the median of
@@ -611,7 +706,7 @@ A and in B, not a causal attribution.
 | `aggressors.csv` | coupling per neighbour net and its delay cost |
 | `top_elements.csv` | the 50 largest resistor contributions per arc |
 | `necks.csv` | neck / single-via candidates |
-| `process.csv` | per layer elasticities and delay change at +sigma |
+| `process.csv` | per layer, merged layer and cap group: elasticities and delay change at +sigma |
 | `complexity.csv` | complexity and coupling metrics per net |
 | `power_pins.csv` | power nets: Reff and IR drop per device pin |
 | `diff_*.csv` | version diff: arcs, splits, net capacitances |
@@ -635,7 +730,14 @@ python -m unittest discover -s tests
 ```
 
 The tests set `NETLIST_VIEWER_CONFIG=none`: they use the built-in
-defaults, whatever `config/config.toml` holds.
+defaults, whatever `config/config.toml` holds.  `tests/test_calc.py`
+checks the numbers: hand-computed nets (the Help example, a mesh, the
+Miller factor, power / self / ground-layer capacitors, shorts, the load
+term), the rules of merged layers and cap groups against an independent
+version, the What-if prediction against a full recomputation, the
+elasticities against finite differences, and that `docs/elmore.txt`
+matches the Help tab (after a change of the Help tab:
+`python -m netlist_viewer.helpdoc`).
 
 ## Licenses of embedded libraries
 

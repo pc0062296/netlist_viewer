@@ -5,7 +5,7 @@ import os
 
 import numpy as np
 
-from .rcnet import CAP_GND, CAP_POW, CAP_SELF, CAP_SIG
+from .rcnet import CAP_GND, CAP_POW, CAP_SELF
 
 PS = 1e12
 FF = 1e15
@@ -198,11 +198,13 @@ def write_tables(outdir, run, label=""):
         for trans, prow in nr.process.items():
             for r in prow:
                 rows.append([nr.name, trans, r["knob"], r["what"],
+                             r.get("kind", "layer"),
+                             " ".join(r.get("members", [])),
                              _f(r["elasticity"]), _f(r["sigma"]),
                              _f(r["dT_lin_pct"]), _f(r["dT_exact_pct"])])
     _write(path("process.csv"),
-           ["net", "trans", "layer", "R_or_C", "elasticity", "sigma",
-            "dT_linear_pct", "dT_exact_pct"], rows)
+           ["net", "trans", "layer", "R_or_C", "kind", "members",
+            "elasticity", "sigma", "dT_linear_pct", "dT_exact_pct"], rows)
 
     keys = ["T_ps", "d2m_ps", "reff_ohm", "ctot_fF", "nodes", "res", "caps",
             "loops", "sinks", "layers", "eff_layers", "wire_len_um", "vias",

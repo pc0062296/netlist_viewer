@@ -6,16 +6,23 @@ attribute and continuation stays as it is, so the new file can replace
 the old one in a simulation deck and be compared with it line by line.
 The rules are the ones of the What-if page:
 
-  resistor   x r[class] * all_r        (class = layer or via layer name)
-  capacitor  ground or same layer: x c[layer] * all_c
-             between two layers:   x (c[layer1] + c[layer2]) / 2 * all_c
+  resistor   x r[class] x r[merged layer of the class] x all_r
+             (class = layer or via layer name)
+  capacitor  to ground (or a ground layer / ground_z node), or the other
+             layer unknown:   x c[layer]
+             two layers:      x (c[layer1] + c[layer2]) / 2
+             then             x g[cap group of the layer pair] x all_c
+  c[layer] = c[layer name] x c[merged layer name]
 
 Scaling file (YAML, exported by the What-if page):
 
-  r: {M2: 0.7, VIA1: 1.2}
+  r: {M2: 0.7, VIA1: 1.2, a: 1.1}     # layers or merged layers
   c: {M2: 1.3}
+  g: {cf: 1.2}                         # cap groups
   all_r: 1.0
   all_c: 1.0
+  layer_merge: {a: ['a\\d+']}        # the groups of the page (optional;
+  cap_groups: {cf: ['a_poly <-> nsd']} # else those of the settings)
 """
 
 import io
@@ -34,25 +41,32 @@ class ScaleError(Exception):
     pass
 
 
-def load_scaling(path=None, r_args=(), c_args=()):
-    """{'r': {name_lower: f}, 'c': {...}, 'all_r': f, 'all_c': f}."""
-    sc = {"r": {}, "c": {}, "all_r": 1.0, "all_c": 1.0}
+def load_scaling(path=None, r_args=(), c_args=(), g_args=()):
+    """{'r': {name_lower: f}, 'c': {...}, 'g': {...}, 'all_r': f,
+    'all_c': f, 'merge': table or None, 'cap': table or None}."""
+    sc = {"r": {}, "c": {}, "g": {}, "all_r": 1.0, "all_c": 1.0,
+          "merge": None, "cap": None}
     if path:
         with open(path) as fh:
             data = yaml.safe_load(fh) or {}
         if not isinstance(data, dict):
-            raise ScaleError("%s: expected a mapping (r:, c:, all_r:, "
+            raise ScaleError("%s: expected a mapping (r:, c:, g:, all_r:, "
                              "all_c:)" % path)
-        for key in ("r", "c"):
+        for key in ("r", "c", "g"):
             for k, v in (data.get(key) or {}).items():
                 sc[key][str(k).lower()] = float(v)
         for key in ("all_r", "all_c"):
             if data.get(key) is not None:
                 sc[key] = float(data[key])
-    for key, args in (("r", r_args), ("c", c_args)):
+        for key, dst in (("layer_merge", "merge"), ("cap_groups", "cap")):
+            if data.get(key) is not None:
+                if not isinstance(data[key], dict):
+                    raise ScaleError("%s: %s must be a mapping" % (path, key))
+                sc[dst] = data[key]
+    for key, args in (("r", r_args), ("c", c_args), ("g", g_args)):
         for a in args or ():
             if "=" not in a:
-                raise ScaleError("--%s needs LAYER=FACTOR, got %r" % (key, a))
+                raise ScaleError("--%s needs NAME=FACTOR, got %r" % (key, a))
             k, v = a.split("=", 1)
             sc[key][k.strip().lower()] = float(v)
     return sc
@@ -60,12 +74,10 @@ def load_scaling(path=None, r_args=(), c_args=()):
 
 def describe(sc):
     parts = []
-    if sc["r"]:
-        parts.append("R " + ", ".join("%s x%g" % kv
-                                      for kv in sorted(sc["r"].items())))
-    if sc["c"]:
-        parts.append("C " + ", ".join("%s x%g" % kv
-                                      for kv in sorted(sc["c"].items())))
+    for key, lab in (("r", "R"), ("c", "C"), ("g", "C group")):
+        if sc.get(key):
+            parts.append(lab + " " + ", ".join(
+                "%s x%g" % kv for kv in sorted(sc[key].items())))
     if sc["all_r"] != 1.0:
         parts.append("all R x%g" % sc["all_r"])
     if sc["all_c"] != 1.0:
@@ -73,29 +85,68 @@ def describe(sc):
     return "; ".join(parts) or "no change"
 
 
-def factors(nl, rc, layers, sc):
-    """Scale factor per resistor and per capacitor of the netlist."""
-    rf = np.array([sc["r"].get(n.lower(), 1.0) for n in rc.names]) \
+def grouping_for(layers, cfg, sc):
+    """The layer groups of the scaling file, else of the settings."""
+    from .groups import Grouping
+    merge = sc["merge"] if sc.get("merge") is not None else \
+        cfg.get("layer_merge")
+    cap = sc["cap"] if sc.get("cap") is not None else cfg.get("cap_groups")
+    return Grouping(layers.names, merge, cap)
+
+
+def cap_ends(nl, rc, layers):
+    """Per capacitor of the netlist (own layer, other layer) as the
+    analysis sees it from the signal side: -2 = ground (no second node,
+    a node of a ground layer or at / below ground_z), -1 = unknown."""
+    n = len(nl.c_val)
+    la = np.asarray(rc.cap_la) if n else np.zeros(0, np.int64)
+    lb = np.asarray(rc.cap_lb) if n else np.zeros(0, np.int64)
+    if not n:
+        return la, lb
+    gnode = layers.ground_nodes(nl, rc) if hasattr(layers, "ground_nodes") \
+        else np.zeros(len(nl.node_net), dtype=bool)
+    glay = np.append(np.asarray(layers.is_ground, dtype=bool), False) \
+        if hasattr(layers, "is_ground") else np.zeros(len(layers.names) + 1,
+                                                       dtype=bool)
+    b = nl.c_b
+    hb = b >= 0
+    gb = ~hb | (hb & gnode[np.where(hb, b, 0)]) | (glay[lb] & (lb >= 0))
+    ga = gnode[nl.c_a] | (glay[la] & (la >= 0))
+    own = np.where(~gb & ga, lb, la)
+    oth = np.where(gb | ga, -2, lb)
+    return own, oth
+
+
+def factors(nl, rc, layers, sc, grouping=None, cfg=None):
+    """Scale factor per resistor and per capacitor of the netlist and the
+    names of the scaling file that match nothing."""
+    if grouping is None:
+        grouping = grouping_for(layers, cfg or {}, sc)
+    rf = np.array([grouping.r_factor(n, sc) for n in rc.names]) \
         if len(rc.names) else np.zeros(0)
-    fr = (rf[rc.cls] if len(rc.cls) else np.zeros(0)) * sc["all_r"]
-    names = list(layers.names) + ["?"]
-    cf = np.array([sc["c"].get(n.lower(), 1.0) for n in names])
-    nL = len(layers.names)
-    own = np.where(rc.cap_la >= 0, rc.cap_la, nL)
-    oth = np.where((nl.c_b >= 0) & (rc.cap_lb >= 0), rc.cap_lb, own)
-    fc = 0.5 * (cf[own] + cf[oth]) * sc["all_c"] if len(own) else \
-        np.zeros(0)
+    fr = rf[rc.cls] if len(rc.cls) else np.zeros(0)
+    own, oth = cap_ends(nl, rc, layers)
+    codes = np.array([grouping.code(int(a), int(b)) for a, b in
+                      zip(own, oth)], dtype=np.int64)
+    if len(codes):
+        uc, inv = np.unique(codes, return_inverse=True)
+        fc = np.array(grouping.code_factors(uc, sc))[inv]
+    else:
+        fc = np.zeros(0)
+    names = set(n.lower() for n in layers.names) | set(
+        m.lower() for m in grouping.members) | set(["?"])
     unused = []
-    for key, pool in (("r", set(n.lower() for n in rc.names)),
-                      ("c", set(n.lower() for n in names))):
-        for k in sc[key]:
+    for key, pool in (("r", set(n.lower() for n in rc.names) | set(
+            m.lower() for m in grouping.members)), ("c", names),
+            ("g", set(g.lower() for g, _ in grouping.groups))):
+        for k in sc.get(key, {}):
             if k not in pool:
                 unused.append("%s:%s" % (key, k))
     return fr, fc, unused
 
 
 def _fmt(v):
-    return "%.6g" % v
+    return "%.9g" % v
 
 
 def _value_index(toks, key):

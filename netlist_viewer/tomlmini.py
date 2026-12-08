@@ -394,8 +394,15 @@ def dump_string(s):
 
 
 def dump_key(k):
+    """A key; with a backslash (a regex key) in single quotes when it
+    can be written that way."""
     k = str(k)
-    return k if _BARE.fullmatch(k) else _basic_quote(k)
+    if _BARE.fullmatch(k):
+        return k
+    if "\\" in k and "'" not in k and \
+            all(32 <= ord(ch) <= 126 for ch in k):
+        return "'" + k + "'"
+    return _basic_quote(k)
 
 
 def dump_value(v):

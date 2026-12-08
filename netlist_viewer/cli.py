@@ -19,6 +19,7 @@ import sys
 import time
 
 from . import config as config_mod
+from .groups import GroupError
 from .netlist import ParseError, read_netlist
 from .scale import ScaleError
 from .structure import StructureError, auto_xy_scale, read_structure
@@ -143,7 +144,7 @@ def cmd_analyze(args):
     if not os.path.isdir(out):
         os.makedirs(out)
     files = report.write_tables(out, run)
-    _write_layers_debug(out, layers, st)
+    _write_layers_debug(out, layers, st, cfg, [run])
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
                            else None, args.min_share)
@@ -187,7 +188,7 @@ def cmd_diff(args):
         os.makedirs(out)
     files = report.write_tables(out, ra, "A") + \
         report.write_tables(out, rb, "B") + report.write_diff(out, d)
-    _write_layers_debug(out, layers, st)
+    _write_layers_debug(out, layers, st, cfg, [ra, rb])
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
                            else None, args.min_share)
@@ -230,12 +231,15 @@ def cmd_scale(args):
     cfg = _load_cfg(args)
     _apply_zmap(cfg, args)
     fmt = args.format or detect_format(args.netlist)
-    sc = scale.load_scaling(args.whatif, args.r, args.c)
+    sc = scale.load_scaling(args.whatif, args.r, args.c, args.g)
     nl = _read(args.netlist, cfg, args.pos, fmt)
     st, notes = _load_structure(args.structure, cfg, [nl])
     layers = Layers([nl], cfg, st)
     rc = ResClasses(nl, layers)
-    fr, fc, unused = scale.factors(nl, rc, layers, sc)
+    grouping = scale.grouping_for(layers, cfg, sc)
+    for m, mem in grouping.members.items():
+        _log("  merged layer %s = %s" % (m, ", ".join(mem)))
+    fr, fc, unused = scale.factors(nl, rc, layers, sc, grouping)
     for u in unused:
         _log("  warning: scaling for %s matches no resistor class / layer "
              "of this netlist" % u)
@@ -262,18 +266,13 @@ def cmd_scale(args):
     # ---- verification: prediction of the page against a full recompute --
     from .analysis import analyze_netlist
     t = time.time()
-    res_a, idx = analyze_netlist(nl, layers, rc, cfg,
-                                 keep_detail=cfg["max_sinks"])
-    ra = {"nl": nl, "rc": rc, "layers": layers, "results": res_a,
-          "idx": idx}
+    res_a, _ = analyze_netlist(nl, layers, rc, cfg,
+                               keep_detail=cfg["max_sinks"])
     nb = _read(new_path, cfg, new_pos, fmt)
     layers_b = Layers([nl, nb], cfg, st)
     rb = _analyze(nb, layers_b, cfg, None)
-    sR = np.array([sc["r"].get(nm.lower(), 1.0) for nm in rc.names]) * \
-        sc["all_r"]
-    gnames = list(layers.names) + ["?"]
-    sCg = np.array([sc["c"].get(nm.lower(), 1.0) for nm in gnames]) * \
-        sc["all_c"]
+    # the prediction of the page: T' = sum sR[class] sC[pair] M[class, pair]
+    sR = np.array([grouping.r_factor(nm, sc) for nm in rc.names])
     exact = {}
     for r in rb["results"]:
         for a in r.arcs:
@@ -282,8 +281,9 @@ def cmd_scale(args):
     rows = []
     for r in res_a:
         for a in r.arcs:
-            if not hasattr(a, "groups"):
+            if not hasattr(a, "pairs"):
                 continue
+            sCp = np.array(grouping.code_factors(a.pairs, sc))
             for k, d in a.details.items():
                 M = getattr(d, "M", None)
                 if M is None:
@@ -291,7 +291,7 @@ def cmd_scale(args):
                 key = (r.name, a.trans, d.name)
                 if key not in exact:
                     continue
-                tp = float((sR[:, None] * sCg[a.groups][None, :] * M).sum())
+                tp = float((sR[:, None] * sCp[None, :] * M).sum())
                 rp = float((sR * a.cls_reff[k]).sum())
                 te, re_ = exact[key]
                 rows.append([r.name, a.trans, d.name, d.T, tp, te, d.reff, rp,
@@ -473,6 +473,13 @@ def cmd_synth(args):
                 os.path.join(d, "demo_zmap.txt"), os.path.join(d, cf),
                 d.rstrip("/"), o))
         return 0
+    if args.kind == "groups":
+        d = args.out
+        print("example (see %s):\n  %s analyze %s -s %s -c %s -o %s_out" % (
+            os.path.join(d, "README.txt"), command(),
+            os.path.join(d, "groups.spf"), os.path.join(d, "groups.struct"),
+            os.path.join(d, "groups.toml"), d.rstrip("/")))
+        return 0
     cfgf = os.path.join(args.out, "bus_cfg.toml" if args.kind == "bus"
                         else "cell_a_cfg.toml")
     print("example:\n  %s analyze %s -s %s -c %s -o %s_out" % (
@@ -537,11 +544,25 @@ def _apply_zmap(cfg, args):
     _log("z map %s: %d rules" % (path, len(rules)))
 
 
-def _write_layers_debug(out, layers, st):
+def _write_layers_debug(out, layers, st, cfg=None, runs=()):
     """layers_debug.txt: netlist layers with their z source, the z map
-    rules, the ground layers and the structure layer ids (plotLayer /
-    capLayer) with warnings."""
+    rules, the ground layers, the layer groups (layer_merge, cap_groups)
+    and the structure layer ids (plotLayer / capLayer) with warnings."""
     lines = layers.debug_lines()
+    if cfg is not None:
+        import numpy as np
+        from .analysis import cap_pairs
+        from .groups import Grouping
+        g = Grouping.from_cfg(layers.names, cfg)
+        codes = set()
+        for run in runs:
+            for nr in run["results"]:
+                ng = nr.graph
+                if len(ng.cap_val):
+                    codes.update(int(c) for c in np.unique(cap_pairs(
+                        ng, len(layers.names))[ng.cap_kind != 3]))
+        cols = dict(cfg["layer_colors"])
+        lines += [""] + g.debug_lines(codes, cols)
     if st is not None:
         lines += [""] + st.layer_report()
     p = os.path.join(out, "layers_debug.txt")
@@ -607,11 +628,16 @@ def main(argv=None):
                        "--verify recomputes it and compares")
     p.add_argument("netlist")
     p.add_argument("-w", "--whatif", help="scaling file exported by the "
-                   "What-if page (YAML: r:, c:, all_r:, all_c:)")
+                   "What-if page (YAML: r:, c:, g:, all_r:, all_c:, "
+                   "layer_merge:, cap_groups:)")
     p.add_argument("--r", action="append", metavar="LAYER=FACTOR",
-                   help="resistance factor of a resistor class (repeat)")
+                   help="resistance factor of a resistor class or merged "
+                   "layer (repeat)")
     p.add_argument("--c", action="append", metavar="LAYER=FACTOR",
-                   help="capacitance factor of a layer (repeat)")
+                   help="capacitance factor of a layer or merged layer "
+                   "(repeat)")
+    p.add_argument("--g", action="append", metavar="GROUP=FACTOR",
+                   help="capacitance factor of a cap group (repeat)")
     p.add_argument("--pos")
     p.add_argument("--format", choices=("spice", "spf"))
     p.add_argument("-s", "--structure", help="structure file (via layer "
@@ -642,7 +668,7 @@ def main(argv=None):
     p.add_argument("-o", "--out", default="synth")
     p.add_argument("--loads", type=int, default=3)
     p.add_argument("--seg", type=float, default=0.25)
-    p.add_argument("--kind", choices=("cell", "bus", "demo"),
+    p.add_argument("--kind", choices=("cell", "bus", "demo", "groups"),
                    default="cell",
                    help="cell: driver, loads, neighbour (and version b); "
                    "bus: dense coupling between many nets; demo: the "
@@ -656,7 +682,7 @@ def main(argv=None):
     try:
         return args.func(args)
     except (ParseError, StructureError, config_mod.ConfigError,
-            ScaleError) as e:
+            ScaleError, GroupError) as e:
         _log("error: %s" % e)
         return 2
     except BrokenPipeError:

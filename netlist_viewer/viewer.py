@@ -10,11 +10,18 @@ import time
 
 import numpy as np
 
-from . import geometry, quality, stage
+from . import config, geometry, quality, stage
 from .report import PS, FF, aggressors, cap_matrix, top_elements, worst_arc
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 MAX_SINKS_VIEW = 2000
+# settings shown with their values on the Help page
+HELP_PARAMS = ("miller_factor", "driver_res", "short_threshold", "max_sinks",
+               "view_sinks", "max_power_pins", "neck_factor",
+               "neck_min_share", "single_via_share", "process_sigma_r",
+               "process_sigma_c", "process_exact", "view_merge",
+               "ground_z", "ground_layers", "path_vdd", "path_slew",
+               "path_pin_cap", "path_port_load")
 
 
 def b64(a, dtype="<f4"):
@@ -406,11 +413,18 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
     out["capm"] = [[k[0], k[1], k[2], _num(v * FF)]
                    for k, v in sorted(cap_matrix(ng, layers.names).items(),
                                       key=lambda kv: -kv[1])]
-    from .analysis import layer_cap_groups
-    cgrp = layer_cap_groups(ng, np.where(ng.cap_kind == 3, 0.0, ng.cap_val),
-                            len(layers.names)).sum(axis=0)
-    out["cgrp"] = [[int(i), _num(cgrp[i] * FF, 6)]
-                   for i in np.nonzero(cgrp)[0]]
+    # capacitance per layer pair (code of analysis.cap_pairs), without the
+    # capacitors inside the net and without the Miller factor
+    from .analysis import cap_pairs
+    m = ng.cap_kind != 3
+    if m.any():
+        uc, inv = np.unique(cap_pairs(ng, len(layers.names))[m],
+                            return_inverse=True)
+        cv = np.bincount(inv, weights=ng.cap_val[m], minlength=len(uc))
+        out["cpair"] = [[int(c), _num(v * FF, 6)] for c, v in zip(uc, cv)
+                        if v != 0]
+    else:
+        out["cpair"] = []
     out["aggr"] = [[n, pw, _num(c * FF)]
                    for n, pw, c, _ in aggressors(ng, nl)[:40]]
     ev = ElemView(run, nr, cfg, spec) if with_3d else None
@@ -619,9 +633,10 @@ def _pack_arc(run, nr, a, ev):
                       _num(d.cur[e])] for e in top]
         dp["path"] = _pack_path(run, ng, a, d, ev)
         M = getattr(d, "M", None)
-        if M is not None and hasattr(a, "groups"):
+        if M is not None and hasattr(a, "pairs"):
+            # [resistor class, layer pair code, delay ps]; sum = T
             r, g = np.nonzero(M)
-            dp["M"] = [[int(ri), int(a.groups[gi]), _num(M[ri, gi] * PS, 7)]
+            dp["M"] = [[int(ri), int(a.pairs[gi]), _num(M[ri, gi] * PS, 7)]
                        for ri, gi in zip(r, g)]
         cgnd = float(d.contrib_c[ng.cap_kind == 0].sum())
         csig = float(d.contrib_c[ng.cap_kind == 1].sum())
@@ -881,6 +896,18 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                        cfg["view_z_scale"]],
         "view_edges": cfg["view_edges"], "view_select": cfg["view_select"],
         "view_select_color": cfg["view_select_color"],
+        "grouping": {"merge": [[k, list(v)] for k, v in
+                               cfg["layer_merge"].items()],
+                     "cap": [[k, list(v)] for k, v in
+                             cfg["cap_groups"].items()]},
+        "colors": {"layer": [[k, v] for k, v in
+                             cfg["layer_colors"].items()],
+                   "net": [[k, v] for k, v in cfg["net_colors"].items()]},
+        "process_sigma": cfg["process_sigma"],
+        "params": dict((k, cfg[k]) for k in HELP_PARAMS),
+        "param_help": dict((k, config.setting_help(k)) for k in
+                           HELP_PARAMS + ("layer_merge", "cap_groups",
+                                          "process_sigma")),
         "cmd": os.environ.get("NETLIST_VIEWER_BIN") or
         "python -m netlist_viewer"},
         "datasets": [], "structure": None, "diff": None, "quality": []}
@@ -943,7 +970,7 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         rc = run["rc"]
         evs = {}
         ds = {"label": label, "file": run["nl"].path,
-              "groups": list(run["layers"].names) + ["?"],
+              "lnames": list(run["layers"].names),
               "rclasses": rc.names, "rvia": [bool(v) for v in rc.is_via],
               "nets": [], "portfolio": [], "power": []}
         vset = set(id(n) for n in vnets)

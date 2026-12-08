@@ -27,7 +27,8 @@
 #   on / off      key = true    key = false    (lower case)
 #   list          key = ["a", "b"]   (may span lines, trailing comma ok)
 #   table         a [name] header; the key = value lines after it belong to
-#                 the table (layer_map and process_sigma, at the end)
+#                 the table (layer_map, layer_merge, cap_groups,
+#                 layer_colors, net_colors, process_sigma: at the end)
 #   comment       # to the end of the line
 
 
@@ -393,6 +394,19 @@ ground_z_tol = 0.001
 ground_layers = ''
 
 
+# ----------------------------------------------------------------------
+# layer groups and colours (statistics and the page)
+# ----------------------------------------------------------------------
+
+# layer_merge: a table, see [layer_merge] at the end of this file
+
+# cap_groups: a table, see [cap_groups] at the end of this file
+
+# layer_colors: a table, see [layer_colors] at the end of this file
+
+# net_colors: a table, see [net_colors] at the end of this file
+
+
 # ======================================================================
 # Tables.  Every key = value line after a [name] header belongs to that
 # table, so the tables come last: put other settings above them.
@@ -411,11 +425,65 @@ ground_layers = ''
 # add entries below the header
 [layer_map]
 
+# merged layer = [member layers]: layers counted as one layer in the
+# statistics (Net report, Coupling, What-if, Sensitivity, pie charts), e.g.
+# a = ['a1', 'a2', 'a3'].  Each member is a regular expression for the whole
+# layer name, case-insensitive (a plain name matches that layer).  A layer
+# belongs to the first merged layer that matches it.  The 3D view, the z and
+# the structure keep the single layers.  Changeable in the page (Groups tab)
+# example:
+#   a = ['a1', 'a2', 'a3']
+#   poly = ['(a|b)_poly']
+#   M1 = ['M1', 'M1_\w+']    # M1 and M1_dr, M1_x ...
+# default: empty
+# add entries below the header
+[layer_merge]
+
+# group = ['SIDE <-> SIDE', ...]: capacitance between these layers counted
+# as one group in the statistics, the What-if and the Sensitivity, e.g. cf =
+# ['a_poly|b_poly <-> nsd|psd'].  SIDE is a regular expression for the whole
+# layer name (its own or its merged name), case-insensitive; GND is the side
+# of ground capacitors; the two sides in either order.  A layer pair belongs
+# to the first group that matches it.  Changeable in the page (Groups tab)
+# example:
+#   cf = ['a_poly|b_poly <-> nsd|psd']
+#   gate_gnd = ['poly <-> GND']     # a merged name
+#   m1_m2 = ['M1 <-> M2', 'M1 <-> VIA1']
+# default: empty
+# add entries below the header
+[cap_groups]
+
+# name = '#rrggbb': colour of a layer, merged layer or cap group in the 3D
+# view (structure, wires and nodes by layer) and in the charts.  The name is
+# a regular expression for the whole name, case-insensitive; a key equal to
+# the name wins over patterns.  Layers without a colour take the default
+# palette.  Changeable in the page (Groups tab)
+# example:
+#   M1 = '#257de0'
+#   'V\w*' = '#9c9c9c'     # every layer named V...
+#   cf = '#f47230'          # a cap group
+# default: empty
+# add entries below the header
+[layer_colors]
+
+# net = '#rrggbb': colour of a net in the 3D view when 'net colours' is on
+# (several nets at once, each in its colour).  The net is a regular
+# expression for the whole net name, case-insensitive, e.g. 'CLK\w*' =
+# '#f47230'.  Changeable in the page (3D view, Nets)
+# example:
+#   ZN = '#00b894'
+#   'CLK\w*' = '#f47230'
+# default: empty
+# add entries below the header
+[net_colors]
+
 # process ranking: per layer overrides of process_sigma_r / process_sigma_c:
 # layer = { r = x, c = y }
 # example:
 #   M1 = { r = 0.12, c = 0.06 }
 #   VIA1 = { r = 0.2 }
+#   a = { r = 0.08 }       # a merged layer
+#   cf = { c = 0.1 }       # a cap group
 # default: empty
 # add entries below the header
 [process_sigma]
