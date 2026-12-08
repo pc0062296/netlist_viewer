@@ -223,14 +223,19 @@ layer_map.
 
 The tab goes from the basic comparison to the finer one: a tile per netlist
 (T, Ctot, Reff; the others relative to the base), the capacitance share of
-every netlist as pies side by side (by cap group / layer pair, by layer or
-by ground / coupling), then compact tables of the capacitance (Ctotal with
-its parts by cap group / layer pair or by layer; ground and coupling apart),
+every netlist as pies side by side, then compact tables of the capacitance,
 the resistance and the delay, each with a chart that can be switched on
 (bars of the values, one bar per netlist), and the delay sensitivity with a
 What-if. The finer parts are in Details, drawn when opened: why the delay
 changed (attribution), every table with every row, the values of one
 section, the nets or sinks, the matching and the settings.
+
+Capacitance: Ctotal is the total capacitance of a net, split by layer
+(merged layers, the layer groups; a capacitor between two layers half to
+each) or by net. Ccoupling is the capacitance between two different nets
+(signal or power: the other end is not ground), split by coupling group (the
+cap groups; a layer pair in no group stays a pair). Cground = Ctotal -
+Ccoupling.
 
   - Same arc in every netlist: the arc (transition) and the sink are those
     of the base's slowest sink; "Elmore delay, own slowest sink" is each
@@ -266,13 +271,16 @@ The rest is what one ratio per layer or key does not explain: values moved
 along the net, other topology or segmentation, R changes on meshes. The
 waterfall chart goes from T of A through the terms to T of B.
 
-Delay sensitivity and What-if: the knobs are the C of a cap group / layer
-pair, the C of a layer (a pair between two layers half each) or the R of a
-layer. For every netlist the parts M of the nets with the delay split in
-every netlist are summed per knob:
+Delay sensitivity and What-if: the knobs are the Ccoupling of a coupling
+group, the C of a layer (all capacitors, a pair between two layers half
+each), the Cground of a layer (capacitors to ground by their own layer) or
+the R of a layer. For every netlist the parts M of the nets with the delay
+split in every netlist are summed per knob:
 
     elasticity(knob) = sum of M over the knob / T      (% change of T for +1% of the knob)
-    What-if T'       = T + sum over (r, p) of (f_R[r] f_key[p] f_layer[p] all_R all_C - 1) M[r, p]
+    What-if T'       = T + sum over (r, p) of (f_R[r] f_kind[p] f_layer[p] all_R all_C - 1) M[r, p]
+    f_kind[p]        = Cground of the own layer for a capacitor to ground,
+                       else Ccoupling of the coupling group of the pair
     f_layer[p]       = f of the layer for a pair to ground / unknown or inside one layer,
                        else the mean of f of both layers
 

@@ -3898,7 +3898,7 @@
       for (i = 0; i < n; i++) { if (i !== C.base) { order.push(i); } }
       var V = { C: C, base: C.base, order: order, scope: scope || "all", j: net ? C.nets.indexOf(net) : -1 };
       CP.wi = cmpWiNew();
-      ["key", "layer", "r"].forEach(function (k) { Object.keys(w[k] || {}).forEach(function (x) { CP.wi[k]["#" + x] = w[k][x]; }); });
+      ["key", "layer", "gnd", "r"].forEach(function (k) { Object.keys(w[k] || {}).forEach(function (x) { CP.wi[k]["#" + x] = w[k][x]; }); });
       CP.wi.allR = w.allR || 1; CP.wi.allC = w.allC || 1; CP.wi.to = w.to === undefined ? -1 : w.to;
       var out = cmpSensData(V).map(function (s, q) { return [s.T, cmpWiT(s, q), s.n]; });
       CP.wi = keep;
@@ -4479,7 +4479,7 @@
   // aggregate, tables, attribution) with the merged layers and cap groups
   // of every dataset as set on the Groups tab.
   var CP = { init: false, base: 0, scope: "all", net: -1, sel: "slowest", how: "auto", norm: "abs", rows: 0, vs: -1, vsec: "",
-    pieBy: "key", capBy: "key", ch: { cap: false, res: false, del: true }, knob: "key", sy: "el", wi: cmpWiNew(), relch: false, open: {} };
+    pieBy: "layer", capBy: "layer", ch: { cap: false, res: false, del: true }, knob: "key", sy: "el", wi: cmpWiNew(), relch: false, open: {} };
   var CMP_TABLES = [["delay", "Delay", "ps"], ["cap", "Capacitance", "fF"], ["res", "Resistance", ""],
     ["tdel", "Delay by layer (split of the Elmore delay)", "ps"],
     ["sens", "Sensitivity (elasticity of the Elmore delay: % per +1%)", ""], ["net", "Net size", ""]];
@@ -4838,8 +4838,9 @@
   // else in collapsed details, drawn when opened.
   var CMP_HOWS = [["auto", "sum (C, R sums, sizes) / mean (delay, Reff, elasticity)"], ["sum", "sum"], ["mean", "mean"],
     ["median", "median"], ["max", "max"]];
-  var CMP_KNOBS = [["key", "C of cap groups / layer pairs"], ["layer", "C of layers (half rule)"], ["r", "R of layers"]];
-  function cmpWiNew() { return { key: {}, layer: {}, r: {}, allR: 1, allC: 1, to: -1 }; }
+  var CMP_KNOBS = [["key", "Ccoupling of coupling groups"], ["layer", "C of layers (all, half rule)"], ["gnd", "Cground of layers"], ["r", "R of layers"]];
+  var CMP_KNOB_OF = { key: "Ccoupling of ", layer: "C of ", gnd: "Cground of ", r: "R of " };
+  function cmpWiNew() { return { key: {}, layer: {}, gnd: {}, r: {}, allR: 1, allC: 1, to: -1 }; }
   function cmpSelHtml(id, items, v) {
     return "<select id=\"" + id + "\">" + items.map(function (it) {
       return "<option value=\"" + esc(it[0]) + "\"" + (String(it[0]) === String(v) ? " selected" : "") + ">" + esc(it[1]) + "</option>";
@@ -4872,16 +4873,15 @@
     $("cm-tiles").innerHTML = cmpTiles(V);
     var h = "", over = scope === "all" ? (CP.how === "auto" ? "" : "  Over the nets: " + CP.how + ".") : "";
     // 1. capacitance shares
-    h += "<div class=\"card\" id=\"cm-c-pie\"><div class=\"ctitle\">Capacitance share by " +
-      cmpSelHtml("cm-pie-by", [["key", "cap group / layer pair"], ["layer", "layer (half rule)"], ["kind", "ground / coupling"]], CP.pieBy) +
-      " " + qm("compare") + "</div><div class=\"csub\">" + esc(cmpScopeText(V) + (scope === "all" ? ", capacitance summed over the nets" : "") +
-      ".  One pie per netlist (total in the middle); a name has the same colour in every pie.") + "</div>" +
+    if (scope !== "all" && CP.pieBy === "net") { CP.pieBy = "layer"; }
+    h += "<div class=\"card\" id=\"cm-c-pie\"><div class=\"ctitle\">Capacitance share: " +
+      cmpSelHtml("cm-pie-by", [["layer", "Ctotal by layer"], ["coup", "Ccoupling by coupling group"]].concat(scope === "all" ? [["net", "Ctotal by net"]] : [])
+        .concat([["kind", "Ctotal: ground / coupling"]]), CP.pieBy) +
+      " " + qm("compare") + "</div><div class=\"csub\" id=\"cm-pie-sub\"></div>" +
       "<div id=\"cm-pies-l\" class=\"swl\"></div><div id=\"cm-pies\" class=\"plot\"></div></div>";
     // 2.-4. compact tables
     var subs = {
-      cap: (scope === "all" ? "Sum over the nets.  " : "") + "Ctotal and its parts (" + (CP.capBy === "layer" ? "layers, a capacitor between two layers half each" :
-        "cap groups and the layer pairs in no group") + "; the largest of the base first, the rest summed in other); then the same Ctotal by the other end: " +
-        "ground, coupling to signal nets, coupling to power nets.",
+      cap: cmpCapSub(V),
       res: "Reff: driver to the compared sink" + (scope === "all" ? " (mean over the nets)" : "") +
         ".  R per um and per via: R sum / wire length or via count of the layer.",
       del: "Arc: " + (CP.sel === "slowest" ? "the slowest transition of the base" : CP.sel) + "; the sink of the base in every netlist" +
@@ -4889,7 +4889,8 @@
     var comp = {};
     [["cap", "Capacitance", "chart"], ["res", "Resistance", "chart"], ["del", "Delay", "sensitivity chart and What-if"]].forEach(function (c) {
       var rs = comp[c[0]] = cmpCompact(V, c[0]);
-      var by = c[0] === "cap" ? ": Ctotal by " + cmpSelHtml("cm-cap-by", [["key", "cap group / layer pair"], ["layer", "layer (half rule)"]], CP.capBy) : "";
+      var by = c[0] === "cap" ? ": Ctotal by " + cmpSelHtml("cm-cap-by", [["layer", "layer (layer groups)"]].concat(scope === "all" ? [["net", "net"]] : []),
+        scope === "all" ? CP.capBy : "layer") : "";
       h += "<div class=\"card\" id=\"cm-c-" + c[0] + "\"><div class=\"ctitle hd\"><span>" + esc(c[1]) + by + "</span>" + cmpTog("cm-tg-" + c[0], CP.ch[c[0]], c[2]) +
         "</div><div class=\"csub\" id=\"cm-sub-" + c[0] + "\">" + esc(subs[c[0]] + over) + "</div>" +
         "<div class=\"tblwrap free\" id=\"cm-tb-" + c[0] + "\">" + (rs.length ? cmpTableHtml(rs, base, others) : "<p class=\"note\">no rows</p>") + "</div>" +
@@ -4913,9 +4914,7 @@
       CP.capBy = this.value;
       var rs = comp.cap = cmpCompact(V, "cap");
       $("cm-tb-cap").innerHTML = rs.length ? cmpTableHtml(rs, base, others) : "<p class=\"note\">no rows</p>";
-      $("cm-sub-cap").textContent = (scope === "all" ? "Sum over the nets.  " : "") + "Ctotal and its parts (" + (CP.capBy === "layer" ?
-        "layers, a capacitor between two layers half each" : "cap groups and the layer pairs in no group") +
-        "; the largest of the base first, the rest summed in other); then the same Ctotal by the other end: ground, coupling to signal nets, coupling to power nets." + over;
+      $("cm-sub-cap").textContent = cmpCapSub(V) + over;
       cmpChart(V, "cap", rs);
     });
     cmpPies(V);
@@ -4949,7 +4948,9 @@
     });
     return h;
   }
-  // capacitance of netlist i by cap key, layer (half rule) or kind
+  // capacitance of netlist i: Ctotal by layer (half rule), by net or by the
+  // other end (kind); Ccoupling (the other end another net, not ground) by
+  // coupling group (cap group, else layer pair)
   function cmpCapSplit(V, i, by) {
     var C = V.C, d = DATA.datasets[i], G = grp(d), acc = {};
     var add = function (k, v) { acc["#" + k] = (acc["#" + k] || 0) + v; };
@@ -4957,15 +4958,16 @@
       var rec = C.recs[i][k];
       if (!rec) { return; }
       if (by === "kind") {
-        add("ground", rec.c[0] || 0); add("coupling to signal nets", rec.c[1] || 0); add("coupling to power nets", rec.c[2] || 0);
+        add("Cground", rec.c[0] || 0); add("Ccoupling to signal nets", rec.c[1] || 0); add("Ccoupling to power nets", rec.c[2] || 0);
         return;
       }
+      if (by === "net") { add(C.nets[k], (rec.c[0] || 0) + (rec.c[1] || 0) + (rec.c[2] || 0)); return; }
       rec.cp.forEach(function (p) {
         if (by === "layer") {
           var o = {};
           splitPair(G, p[0], p[1], o);
           Object.keys(o).forEach(function (q) { add(q, o[q]); });
-        } else { add(pairLabel(G, p[0]), p[1]); }
+        } else if (gOth(G, p[0]) !== G.L + 1) { add(pairLabel(G, p[0]), p[1]); }
       });
     });
     return acc;
@@ -4985,6 +4987,11 @@
   }
   function cmpPies(V) {
     var C = V.C, by = CP.pieBy, per = {}, nq = V.order.length;
+    $("cm-pie-sub").textContent = cmpScopeText(V) + (V.scope === "all" ? ", summed over the nets" : "") + ".  " + {
+      layer: "Ctotal by layer: merged layers (layer groups), a capacitor between two layers half to each",
+      coup: "Ccoupling (capacitors to other nets) by coupling group (cap groups); a layer pair in no group stays a pair",
+      net: "Ctotal by net: the largest nets of the base", kind: "Ctotal by the other end: ground, other signal nets, power nets" }[by] +
+      ".  One pie per netlist (total in the middle); a name has the same colour in every pie.";
     V.order.forEach(function (i) { per[i] = cmpCapSplit(V, i, by); });
     var keys = cmpKeyOrder(V, per).filter(function (k) { return V.order.some(function (i) { return per[i][k]; }); });
     var keep = keys.length > 8 ? keys.slice(0, 7) : keys, rest = keys.slice(keep.length);
@@ -4992,7 +4999,7 @@
     // else the next free colour of the palette
     var dB = DATA.datasets[V.base], col = {}, used = {}, grey = greyHex();
     keep.forEach(function (k) {
-      var nm = k.slice(1), c = by === "layer" ? layerHex(dB, nm) : by === "key" ? pairHex(dB, nm) : null;
+      var nm = k.slice(1), c = by === "layer" ? layerHex(dB, nm) : by === "coup" ? pairHex(dB, nm) : by === "net" ? colourFor(GRP.ncol, nm) : null;
       if (c && c !== grey && !used[c.toLowerCase()]) { col[k] = c; used[c.toLowerCase()] = 1; }
     });
     var fp = freePal().filter(function (c) { return !used[c.toLowerCase()]; }), q = 0;
@@ -5016,6 +5023,65 @@
     });
     $("cm-pies").style.height = (nq > 3 ? 260 : 300) + "px";
     Plotly.newPlot("cm-pies", traces, baseLayout({ margin: { l: 4, r: 4, t: 4, b: 4 }, showlegend: false }), PCFG);
+  }
+  function cmpCapSub(V) {
+    var byNet = CP.capBy === "net" && V.scope === "all";
+    return (V.scope === "all" ? "Sum over the nets.  " : "") + (byNet ? "Ctotal by net: the largest nets of the base.  " :
+      "Ctotal by layer: merged layers (layer groups), a capacitor between two layers half to each.  ") +
+      "Ccoupling: the capacitors to other nets (signal and power), by coupling group (cap groups; a layer pair in no group stays a pair).  " +
+      "The largest of the base first, the rest summed in other.";
+  }
+  // the capacitance rows as cmpNormalize: value of netlist i, unit
+  function cmpCapNorm(V) {
+    var tot = V.TB.per.map(function (r) { return { ct: r.get("cap", "total", "Ctotal"), wire: r.get("net", "", "wire length (um)") }; });
+    if (CP.norm === "share") { return { f: function (v, i) { return v === null || !tot[i].ct ? null : 100 * v / tot[i].ct; }, unit: "% of Ctot" }; }
+    if (CP.norm === "perum") { return { f: function (v, i) { return v === null || !tot[i].wire ? null : v / tot[i].wire; }, unit: "fF/um" }; }
+    return { f: function (v) { return v; }, unit: "fF" };
+  }
+  // Ccoupling: the capacitors whose other end is another net (signal or
+  // power, not ground), in total and by coupling group (cap group, else
+  // layer pair), every netlist with its own rules, over the scope
+  function cmpCoupRows(V) {
+    var C = V.C, list = V.scope === "net" ? [V.j] : cmpMatched(), N = cmpCapNorm(V);
+    var agg = C.labels.map(function (l, i) {
+      var G = grp(DATA.datasets[i]);
+      return cmpAggregate(list.map(function (k) {
+        var rec = C.recs[i][k], out = new CRows(), acc = {}, keys = [];
+        if (!rec) { return out; }
+        out.put("cap", "", "Ccoupling", (rec.c[1] || 0) + (rec.c[2] || 0), "ext");
+        rec.cp.forEach(function (p) {
+          if (gOth(G, p[0]) === G.L + 1) { return; }
+          var lab = pairLabel(G, p[0]);
+          if (acc["#" + lab] === undefined) { acc["#" + lab] = 0; keys.push(lab); }
+          acc["#" + lab] += p[1];
+        });
+        keys.forEach(function (lab) { out.put("cap", "groups", lab, acc["#" + lab], "ext"); });
+        return out;
+      }), CP.how);
+    });
+    var vals = function (s, k) { return agg.map(function (r, i) { return N.f(r.get("cap", s, k), i); }); };
+    var keys = [], seen = {};
+    agg.forEach(function (r) {
+      r.keys.forEach(function (id) { var k = JSON.parse(id); if (k[1] === "groups" && !seen[id]) { seen[id] = 1; keys.push(k[2]); } });
+    });
+    var tot = vals("", "Ccoupling");
+    return { total: tot.some(function (v) { return v !== null; }) ? tot : null, unit: N.unit,
+      parts: keys.map(function (k) { return ["cap", "groups", k, "ext", vals("groups", k), N.unit]; }) };
+  }
+  // Ctotal of every net found in every netlist
+  function cmpNetCapRows(V) {
+    var C = V.C, wi = C.net_rows.map(function (r) { return r[0]; }).indexOf("wire length (um)"), nets = cmpMatched();
+    var ctOf = function (r) { return (r.c[0] || 0) + (r.c[1] || 0) + (r.c[2] || 0); }, sum = C.labels.map(function () { return 0; });
+    nets.forEach(function (k) { C.recs.forEach(function (rr, i) { sum[i] += ctOf(rr[k]); }); });
+    var unit = CP.norm === "share" ? "% of Ctot" : CP.norm === "perum" ? "fF/um" : "fF";
+    return nets.map(function (k) {
+      return ["cap", "net", C.nets[k], "ext", C.recs.map(function (rr, i) {
+        var r = rr[k], v = ctOf(r), w = wi >= 0 ? r.m[wi] : 0;
+        if (CP.norm === "share") { return sum[i] ? 100 * v / sum[i] : null; }
+        if (CP.norm === "perum") { return w ? v / w : null; }
+        return v;
+      }), unit];
+    });
   }
   // the rows of a compact table: [t, title, key, kind, vals, unit]
   function cmpCompact(V, kind) {
@@ -5041,15 +5107,21 @@
       }
     }
     if (kind === "cap") {
-      // Ctotal and its parts by cap group / layer pair or by layer; the
-      // same Ctotal by the other end of the capacitors apart
-      var tot = sec("cap", "total"), lay = CP.capBy === "layer";
-      var head = lay ? "Ctotal by layer" : "Ctotal by cap group / layer pair";
-      tot.forEach(function (r) { if (r[2] === "Ctotal") { out.push([r[0], head, r[2], r[3], r[4], r[5]]); } });
-      var ks = sec("cap", lay ? "layers (half rule)" : "layer pairs (cap groups whole)");
-      if (ks.length) { put(ks, head, 10, true, 1); }
-      tot.forEach(function (r) {
-        if (r[2] !== "Ctotal" && (r[2] !== "coupling to power nets" || nz(r))) { out.push([r[0], "ground and coupling", r[2], r[3], r[4], r[5]]); }
+      // Ctotal by layer (merged layers) or by net; Ccoupling (capacitors
+      // to other nets) by coupling group; the other end of the capacitors
+      var tot = sec("cap", "total"), get = function (k) { return tot.filter(function (r) { return r[2] === k; })[0]; };
+      var byNet = CP.capBy === "net" && V.scope === "all", h1 = byNet ? "Ctotal by net" : "Ctotal by layer";
+      var ct = get("Ctotal");
+      if (ct) { out.push([ct[0], h1, "Ctotal", ct[3], ct[4], ct[5]]); }
+      var parts = byNet ? cmpNetCapRows(V) : sec("cap", "layers (half rule)");
+      if (parts.length) { put(parts, h1, 10, !(byNet && CP.norm === "perum"), 1); }
+      var cr = cmpCoupRows(V), h2 = "Ccoupling by coupling group";
+      if (cr.total) { out.push(["cap", h2, "Ccoupling", "ext", cr.total, cr.unit]); }
+      if (cr.parts.length) { put(cr.parts, h2, 10, true, 1); }
+      [["coupling to signal nets", "Ccoupling to signal nets"], ["coupling to power nets", "Ccoupling to power nets"], ["ground", "Cground"],
+        ["coupling share (%)", "coupling share (% of Ctotal)"]].forEach(function (x) {
+        var r = get(x[0]);
+        if (r && (x[0] !== "coupling to power nets" || nz(r))) { out.push([r[0], "by the other end", x[1], r[3], r[4], r[5]]); }
       });
     } else if (kind === "res") {
       sec("res", "Reff (ohm)").forEach(function (r) { out.push([r[0], "Reff", r[2], r[3], r[4], r[5]]); });
@@ -5076,7 +5148,7 @@
     if (kind === "del") { cmpDelayBlock(V); return; }
     var secs = [], by = {};
     rs.forEach(function (r) {
-      if (r[2] === "coupling share (%)") { return; }
+      if (r[2].indexOf("coupling share") === 0) { return; }
       if (!by[r[1]]) { by[r[1]] = []; secs.push(r[1]); }
       by[r[1]].push(r);
     });
@@ -5116,7 +5188,7 @@
     $(id).style.height = (height || 250) + "px";
     Plotly.newPlot(id, traces, baseLayout({ barmode: "group", bargap: 0.28, bargroupgap: 0.06,
       margin: { l: 60, r: 10, t: 8, b: 40 },
-      xaxis: { type: "category", tickangle: cats.length > 5 ? -30 : 0 },
+      xaxis: { type: "category", tickangle: cats.length > 5 || cats.join("").length > 40 ? -30 : 0 },
       yaxis: { title: { text: ytitle || "" }, zeroline: true },
       // the total apart from its parts
       shapes: divide === null || divide === undefined ? [] : [{ type: "line", xref: "x", yref: "paper", x0: divide, x1: divide, y0: 0, y1: 1,
@@ -5126,8 +5198,8 @@
   // ---- delay sensitivity and What-if of the Compare tab
   // The delay split of the nets with it in every netlist: per netlist the
   // parts M summed over the nets by [R layer, cap key, own layer, other
-  // layer ("" for ground / unknown)], the summed Elmore delay T and the
-  // count of nets.  The arc and sink of the base in every netlist.
+  // layer ("" for ground / unknown), "g" for ground else ""] (the value
+  // last), the summed Elmore delay T and the count of nets.  The arc and sink of the base in every netlist.
   function cmpSensData(V) {
     var C = V.C, R = C.recs, b = V.base;
     var list = (V.scope === "net" ? [V.j] : cmpMatched()).filter(function (k) {
@@ -5140,7 +5212,7 @@
         T += a.T;
         a.M.forEach(function (m) {
           var o = gOwn(G, m[1]), t = gOth(G, m[1]);
-          var key = [dispOf(G, rcl[m[0]]), pairLabel(G, m[1]), G.disp[o], t < G.L ? G.disp[t] : ""].join("\n");
+          var key = [dispOf(G, rcl[m[0]]), pairLabel(G, m[1]), G.disp[o], t < G.L ? G.disp[t] : "", t === G.L + 1 ? "g" : ""].join("\n");
           if (acc["#" + key] === undefined) { acc["#" + key] = 0; keys.push(key); }
           acc["#" + key] += m[2];
         });
@@ -5148,19 +5220,20 @@
       return { T: T, n: list.length, parts: keys.map(function (k) { var p = k.split("\n"); p.push(acc["#" + k]); return p; }) };
     });
   }
-  // the What-if factor of a part [R layer, cap key, own layer, other layer]
-  // in netlist i: R of the layer x C of the cap key x C of the layers (two
-  // layers: the mean) x all R x all C
+  // the What-if factor of a part [R layer, cap key, own layer, other layer,
+  // ground] in netlist i: R of the layer x C of the layers (two layers: the
+  // mean) x (ground: Cground of the own layer, else Ccoupling of the
+  // coupling group) x all R x all C
   function cmpWiFac(i, p) {
     var w = CP.wi;
     if (w.to >= 0 && w.to !== i) { return 1; }
     var f = function (o, k) { var v = o["#" + k]; return v === undefined ? 1 : v; };
     var fl = p[3] ? 0.5 * (f(w.layer, p[2]) + f(w.layer, p[3])) : f(w.layer, p[2]);
-    return f(w.r, p[0]) * w.allR * f(w.key, p[1]) * fl * w.allC;
+    return f(w.r, p[0]) * w.allR * (p[4] ? f(w.gnd, p[2]) : f(w.key, p[1])) * fl * w.allC;
   }
   function cmpWiT(S, i) {
     var t = S.T;
-    S.parts.forEach(function (p) { t += (cmpWiFac(i, p) - 1) * p[4]; });
+    S.parts.forEach(function (p) { t += (cmpWiFac(i, p) - 1) * p[5]; });
     return t;
   }
   // {"#knob": delay part} per netlist (index of the netlist); wi: with the
@@ -5171,9 +5244,10 @@
       var acc = per[i] = {};
       var add = function (k, v) { acc["#" + k] = (acc["#" + k] || 0) + v; };
       V.sens[i].parts.forEach(function (p) {
-        var v = p[4] * (wi ? cmpWiFac(i, p) : 1);
+        var v = p[5] * (wi ? cmpWiFac(i, p) : 1);
         if (mode === "r") { add(p[0], v); }
-        else if (mode === "key") { add(p[1], v); }
+        else if (mode === "key") { if (!p[4]) { add(p[1], v); } }
+        else if (mode === "gnd") { if (p[4]) { add(p[2], v); } }
         else if (!p[3] || p[3] === p[2]) { add(p[2], v); }
         else { add(p[2], 0.5 * v); add(p[3], 0.5 * v); }
       });
@@ -5239,7 +5313,7 @@
     var per = V.scope === "all" ? " per net (mean)" : "";
     var tip = function (i, q) {
       var p0 = part(K0, i, q), el = S[i].T ? p0 / S[i].T : null;
-      var s = C.labels[i] + ": " + (CP.knob === "r" ? "R of " : "C of ") + cats[q] + "<br>elasticity " + fmt(el, 3) +
+      var s = C.labels[i] + ": " + CMP_KNOB_OF[CP.knob] + cats[q] + "<br>elasticity " + fmt(el, 3) +
         ": +1% -> " + (el >= 0 ? "+" : "") + fmt(el, 3) + "% of T<br>delay part " + fmt(S[i].n ? p0 / S[i].n : null, 4) + " ps of T " +
         fmt(S[i].n ? S[i].T / S[i].n : null, 4) + " ps" + per;
       if (y === "wi") { s += "<br>with the What-if " + fmt(S[i].n ? part(K, i, q) / S[i].n : null, 4) + " ps"; }
@@ -5252,7 +5326,7 @@
   // the % input
   function cmpWiInputs(V) {
     var C = V.C, S = V.sens, K = cmpKnobs(V, false), o = CP.wi[CP.knob];
-    var h = "<table class=\"wt\"><thead><tr><th class=\"l\">" + (CP.knob === "r" ? "R of" : "C of") + "</th>" + V.order.map(function (i) {
+    var h = "<table class=\"wt\"><thead><tr><th class=\"l\">" + CMP_KNOB_OF[CP.knob] + "</th>" + V.order.map(function (i) {
       return "<th title=\"elasticity in " + esc(C.labels[i]) + "\"><i class=\"dot\" style=\"background:" + cmpCol(i) + "\"></i>" + esc(C.labels[i]) + "</th>";
     }).join("") + "<th>change %</th></tr></thead><tbody>";
     K.keys.forEach(function (k) {
@@ -5284,11 +5358,15 @@
     });
     var m = V.scope === "all" ? ", mean" : "";
     $("cm-wi-res").innerHTML = tbl(["netlist", "T (ps" + m + ")", "What-if T", "change", "vs " + C.labels[b] + ": now -> What-if"], rows);
-    var act = [], here = { key: {}, layer: {}, r: {} };
+    var act = [], here = { key: {}, layer: {}, gnd: {}, r: {} };
     V.order.forEach(function (i) {
-      S[i].parts.forEach(function (p) { here.r[p[0]] = 1; here.key[p[1]] = 1; here.layer[p[2]] = 1; if (p[3]) { here.layer[p[3]] = 1; } });
+      S[i].parts.forEach(function (p) {
+        here.r[p[0]] = 1; here.layer[p[2]] = 1;
+        if (p[3]) { here.layer[p[3]] = 1; }
+        if (p[4]) { here.gnd[p[2]] = 1; } else { here.key[p[1]] = 1; }
+      });
     });
-    [["key", "C "], ["layer", "C of layer "], ["r", "R "]].forEach(function (x) {
+    [["key", "Ccoupling "], ["layer", "C of layer "], ["gnd", "Cground of layer "], ["r", "R "]].forEach(function (x) {
       Object.keys(w[x[0]]).forEach(function (k) {
         act.push(x[1] + k.slice(1) + " " + (w[x[0]][k] >= 1 ? "+" : "") + pctOf(w[x[0]][k]) + "%" + (here[x[0]][k.slice(1)] ? "" : " (not in these nets)"));
       });
@@ -5296,7 +5374,7 @@
     if (w.allR !== 1) { act.push("all R " + (w.allR >= 1 ? "+" : "") + pctOf(w.allR) + "%"); }
     if (w.allC !== 1) { act.push("all C " + (w.allC >= 1 ? "+" : "") + pctOf(w.allC) + "%"); }
     $("cm-wi-act").textContent = act.length ? "Changes (" + (w.to >= 0 ? "only " + C.labels[w.to] : "every netlist") + "): " + act.join(", ") +
-      ".  The changes of every knob list apply together." : "No change yet: type a % for a knob (the knob lists of C keys, C layers and R apply together).";
+      ".  The changes of every knob list apply together." : "No change yet: type a % for a knob (the changes of every knob list apply together).";
   }
   // a detail block, drawn when opened
   function cmpDetail(V, k) {
