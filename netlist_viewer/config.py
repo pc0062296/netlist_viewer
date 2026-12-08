@@ -108,6 +108,10 @@ SETTINGS = [
     ("diff_tile", "auto",
      "diff: tile size in um for the region map of the delay difference, "
      "or auto (about 24 tiles across the net)"),
+    ("compare_detail_nets", 400,
+     "compare: the delay split by layer (Delay by layer, Sensitivity and "
+     "the delay attribution of the Compare tab) is embedded for this many "
+     "nets, the slowest; 0 = every net.  The other tables use every net"),
     # ---- structure / 3D view ------------------------------------------
     ("struct_xy_scale", "auto",
      "structure file x/y unit in um (e.g. 0.001 when the file is in nm), "
@@ -272,7 +276,7 @@ SECTIONS = {
     "spice_delimiter": "netlist reading and net roles",
     "miller_factor": "delay analysis",
     "neck_factor": "sensitivity and process ranking",
-    "diff_tile": "version diff",
+    "diff_tile": "version diff and comparison",
     "struct_xy_scale": "structure file and 3D view",
     "signal_paths": "signal paths",
     "layer_map": "layer names, heights and ground",
@@ -366,9 +370,10 @@ def auto_file():
     return DEFAULT_FILE if os.path.isfile(DEFAULT_FILE) else None
 
 
-def load(path=None, auto=True):
+def load(path=None, auto=True, extra=()):
     """Defaults, then the automatic settings file (auto=True), then the
-    file given with -c."""
+    file given with -c, then extra: more files or (label, dict) pairs (the
+    own settings of a netlist of a comparison)."""
     cfg = Config(copy.deepcopy(DEFAULTS))
     cfg.files = []
     paths = []
@@ -382,23 +387,36 @@ def load(path=None, auto=True):
         if not (paths and os.path.samefile(paths[0], path)):
             paths.append(path)
     for p in paths:
-        data = read_file(p)
-        keys, changed = [], []
-        for k, v in data.items():
-            if k not in DEFAULTS:
-                near = difflib.get_close_matches(str(k), list(DEFAULTS), 1)
-                raise ConfigError(
-                    "%s: unknown setting %r%s (see 'netlist_viewer "
-                    "config')" % (p, k, " - did you mean %s?" % near[0]
-                                  if near else ""))
-            if v is None:
-                continue
-            cfg[k] = _coerce(p, k, v)
-            keys.append(k)
-            if cfg[k] != DEFAULTS[k]:
-                changed.append(k)
-        _check_tables(p, cfg)
-        cfg.files.append((p, keys, changed))
+        apply(cfg, p, read_file(p))
+    for e in extra or ():
+        if isinstance(e, tuple):
+            apply(cfg, e[0], e[1])
+        else:
+            if not os.path.isfile(e):
+                raise ConfigError("%s: no such settings file" % e)
+            apply(cfg, e, read_file(e))
+    return cfg
+
+
+def apply(cfg, source, data):
+    """Settings of one file (a dict) onto cfg; cfg.files gets (source,
+    keys, changed)."""
+    keys, changed = [], []
+    for k, v in data.items():
+        if k not in DEFAULTS:
+            near = difflib.get_close_matches(str(k), list(DEFAULTS), 1)
+            raise ConfigError(
+                "%s: unknown setting %r%s (see 'netlist_viewer "
+                "config')" % (source, k, " - did you mean %s?" % near[0]
+                              if near else ""))
+        if v is None:
+            continue
+        cfg[k] = _coerce(source, k, v)
+        keys.append(k)
+        if cfg[k] != DEFAULTS[k]:
+            changed.append(k)
+    _check_tables(source, cfg)
+    cfg.files.append((source, keys, changed))
     return cfg
 
 

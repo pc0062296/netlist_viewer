@@ -172,7 +172,7 @@ process_exact = true
 
 
 # ----------------------------------------------------------------------
-# version diff
+# version diff and comparison
 # ----------------------------------------------------------------------
 
 # diff: tile size in um for the region map of the delay difference, or auto
@@ -181,6 +181,12 @@ process_exact = true
 #   diff_tile = 2.0
 # default: "auto"
 diff_tile = "auto"
+
+# compare: the delay split by layer (Delay by layer, Sensitivity and the
+# delay attribution of the Compare tab) is embedded for this many nets, the
+# slowest; 0 = every net.  The other tables use every net
+# default: 400
+compare_detail_nets = 400
 
 
 # ----------------------------------------------------------------------
@@ -429,8 +435,9 @@ ground_layers = ''
 # statistics (Net report, Coupling, What-if, Sensitivity, pie charts), e.g.
 # a = ['a1', 'a2', 'a3'].  Each member is a regular expression for the whole
 # layer name, case-insensitive (a plain name matches that layer).  A layer
-# belongs to the first merged layer that matches it.  The 3D view, the z and
-# the structure keep the single layers.  Changeable in the page (Groups tab)
+# belongs to the first merged layer that matches it; a layer with the name
+# of a merged layer belongs to it.  The 3D view, the z and the structure
+# keep the single layers.  Changeable in the page (Groups tab)
 # example:
 #   a = ['a1', 'a2', 'a3']
 #   poly = ['(a|b)_poly']

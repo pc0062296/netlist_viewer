@@ -299,3 +299,14 @@ a.qm:hover { background: var(--series-1); }
 tr.flash td { background: rgba(37, 125, 224, 0.15); }
 .netrow input.ncol { width: 18px; height: 16px; padding: 0; border: 0; background: none; cursor: pointer; }
 .netrow input.ncol.unset { opacity: 0.25; }
+
+/* ---- compare tab ------------------------------------------------------ */
+table.t.cmp td.g, table.t.cmp th.g { border-left: 1px solid var(--axis); }
+table.t.cmp tr.sec td { color: var(--text-secondary); font-weight: 600;
+  padding-top: 8px; background: var(--page); }
+table.t td.big { font-weight: 700; }
+.tile .v i.dot { display: inline-block; width: 10px; height: 10px;
+  border-radius: 5px; margin-right: 6px; vertical-align: middle; }
+.grid2.flush { padding: 0; }
+.tblwrap.free { max-height: none; }
+.card .ctitle select { font-weight: 600; }

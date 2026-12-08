@@ -225,6 +225,62 @@ class Grouping(object):
                     break
         return out
 
+    # ---- keys of the statistics (the page: dispOf, pairKey, pairLabel,
+    # splitPair) ---------------------------------------------------------
+    def disp_of(self, name):
+        """Merged name of a layer or resistor class name (else itself)."""
+        i = self._index(name)
+        return name if i is None else self.disp[i]
+
+    def _dpos(self):
+        if not hasattr(self, "_dp"):
+            dp = {}
+            for k in self.disp + [UNKNOWN]:
+                if k not in dp:
+                    dp[k] = len(dp)
+            self._dp = dp
+        return self._dp
+
+    def pair_key(self, code):
+        """'A <-> B' with merged names, the lower layer first, GND last."""
+        own, oth = self.decode(code)
+        a = self.disp_name(own)
+        b = GND if oth == -2 else self.disp_name(oth)
+        dp = self._dpos()
+        pa = 1e9 if a == GND else dp[a]
+        pb = 1e9 if b == GND else dp[b]
+        return "%s <-> %s" % ((a, b) if pa <= pb else (b, a))
+
+    def pair_group(self, code):
+        """First cap group of a pair code, or None (cached)."""
+        if not hasattr(self, "_pg"):
+            self._pg = {}
+        code = int(code)
+        if code not in self._pg:
+            own, oth = self.decode(code)
+            g = self.pair_groups(own, oth)
+            self._pg[code] = g[0] if g else None
+        return self._pg[code]
+
+    def pair_label(self, code):
+        """The cap group of a pair code, else its pair key."""
+        return self.pair_group(code) or self.pair_key(code)
+
+    def split_pair(self, code, v, acc):
+        """v of a pair code onto merged layers: ground, unknown and
+        same-layer pairs whole to the own layer, else half to each."""
+        own, oth = self.decode(code)
+        a = self.disp_name(own)
+        if oth < 0:
+            acc[a] = acc.get(a, 0.0) + v
+            return
+        b = self.disp_name(oth)
+        if a == b:
+            acc[a] = acc.get(a, 0.0) + v
+            return
+        acc[a] = acc.get(a, 0.0) + 0.5 * v
+        acc[b] = acc.get(b, 0.0) + 0.5 * v
+
     # ---- What-if factors -------------------------------------------------
     def r_factor(self, name, sc):
         """Resistance factor of a resistor class (a layer name)."""

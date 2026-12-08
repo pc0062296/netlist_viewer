@@ -91,13 +91,35 @@
   // changed on the Groups tab); GRP.ver invalidates the cached resolution.
   var PAL_L = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
   var PAL_D = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
-  var GRP = { ver: 0, merge: [], cap: [], lcol: [], ncol: [] };
+  // Merged layers and cap groups are per dataset (GRP.sets[i]; one shared
+  // object when GRP.same): the netlists of a comparison have their own
+  // settings.  GRP.merge / GRP.cap are the set being edited (GRP.edit).
+  var GRP = { ver: 0, merge: [], cap: [], lcol: [], ncol: [], sets: [], edit: 0, same: true };
+  DATA.datasets.forEach(function (d, i) { d._i = i; });
+  function grpCopy(rows) { return (rows || []).map(function (e) { return [String(e[0]), e[1].map(String)]; }); }
   function grpFromSettings() {
-    var g = DATA.meta.grouping || {}, c = DATA.meta.colors || {};
-    GRP.merge = (g.merge || []).map(function (e) { return [String(e[0]), e[1].map(String)]; });
-    GRP.cap = (g.cap || []).map(function (e) { return [String(e[0]), e[1].map(String)]; });
+    var g0 = DATA.meta.grouping || {}, c = DATA.meta.colors || {};
+    var per = DATA.datasets.map(function (d) {
+      var g = d.grouping || g0;
+      return { merge: grpCopy(g.merge), cap: grpCopy(g.cap) };
+    });
+    if (!per.length) { per = [{ merge: grpCopy(g0.merge), cap: grpCopy(g0.cap) }]; }
+    var same = per.every(function (x) { return JSON.stringify(x) === JSON.stringify(per[0]); });
+    GRP.sets = same ? per.map(function () { return per[0]; }) : per;
+    GRP.same = same;
+    grpEdit(GRP.edit < GRP.sets.length ? GRP.edit : 0);
     GRP.lcol = (c.layer || []).map(function (e) { return [String(e[0]), String(e[1])]; });
     GRP.ncol = (c.net || []).map(function (e) { return [String(e[0]), String(e[1])]; });
+    GRP.ver++;
+  }
+  function grpEdit(i) { GRP.edit = i; GRP.merge = GRP.sets[i].merge; GRP.cap = GRP.sets[i].cap; }
+  function grpRules(d) { return GRP.sets[d && d._i !== undefined ? d._i : 0] || GRP; }
+  // one set for every dataset (the edited one) or a copy per dataset
+  function grpSame(on) {
+    if (on) { var x = GRP.sets[GRP.edit]; GRP.sets = GRP.sets.map(function () { return x; }); }
+    else { GRP.sets = GRP.sets.map(function (x) { return { merge: grpCopy(x.merge), cap: grpCopy(x.cap) }; }); }
+    GRP.same = on;
+    grpEdit(GRP.edit);
     GRP.ver++;
   }
   grpFromSettings();
@@ -118,7 +140,8 @@
   function grp(d) {
     if (d._grp && d._grp.ver === GRP.ver) { return d._grp; }
     var names = d.lnames, L = names.length, disp = names.slice(), members = {}, bad = [], unused = [];
-    var rules = GRP.merge.map(function (m) {
+    var RS = grpRules(d);
+    var rules = RS.merge.map(function (m) {
       return { name: m[0], pats: m[1].map(function (p) {
         var rx = wholeRx(p);
         if (!rx) { bad.push("merged layer " + m[0] + ": bad pattern '" + p + "'"); }
@@ -160,7 +183,7 @@
     disp.push("?");
     var dlist = [], dpos = {};
     disp.forEach(function (k) { if (dpos[k] === undefined) { dpos[k] = dlist.length; dlist.push(k); } });
-    var groups = GRP.cap.map(function (g) {
+    var groups = RS.cap.map(function (g) {
       return { name: g[0], sides: g[1].map(function (e) {
         var s = capSides(e);
         if (!s) { bad.push("cap group " + g[0] + ": '" + e + "' is not 'SIDE <-> SIDE'"); return null; }
@@ -300,6 +323,10 @@
   function grpToml() {
     var out = ["# layer groups and colours (netlist_viewer page, Groups tab)",
       "# paste into config/config.toml, replacing these tables there", ""];
+    if (!GRP.same) {
+      var dd = DATA.datasets[GRP.edit];
+      out.splice(1, 0, "# merged layers and cap groups of " + dd.label + " (" + dd.file.split("/").pop() + ")");
+    }
     function table(name, rows, list) {
       out.push("[" + name + "]");
       rows.forEach(function (r) {
@@ -424,8 +451,8 @@
       }).map(function (r) { return [r[0], r[1].trim()]; });
     }
     var got = [];
-    if (t.layer_merge) { GRP.merge = lists(t.layer_merge); got.push("layer_merge"); }
-    if (t.cap_groups) { GRP.cap = lists(t.cap_groups); got.push("cap_groups"); }
+    if (t.layer_merge) { GRP.sets[GRP.edit].merge = GRP.merge = lists(t.layer_merge); got.push("layer_merge"); }
+    if (t.cap_groups) { GRP.sets[GRP.edit].cap = GRP.cap = lists(t.cap_groups); got.push("cap_groups"); }
     if (t.layer_colors) { GRP.lcol = cols(t.layer_colors); got.push("layer_colors"); }
     if (t.net_colors) { GRP.ncol = cols(t.net_colors); got.push("net_colors"); }
     GRP.ver++;
@@ -455,8 +482,10 @@
     if (id === "thelp") { renderHelp(); }
     if (id === "tdiff") { renderDiff(); }
     if (id === "tsum") { renderSummary(); }
+    if (id === "tcmp") { renderCompare(); }
   }
   if (!DATA.diff) { $("tab-diff-btn").style.display = "none"; }
+  if (!DATA.compare) { $("tab-cmp-btn").style.display = "none"; }
   $("theme-sel").addEventListener("change", function () {
     var v = this.value;
     if (v === "auto") { document.documentElement.removeAttribute("data-theme"); }
@@ -755,7 +784,7 @@
     $("chips").innerHTML = CHIPS.filter(function (c) {
       return (c[0] !== "sf" || stHas(1)) && (c[0] !== "sd" || stHas(2));
     }).map(function (c) {
-      var dis = (c[0] === "st" || c[0] === "cf") && !DATA.structure;
+      var dis = (c[0] === "st" || c[0] === "cf") && !stOk();
       return "<button class=\"chip" + (S.show[c[0]] && !dis ? " on" : "") + "\" data-k=\"" + c[0] + "\"" +
         (dis ? " disabled" : "") + ">" + c[1] + "</button>";
     }).join("");
@@ -2141,9 +2170,15 @@
       stLayers.push(entry);
     }
   }
+  // the structure file belongs to these datasets (a comparison: the
+  // netlists read with it); the others show no structure
+  function stOk() {
+    var sd = DATA.structure_ds;
+    return !!DATA.structure && (!sd || !DATA.compare || sd.indexOf(S.ds) >= 0);
+  }
   function structureVisibility() {
     if (!stGroup) { return; }
-    stGroup.visible = S.show.st;
+    stGroup.visible = S.show.st && stOk();
     stLayers.forEach(function (e) {
       var on = rowOn(e.key, "s") && (e.cat !== 1 || S.show.sf) && (e.cat !== 2 || S.show.sd);
       e.on = on;
@@ -3742,7 +3777,7 @@
           "\" data-k=\"" + esc(r.key) + "\" data-kind=\"" + kind + "\" title=\"% change of " + (kind === "r" ? "R" : "C") + " of " + esc(r.name) + "\"></td>";
       }
       var tip = r.kind === "group" ? G.groups.filter(function (g) { return g.name === r.name; }).map(function () {
-        return GRP.cap.filter(function (c) { return c[0] === r.name; })[0][1].join("; ");
+        return grpRules(DATA.datasets[W.ds]).cap.filter(function (c) { return c[0] === r.name; })[0][1].join("; ");
       })[0] : (G.members[r.name] ? "merged: " + G.members[r.name].join(", ") : "");
       h += "<tr><td class=\"l\" title=\"" + esc(tip || r.name) + "\">" + esc(r.name) + (G.members[r.name] ? " <span class=\"tg\">(" + G.members[r.name].length + ")</span>" : "") + "</td>" +
         (r.kind === "group" ? "<td></td>" + inp("g", true) : inp("r", r.hasR) + inp("c", r.hasC)) +
@@ -3805,9 +3840,9 @@
       "# capacitance factor per cap group (times the layer factors)\ng:\n" + block(W.g, "g") + "\n" +
       "all_r: " + (rall === null ? 1 : rall) + "\nall_c: " + (call === null ? 1 : call) + "\n" +
       "# the layer groups of the page (the scale command uses them)\nlayer_merge:\n" +
-      (GRP.merge.length ? GRP.merge.map(function (m) { return "  " + q(m[0]) + ": [" + m[1].map(q).join(", ") + "]"; }).join("\n") : "  {}") +
+      (grpRules(d).merge.length ? grpRules(d).merge.map(function (m) { return "  " + q(m[0]) + ": [" + m[1].map(q).join(", ") + "]"; }).join("\n") : "  {}") +
       "\ncap_groups:\n" +
-      (GRP.cap.length ? GRP.cap.map(function (m) { return "  " + q(m[0]) + ": [" + m[1].map(q).join(", ") + "]"; }).join("\n") : "  {}") + "\n";
+      (grpRules(d).cap.length ? grpRules(d).cap.map(function (m) { return "  " + q(m[0]) + ": [" + m[1].map(q).join(", ") + "]"; }).join("\n") : "  {}") + "\n";
     return y.replace(/:\n  \{\}/g, ": {}");
   }
   function whatifCmd() {
@@ -3846,6 +3881,15 @@
   // groups, the sensitivities and the pie totals of dataset 0)
   window.NLV_TEST = {
     whatif: function () { return W.res; },
+    // the index tables and the delay attribution of the Compare tab
+    cmpTables: function (scope, net, sel, how) {
+      var C = DATA.compare, j = net === undefined || net === null ? -1 : C.nets.indexOf(net);
+      return cmpTables(scope || "all", j, sel || "slowest", how || "auto", C.base).rows;
+    },
+    cmpAttrib: function (net, other) {
+      var C = DATA.compare, j = C.nets.indexOf(net);
+      return cmpAttrib(C.recs[C.base][j], DATA.datasets[C.base], C.recs[other][j], DATA.datasets[other], "slowest");
+    },
     applyToml: function (text) { var r = grpApplyToml(tomlGroups(text)); grpChanged(true); return r; },
     grpInfo: function () {
       var G = grp(DATA.datasets[0]), pg = {};
@@ -4277,12 +4321,30 @@
   var GT = { init: false, ds: 0, timer: null };
   function initGroups() {
     fillDs($("g-ds"));
-    $("g-ds").addEventListener("change", function () { GT.ds = +this.value; renderGroups(); });
+    GT.ds = GRP.edit;
+    $("g-ds").value = GT.ds;
+    $("g-ds").addEventListener("change", function () { GT.ds = +this.value; grpEdit(GT.ds); renderGroups(); });
+    if (DATA.datasets.length > 1) {
+      $("g-same-l").style.display = "";
+      $("g-same").checked = GRP.same;
+      $("g-same").addEventListener("change", function () {
+        grpSame(this.checked);
+        $("g-msg").textContent = this.checked ? "the rules of " + DATA.datasets[GT.ds].label + " for every dataset" :
+          "own rules per dataset (copies; choose the dataset to edit)";
+        grpChanged(true);
+      });
+    }
     $("g-merge-add").addEventListener("click", function () { GRP.merge.push(["new_layer", [""]]); grpChanged(true); });
     $("g-cap-add").addEventListener("click", function () { GRP.cap.push(["new_group", [" <-> "]]); grpChanged(true); });
     $("g-lcol-add").addEventListener("click", function () { GRP.lcol.push(["name", pal()[GRP.lcol.length % 8]]); grpChanged(true); });
     $("g-ncol-add").addEventListener("click", function () { GRP.ncol.push(["net", pal()[GRP.ncol.length % 8]]); grpChanged(true); });
-    $("g-reset").addEventListener("click", function () { grpFromSettings(); grpChanged(true); $("g-msg").textContent = "back to the settings file"; });
+    $("g-reset").addEventListener("click", function () {
+      GRP.edit = GT.ds;
+      grpFromSettings();
+      if ($("g-same")) { $("g-same").checked = GRP.same; }
+      grpChanged(true);
+      $("g-msg").textContent = "back to the settings file";
+    });
     $("g-export").addEventListener("click", function () { download("groups_colours.toml", grpToml()); });
     $("g-import").addEventListener("change", function () {
       var f = this.files && this.files[0], inp = this;
@@ -4363,9 +4425,16 @@
       if (gs.length) { (grpOf[gs[0]] = grpOf[gs[0]] || {})[k] = 1; }
     });
     h += "<div class=\"ghead\">Layers (bottom to top) and their colours</div><div class=\"swl\">";
+    // a comparison: one layer list for all netlists; show this one's layers
+    var here = d.present ? {} : null;
+    (d.present || []).forEach(function (nm) { here[wkey(nm)] = 1; });
     G.dlist.forEach(function (k) {
       if (k === "?") { return; }
       var mem = G.members[k];
+      if (here) {
+        mem = mem ? mem.filter(function (m) { return here[wkey(m)]; }) : null;
+        if (mem ? !mem.length : !here[wkey(k)]) { return; }
+      }
       h += "<span class=\"sw\"><i style=\"background:" + layerHex(d, k) + "\"></i>" + esc(k) + (mem ? " = " + esc(mem.join(" + ")) : "") + "</span>";
     });
     h += "</div><div class=\"ghead\">Cap groups (capacitance of all nets of the dataset)</div>";
@@ -4384,6 +4453,676 @@
     $("g-toml").value = grpToml();
   }
 
+  // ---------------------------------------------------------- compare tab
+  // The netlists of a comparison against a base (DATA.compare, written by
+  // compare.py): index tables (rows = indices, columns = base, other,
+  // difference, relative difference), the delay attribution (waterfall),
+  // the nets and the sinks.  The rows follow compare.py (net_rows,
+  // aggregate, tables, attribution) with the merged layers and cap groups
+  // of every dataset as set on the Groups tab.
+  var CP = { init: false, base: 0, scope: "all", net: -1, sel: "slowest", how: "auto", norm: "abs", rows: 0, vs: -1, vsec: "" };
+  var CMP_TABLES = [["delay", "Delay", "ps"], ["cap", "Capacitance", "fF"], ["res", "Resistance", ""],
+    ["tdel", "Delay by layer (split of the Elmore delay)", "ps"],
+    ["sens", "Sensitivity (elasticity of the Elmore delay: % per +1%)", ""], ["net", "Net size", ""]];
+  var CMP_SECTIONS = {
+    delay: [""],
+    cap: ["total", "cap groups", "layers (half rule)", "layer pairs (cap groups whole)"],
+    res: ["Reff (ohm)", "Reff by layer (ohm)", "R sum by layer (ohm)", "R per length (ohm/um)", "R per via (ohm)",
+      "wire length (um)", "via count"],
+    tdel: ["resistance contribution by layer", "capacitance delay cost by layer pair / cap group"],
+    sens: ["R of layer", "C of layer (half rule)", "C of cap group"],
+    net: [""] };
+  var CMP_TAG = { "cap groups": "group", "layers (half rule)": "layer", "layer pairs (cap groups whole)": "pair",
+    "Reff by layer (ohm)": "Reff", "R sum by layer (ohm)": "R sum", "R per length (ohm/um)": "R/um", "R per via (ohm)": "R/via",
+    "wire length (um)": "length", "via count": "vias", "resistance contribution by layer": "R",
+    "capacitance delay cost by layer pair / cap group": "C", "R of layer": "R", "C of layer (half rule)": "C layer",
+    "C of cap group": "C group" };
+  function CRows() { this.keys = []; this.v = {}; }
+  CRows.prototype.put = function (t, s, k, val, kind) {
+    var id = JSON.stringify([t, s, k]), e = this.v[id];
+    if (!e) { this.v[id] = [kind, val, null, null]; this.keys.push(id); } else { e[1] = (e[1] || 0) + val; }
+  };
+  CRows.prototype.ratio = function (t, s, k, num, den, mul) {
+    var id = JSON.stringify([t, s, k]), e = this.v[id];
+    if (!e) { e = this.v[id] = ["ratio", null, 0, 0]; this.keys.push(id); }
+    e[2] += num * (mul === undefined ? 1 : mul);
+    e[3] += den;
+    e[1] = e[3] ? e[2] / e[3] : null;
+  };
+  CRows.prototype.get = function (t, s, k) { var e = this.v[JSON.stringify([t, s, k])]; return e ? e[1] : null; };
+  // the arc of a record: the base's slowest transition (ref), else the
+  // slowest (ties: the first transition by name), or the transition sel
+  function cmpPick(rec, sel, ref) {
+    if (!rec) { return null; }
+    var arcs = rec.a || [], i;
+    if (sel === "slowest" && ref && ref !== rec) {
+      var b = cmpPick(ref, sel, null);
+      if (b) { for (i = 0; i < arcs.length; i++) { if (arcs[i].t === b.t) { return arcs[i]; } } }
+    }
+    if (sel === "slowest") {
+      var tm = null, best = null;
+      arcs.forEach(function (a) { if (a.T !== null && (tm === null || a.T > tm)) { tm = a.T; } });
+      if (tm === null) { return null; }
+      arcs.forEach(function (a) { if (a.T !== null && a.T >= tm * (1 - 1e-6) && (!best || a.t < best.t)) { best = a; } });
+      return best;
+    }
+    for (i = 0; i < arcs.length; i++) { if (arcs[i].t === sel) { return arcs[i]; } }
+    return null;
+  }
+  function byValDesc(obj) {
+    return Object.keys(obj).map(function (k) { return [k, obj[k]]; }).sort(function (a, b) { return b[1] - a[1]; });
+  }
+  function cmpNetRows(rec, d, sel, ref) {
+    var out = new CRows();
+    if (!rec) { return out; }
+    var G = grp(d), rcl = d.rclasses, rvia = d.rvia;
+    var a = cmpPick(rec, sel, ref);
+    if (a) {
+      out.put("delay", "", "Elmore delay", a.T, "int");
+      out.put("delay", "", "Elmore delay, own slowest sink", a.w ? a.w[1] : a.T, "int");
+      out.put("delay", "", "D2M", a.d2m || 0, "int");
+      out.put("delay", "", "driver load term", a.load || 0, "int");
+      out.put("delay", "", "Elmore + load", a.T + (a.load || 0), "int");
+    }
+    var cg = rec.c[0] || 0, cs = rec.c[1] || 0, cpw = rec.c[2] || 0, ct = cg + cs + cpw;
+    out.put("cap", "total", "Ctotal", ct, "ext");
+    out.put("cap", "total", "ground", cg, "ext");
+    out.put("cap", "total", "coupling to signal nets", cs, "ext");
+    out.put("cap", "total", "coupling to power nets", cpw, "ext");
+    out.ratio("cap", "total", "coupling share (%)", cs + cpw, ct, 100);
+    var lay = {}, pair = [], pairV = {}, grs = [], grV = {};
+    rec.cp.forEach(function (p) {
+      splitPair(G, p[0], p[1], lay);
+      var lab = pairLabel(G, p[0]), g = pairGroup(G, p[0]);
+      if (pairV["#" + lab] === undefined) { pairV["#" + lab] = 0; pair.push(lab); }
+      pairV["#" + lab] += p[1];
+      if (g) {
+        if (grV["#" + g] === undefined) { grV["#" + g] = 0; grs.push(g); }
+        grV["#" + g] += p[1];
+      }
+    });
+    grs.forEach(function (g) { out.put("cap", "cap groups", g, grV["#" + g], "ext"); });
+    byValDesc(lay).forEach(function (e) { out.put("cap", "layers (half rule)", e[0], e[1], "ext"); });
+    pair.map(function (k) { return [k, pairV["#" + k]]; }).sort(function (x, y) { return y[1] - x[1]; })
+      .forEach(function (e) { out.put("cap", "layer pairs (cap groups whole)", e[0], e[1], "ext"); });
+    if (a) {
+      out.put("res", "Reff (ohm)", "Reff", a.reff || 0, "int");
+      a.R.forEach(function (e) { out.put("res", "Reff by layer (ohm)", dispOf(G, rcl[e[0]]), e[1], "int"); });
+    }
+    rec.rl.forEach(function (e) {
+      var k = dispOf(G, rcl[e[0]]);
+      out.put("res", "R sum by layer (ohm)", k, e[1], "ext");
+      if (rvia[e[0]]) {
+        out.ratio("res", "R per via (ohm)", k, e[1], e[3]);
+        out.put("res", "via count", k, e[3], "ext");
+      } else if (e[2] && e[2] > 0) {
+        out.ratio("res", "R per length (ohm/um)", k, e[1], e[2]);
+        out.put("res", "wire length (um)", k, e[2], "ext");
+      }
+    });
+    if (a && a.M) {
+      var T = a.T, rr = [], rrV = {}, cc = [], ccV = {};
+      a.M.forEach(function (m) {
+        var k = dispOf(G, rcl[m[0]]), lab = pairLabel(G, m[1]);
+        if (rrV["#" + k] === undefined) { rrV["#" + k] = 0; rr.push(k); }
+        rrV["#" + k] += m[2];
+        if (ccV["#" + lab] === undefined) { ccV["#" + lab] = 0; cc.push(lab); }
+        ccV["#" + lab] += m[2];
+      });
+      var srt = function (list, V) { return list.map(function (k) { return [k, V["#" + k]]; }).sort(function (x, y) { return y[1] - x[1]; }); };
+      srt(rr, rrV).forEach(function (e) { out.put("tdel", "resistance contribution by layer", e[0], e[1], "int"); });
+      srt(cc, ccV).forEach(function (e) { out.put("tdel", "capacitance delay cost by layer pair / cap group", e[0], e[1], "int"); });
+      if (T && T > 0) {
+        rr.forEach(function (k) { out.put("sens", "R of layer", k, rrV["#" + k] / T, "int"); });
+        var cl = {}, cgp = [], cgV = {};
+        a.M.forEach(function (m) {
+          splitPair(G, m[1], m[2], cl);
+          var g = pairGroup(G, m[1]);
+          if (g) {
+            if (cgV["#" + g] === undefined) { cgV["#" + g] = 0; cgp.push(g); }
+            cgV["#" + g] += m[2];
+          }
+        });
+        byValDesc(cl).forEach(function (e) { out.put("sens", "C of layer (half rule)", e[0], e[1] / T, "int"); });
+        cgp.forEach(function (g) { out.put("sens", "C of cap group", g, cgV["#" + g] / T, "int"); });
+      }
+    }
+    DATA.compare.net_rows.forEach(function (nr, i) { out.put("net", "", nr[0], rec.m[i] || 0, nr[1]); });
+    return out;
+  }
+  function cmpAggregate(list, how) {
+    var n = list.length, keys = [], kinds = {}, out = new CRows();
+    list.forEach(function (r) {
+      r.keys.forEach(function (id) { if (kinds[id] === undefined) { kinds[id] = r.v[id][0]; keys.push(id); } });
+    });
+    keys.forEach(function (id) {
+      var kind = kinds[id];
+      if (kind === "ratio") {
+        var num = 0, den = 0;
+        list.forEach(function (r) { if (r.v[id]) { num += r.v[id][2]; den += r.v[id][3]; } });
+        out.v[id] = ["ratio", den ? num / den : null, num, den];
+        out.keys.push(id);
+        return;
+      }
+      var vals = list.map(function (r) { return r.v[id] ? (r.v[id][1] || 0) : 0; });
+      var h = how !== "auto" ? how : (kind === "ext" ? "sum" : "mean"), v = null;
+      if (n) {
+        if (h === "sum") { v = vals.reduce(function (x, y) { return x + y; }, 0); }
+        else if (h === "mean") { v = vals.reduce(function (x, y) { return x + y; }, 0) / n; }
+        else if (h === "median") {
+          var s = vals.slice().sort(function (x, y) { return x - y; });
+          v = n % 2 ? s[(n - 1) / 2] : 0.5 * (s[n / 2 - 1] + s[n / 2]);
+        } else { v = Math.max.apply(null, vals); }
+      }
+      out.v[id] = [kind, v, null, null];
+      out.keys.push(id);
+    });
+    return out;
+  }
+  function cmpMatched() {
+    var C = DATA.compare;
+    if (!C._matched) {
+      C._matched = C.nets.map(function (c, j) { return j; }).filter(function (j) {
+        return C.recs.every(function (r) { return r[j]; });
+      });
+    }
+    return C._matched;
+  }
+  // rows per dataset: scope "net" (index j of DATA.compare.nets) or "all"
+  function cmpPer(scope, j, sel, how, base) {
+    var C = DATA.compare, n = C.labels.length, R = C.recs, per = [];
+    if (scope === "net") {
+      for (var i = 0; i < n; i++) { per.push(cmpNetRows(R[i][j], DATA.datasets[i], sel, R[base][j])); }
+      return { per: per, nets: 1, withM: 1 };
+    }
+    var nets = cmpMatched();
+    var withM = nets.filter(function (k) {
+      return R.every(function (r) { var a = cmpPick(r[k], sel, R[base][k]); return a && a.M; });
+    });
+    for (var q = 0; q < n; q++) {
+      var d = DATA.datasets[q], rows = {};
+      nets.forEach(function (k) { rows[k] = cmpNetRows(R[q][k], d, sel, R[base][k]); });
+      var full = cmpAggregate(nets.map(function (k) { return rows[k]; }), how);
+      var dm = cmpAggregate(withM.map(function (k) { return rows[k]; }), how);
+      full.keys = full.keys.filter(function (id) {
+        var t = JSON.parse(id)[0];
+        return (t !== "tdel" && t !== "sens") || dm.v[id];
+      });
+      dm.keys.forEach(function (id) {
+        var t = JSON.parse(id)[0];
+        if (t === "tdel" || t === "sens") {
+          if (!full.v[id] || full.keys.indexOf(id) < 0) { full.keys.push(id); }
+          full.v[id] = dm.v[id];
+        }
+      });
+      per.push(full);
+    }
+    return { per: per, nets: nets.length, withM: withM.length };
+  }
+  // [[table, section, key, kind, [value per dataset]]] as compare.tables
+  function cmpTables(scope, j, sel, how, base) {
+    var P = cmpPer(scope, j, sel, how, base), per = P.per, n = per.length, order = [base], out = [], seen = {};
+    for (var i = 0; i < n; i++) { if (i !== base) { order.push(i); } }
+    CMP_TABLES.forEach(function (tt) {
+      CMP_SECTIONS[tt[0]].forEach(function (s) {
+        order.forEach(function (i) {
+          per[i].keys.forEach(function (id) {
+            var key = JSON.parse(id);
+            if (key[0] !== tt[0] || key[1] !== s || seen[id]) { return; }
+            seen[id] = 1;
+            out.push([key[0], key[1], key[2], per[i].v[id][0], per.map(function (r) { return r.v[id] ? r.v[id][1] : null; })]);
+          });
+        });
+      });
+    });
+    return { rows: out, per: per, nets: P.nets, withM: P.withM };
+  }
+  // why T changed from A to B (compare.attribution)
+  function cmpAttrib(recA, dA, recB, dB, sel) {
+    var aA = cmpPick(recA, sel, null), aB = cmpPick(recB, sel, recA);
+    if (!aA || !aB || !aA.M || !aB.M) { return null; }
+    function sums(rec, a, d) {
+      var G = grp(d), rcl = d.rclasses, s = { mr: {}, mp: {}, rf: {}, cp: {}, ck: [], rk: [] };
+      function add(o, keys, k, v) { if (o["#" + k] === undefined) { o["#" + k] = 0; keys.push(k); } o["#" + k] += v; }
+      a.M.forEach(function (m) {
+        add(s.mr, s.rk, dispOf(G, rcl[m[0]]), m[2]);
+        add(s.mp, s.ck, pairLabel(G, m[1]), m[2]);
+      });
+      a.R.forEach(function (e) { add(s.rf, s.rk, dispOf(G, rcl[e[0]]), e[1]); });
+      rec.cp.forEach(function (p) { add(s.cp, s.ck, pairLabel(G, p[0]), p[2] || 0); });
+      return s;
+    }
+    var A = sums(recA, aA, dA), B = sums(recB, aB, dB), rows = [];
+    function uniq(a, b) { var o = {}, r = []; a.concat(b).forEach(function (k) { if (!o["#" + k]) { o["#" + k] = 1; r.push(k); } }); return r; }
+    function part(what, keys, xa, xb, ma, mb) {
+      keys.forEach(function (k) {
+        var qa = xa["#" + k] || 0, qb = xb["#" + k] || 0, pa = ma["#" + k] || 0, pb = mb["#" + k] || 0, g, v;
+        if (qa > 0 && qb > 0) { g = qb / qa; v = 0.5 * ((g - 1) * pa + (1 - 1 / g) * pb); }
+        else { g = qa > 0 ? 0 : null; v = pb - pa; }
+        if (v === 0 && pa === 0 && pb === 0) { return; }
+        rows.push([what, k, g, pa, pb, v]);
+      });
+    }
+    part("C", uniq(A.ck, B.ck), A.cp, B.cp, A.mp, B.mp);
+    part("R", uniq(A.rk, B.rk), A.rf, B.rf, A.mr, B.mr);
+    var dT = aB.T - aA.T, sum = 0;
+    rows.forEach(function (r) { sum += r[5]; });
+    rows.sort(function (x, y) { return Math.abs(y[5]) - Math.abs(x[5]); });
+    return { TA: aA.T, TB: aB.T, rows: rows, rest: dT - sum, sA: aA.s, sB: aB.s, t: aA.t };
+  }
+  // the attribution of one net (j) or summed over the matched nets
+  function cmpAttribScope(scope, j, sel, base, other) {
+    var C = DATA.compare, dA = DATA.datasets[base], dB = DATA.datasets[other];
+    if (scope === "net") {
+      var r = cmpAttrib(C.recs[base][j], dA, C.recs[other][j], dB, sel);
+      if (r) { r.n = 1; }
+      return r;
+    }
+    var acc = { TA: 0, TB: 0, rest: 0, rows: [], n: 0 }, idx = {};
+    cmpMatched().forEach(function (k) {
+      var r = cmpAttrib(C.recs[base][k], dA, C.recs[other][k], dB, sel);
+      if (!r) { return; }
+      acc.n++;
+      acc.TA += r.TA; acc.TB += r.TB; acc.rest += r.rest;
+      r.rows.forEach(function (x) {
+        var id = x[0] + "\n" + x[1];
+        if (idx[id] === undefined) { idx[id] = acc.rows.length; acc.rows.push([x[0], x[1], null, 0, 0, 0]); }
+        var e = acc.rows[idx[id]];
+        e[3] += x[3]; e[4] += x[4]; e[5] += x[5];
+      });
+    });
+    acc.rows.sort(function (x, y) { return Math.abs(y[5]) - Math.abs(x[5]); });
+    return acc.n ? acc : null;
+  }
+  function cmpRel(a, b) {
+    if (a === null || a === undefined || b === null || b === undefined || a === 0) { return null; }
+    return 100 * (b - a) / Math.abs(a);
+  }
+  function fmtRel(r) { return r === null ? "-" : (r >= 0 ? "+" : "") + r.toFixed(Math.abs(r) < 10 ? 2 : 1); }
+  // value shown: absolute, % of the netlist's own total, per um of wire
+  function cmpNormalize(rows, per, norm) {
+    var unitOf = function (t, s) {
+      var m = /\(([^)]*)\)$/.exec(s);
+      if (m && t !== "cap") { return m[1]; }
+      if (t === "sens" || t === "net") { return ""; }
+      if (t === "res") { return s === "via count" ? "" : ""; }
+      return t === "delay" || t === "tdel" ? "ps" : "fF";
+    };
+    var tot = per.map(function (r) {
+      var o = { ct: r.get("cap", "total", "Ctotal"), T: r.get("delay", "", "Elmore delay"), reff: r.get("res", "Reff (ohm)", "Reff"),
+        wire: r.get("net", "", "wire length (um)"), sum: {} };
+      r.keys.forEach(function (id) {
+        var k = JSON.parse(id);
+        if (k[0] === "res" && (k[1] === "R sum by layer (ohm)" || k[1] === "wire length (um)" || k[1] === "via count")) {
+          o.sum[k[1]] = (o.sum[k[1]] || 0) + (r.v[id][1] || 0);
+        }
+      });
+      return o;
+    });
+    return rows.map(function (row) {
+      var t = row[0], s = row[1], k = row[2], f = null, unit = unitOf(t, s);
+      if (norm === "share") {
+        if (t === "cap" && k !== "coupling share (%)") { f = function (i) { return tot[i].ct; }; unit = "% of Ctot"; }
+        else if (t === "tdel") { f = function (i) { return tot[i].T; }; unit = "% of T"; }
+        else if (t === "res" && s === "Reff by layer (ohm)") { f = function (i) { return tot[i].reff; }; unit = "% of Reff"; }
+        else if (t === "res" && tot[0].sum[s] !== undefined) { f = function (i) { return tot[i].sum[s]; }; unit = "% of the sum"; }
+      } else if (norm === "perum" && t === "cap" && k !== "coupling share (%)") {
+        unit = "fF/um";
+        var vals = row[4].map(function (v, i) { var w = tot[i].wire; return v === null || !w ? null : v / w; });
+        return [t, s, k, row[3], vals, unit];
+      }
+      if (t === "cap" && k === "coupling share (%)") { unit = "%"; }
+      if (!f) { return [t, s, k, row[3], row[4], unit]; }
+      return [t, s, k, row[3], row[4].map(function (v, i) { var d = f(i); return v === null || !d ? null : 100 * v / d; }), unit];
+    });
+  }
+  function cmpCol(i) { return pal()[i % 8]; }
+  function initCompare() {
+    var C = DATA.compare;
+    CP.base = C.base;
+    opt($("cm-base"), C.labels.map(function (l, i) { return [i, l + (i === C.base ? " (base of the run)" : "")]; }), CP.base);
+    var tr = {};
+    C.recs.forEach(function (rr) { rr.forEach(function (r) { (r && r.a || []).forEach(function (a) { tr[a.t] = 1; }); }); });
+    opt($("cm-arc"), [["slowest", "slowest (the base's)"]].concat(Object.keys(tr).sort().map(function (t) { return [t, t]; })), "slowest");
+    $("cm-base").addEventListener("change", function () { CP.base = +this.value; CP.vs = -1; fillCmpNets(); renderCompare(); });
+    $("cm-scope").addEventListener("change", function () { CP.scope = this.value; renderCompare(); });
+    $("cm-net").addEventListener("change", function () { CP.net = +this.value; CP.scope = "net"; $("cm-scope").value = "net"; renderCompare(); });
+    $("cm-arc").addEventListener("change", function () { CP.sel = this.value; fillCmpNets(); renderCompare(); });
+    $("cm-how").addEventListener("change", function () { CP.how = this.value; renderCompare(); });
+    $("cm-norm").addEventListener("change", function () { CP.norm = this.value; renderCompare(); });
+    $("cm-rows").addEventListener("change", function () { CP.rows = +this.value; renderCompare(); });
+    fillCmpNets();
+    CP.init = true;
+  }
+  // net list: largest relative delay change first, then nets not in every netlist
+  function cmpNetChange(j) {
+    var C = DATA.compare, R = C.recs, b = cmpPick(R[CP.base][j], CP.sel, null), d = 0;
+    if (!b || !b.T) { return null; }
+    R.forEach(function (r, i) {
+      if (i === CP.base) { return; }
+      var a = cmpPick(r[j], CP.sel, R[CP.base][j]);
+      if (a && a.T !== null) { var x = cmpRel(b.T, a.T); if (x !== null && Math.abs(x) > Math.abs(d)) { d = x; } }
+    });
+    return d;
+  }
+  function fillCmpNets() {
+    var C = DATA.compare, m = cmpMatched(), inM = {};
+    m.forEach(function (j) { inM[j] = 1; });
+    var list = m.map(function (j) { return [j, cmpNetChange(j)]; });
+    list.sort(function (x, y) { return Math.abs(y[1] || 0) - Math.abs(x[1] || 0); });
+    var items = list.map(function (x) { return [x[0], C.nets[x[0]] + "  [" + (x[1] === null ? "-" : fmtRel(x[1]) + "%") + "]"]; });
+    C.nets.forEach(function (c, j) { if (!inM[j]) { items.push([j, c + "  (not in every netlist)"]); } });
+    if (CP.net < 0 && items.length) { CP.net = +items[0][0]; }
+    opt($("cm-net"), items, CP.net);
+  }
+  function renderCompare() {
+    var C = DATA.compare;
+    if (!C) { return; }
+    if (!CP.init) { initCompare(); }
+    var n = C.labels.length, base = CP.base, others = [], i;
+    for (i = 0; i < n; i++) { if (i !== base) { others.push(i); } }
+    if (CP.vs < 0 || CP.vs === base) { CP.vs = others[0]; }
+    var scope = CP.scope, j = CP.net;
+    if (scope === "net" && j < 0) { scope = "all"; }
+    var TB = cmpTables(scope, j, CP.sel, CP.how, base);
+    var rows = cmpNormalize(TB.rows, TB.per, CP.norm);
+    // tiles: the main rows per other netlist
+    var tiles = "", pick = function (t, s, k) { return TB.rows.filter(function (r) { return r[0] === t && r[1] === s && r[2] === k; })[0]; };
+    var what = scope === "net" ? "net " + C.nets[j] : TB.nets + " nets in every netlist";
+    tiles += tile(what, (C.mode === "process" ? "processes" : "versions") + ", base " + C.labels[base]);
+    others.forEach(function (o) {
+      var parts = [["delay", "", "Elmore delay", "T"], ["cap", "total", "Ctotal", "Ctot"], ["res", "Reff (ohm)", "Reff", "Reff"]].map(function (q) {
+        var r = pick(q[0], q[1], q[2]);
+        return r ? q[3] + " " + fmtRel(cmpRel(r[4][base], r[4][o])) + "%" : null;
+      }).filter(function (x) { return x; });
+      tiles += "<div class=\"tile\"><div class=\"v\"><i class=\"dot\" style=\"background:" + cmpCol(o) + "\"></i>" + esc(C.labels[o]) +
+        "</div><div class=\"k\">" + esc(parts.join(", ")) + "</div></div>";
+    });
+    $("cm-tiles").innerHTML = tiles;
+    var h = "";
+    // waterfall
+    h += "<div class=\"card\"><div class=\"ctitle\">Why the delay changed: " + esc(C.labels[base]) + " to " +
+      "<select id=\"cm-vs\">" + others.map(function (o) { return "<option value=\"" + o + "\"" + (o === CP.vs ? " selected" : "") + ">" + esc(C.labels[o]) + "</option>"; }).join("") +
+      "</select> " + qm("compare") + "</div><div class=\"csub\" id=\"cm-wf-sub\"></div>" +
+      "<div class=\"grid2 flush\"><div id=\"cm-wf\" class=\"plot\"></div><div id=\"cm-wf-t\" class=\"tblwrap\"></div></div></div>";
+    // index tables
+    var thr = CP.rows;
+    CMP_TABLES.forEach(function (tt) {
+      var rs = rows.filter(function (r) { return r[0] === tt[0]; });
+      if (thr > 0) {
+        rs = rs.filter(function (r) {
+          return others.some(function (o) {
+            var x = cmpRel(r[4][base], r[4][o]);
+            return x === null ? (r[4][base] || 0) !== (r[4][o] || 0) : Math.abs(x) >= thr;
+          });
+        });
+      }
+      if (!rs.length) { return; }
+      var sub = tt[0] === "tdel" || tt[0] === "sens" ? (scope === "all" ? TB.withM + " nets with the delay split in every netlist. " : "") +
+        "The arc and sink of the base in every netlist." : "";
+      h += "<div class=\"card\"><div class=\"ctitle\">" + esc(tt[1]) + "</div>" + (sub ? "<div class=\"csub\">" + esc(sub) + "</div>" : "") +
+        "<div class=\"tblwrap free\">" + cmpTableHtml(rs, base, others) + "</div>" +
+        "<div id=\"cm-ch-" + tt[0] + "\" class=\"plot\"></div></div>";
+    });
+    // values of one section, every netlist
+    var secs = [];
+    rows.forEach(function (r) { var id = r[0] + "\n" + r[1]; if (secs.indexOf(id) < 0) { secs.push(id); } });
+    if (secs.indexOf(CP.vsec) < 0) { CP.vsec = secs.indexOf("cap\nlayers (half rule)") >= 0 ? "cap\nlayers (half rule)" : secs[0]; }
+    h += "<div class=\"card\"><div class=\"ctitle\">Values of every netlist: <select id=\"cm-vsec\">" + secs.map(function (id) {
+      var p = id.split("\n"), title = CMP_TABLES.filter(function (t) { return t[0] === p[0]; })[0][1].split(" (")[0];
+      return "<option value=\"" + esc(id) + "\"" + (id === CP.vsec ? " selected" : "") + ">" + esc(title + (p[1] ? ": " + p[1] : "")) + "</option>";
+    }).join("") + "</select></div><div id=\"cm-vals\" class=\"plot\"></div></div>";
+    // nets or sinks
+    if (scope === "all") {
+      h += "<div class=\"grid2\">" + card("cm-scat", "Elmore delay of every net: other netlists against the base",
+        "One dot per net and netlist; on the line: unchanged.  Click a dot to open the net.") +
+        "<div class=\"card\"><div class=\"ctitle\">Nets (largest relative change first; click a row to open the net)</div>" +
+        "<div id=\"cm-nets\" class=\"tblwrap\"></div></div></div>";
+    } else {
+      h += "<div class=\"card\"><div class=\"ctitle\">Sinks of the arc (the slowest sinks of every netlist, matched by instance:pin)</div>" +
+        "<div class=\"csub\" id=\"cm-rep\"></div><div id=\"cm-sinks\" class=\"tblwrap\"></div></div>";
+    }
+    h += "<div class=\"card\"><div class=\"ctitle\">Netlists, matching and settings</div><div id=\"cm-info\"></div></div>";
+    $("cm-body").innerHTML = h;
+    $("cm-vs").addEventListener("change", function () { CP.vs = +this.value; cmpWaterfall(scope, j); });
+    $("cm-vsec").addEventListener("change", function () { CP.vsec = this.value; cmpValues(rows, base); });
+    CMP_TABLES.forEach(function (tt) { if ($("cm-ch-" + tt[0])) { cmpRelChart("cm-ch-" + tt[0], rows.filter(function (r) { return r[0] === tt[0]; }), base, others, thr); } });
+    cmpWaterfall(scope, j);
+    cmpValues(rows, base);
+    if (scope === "all") { cmpNets(base, others); } else { cmpSinks(j, base, others); }
+    cmpInfo();
+  }
+  function cmpTableHtml(rs, base, others) {
+    var C = DATA.compare;
+    var hd = "<table class=\"t cmp\"><thead><tr><th class=\"l\">index</th><th>" + esc(C.labels[base]) + "</th>" +
+      others.map(function (o) { return "<th class=\"g\">" + esc(C.labels[o]) + "</th><th>diff</th><th>rel %</th>"; }).join("") + "</tr></thead><tbody>";
+    var last = null, ncol = 2 + 3 * others.length;
+    rs.forEach(function (r) {
+      if (r[1] !== last) {
+        last = r[1];
+        if (r[1] || r[5]) { hd += "<tr class=\"sec\"><td class=\"l\" colspan=\"" + ncol + "\">" + esc(r[1] ? r[1] + (r[5] && r[1].indexOf("(" + r[5] + ")") < 0 ? "  [" + r[5] + "]" : "") : "unit: " + r[5]) + "</td></tr>"; }
+      }
+      var b = r[4][base];
+      hd += "<tr><td class=\"l\">" + esc(r[2]) + "</td><td>" + (b === null ? "-" : esc(fmt(b, 5))) + "</td>";
+      others.forEach(function (o) {
+        var v = r[4][o], x = cmpRel(b, v), d = v === null || b === null ? null : v - b;
+        if (d !== null && Math.abs(d) <= 1e-9 * Math.max(Math.abs(b), Math.abs(v))) { d = 0; x = x === null ? null : 0; }
+        var note = b === null && v !== null ? "new" : (v === null && b !== null ? "gone" : fmtRel(x));
+        hd += "<td class=\"g\">" + (v === null ? "-" : esc(fmt(v, 5))) + "</td><td>" + (d === null ? "-" : esc(fmt(d, 4))) + "</td>" +
+          "<td class=\"" + (x !== null && Math.abs(x) >= 5 ? "big" : "") + "\">" + esc(note) + "</td>";
+      });
+      hd += "</tr>";
+    });
+    return hd + "</tbody></table>";
+  }
+  function cmpLabel(r) { var tg = CMP_TAG[r[1]]; return r[2] + (tg ? " [" + tg + "]" : ""); }
+  function cmpRelChart(id, rs, base, others, thr) {
+    var C = DATA.compare;
+    rs = rs.filter(function (r) {
+      return others.some(function (o) { var x = cmpRel(r[4][base], r[4][o]); return x !== null && Math.abs(x) >= Math.max(thr, 1e-4); });
+    }).slice(0, 40);
+    if (!rs.length) { $(id).style.display = "none"; return; }
+    var labels = rs.map(cmpLabel);
+    $(id).style.height = Math.max(160, Math.round(labels.length * (14 + 10 * others.length)) + 90) + "px";
+    // the first netlist on top of every group (plotly draws the first trace
+    // at the bottom of a horizontal group)
+    var traces = others.slice().reverse().map(function (o) {
+      return { type: "bar", orientation: "h", name: C.labels[o] + " vs " + C.labels[base],
+        y: labels, x: rs.map(function (r) { return cmpRel(r[4][base], r[4][o]); }),
+        marker: { color: cmpCol(o) },
+        hovertext: rs.map(function (r) {
+          return C.labels[o] + ": " + r[2] + (r[1] ? " (" + r[1] + ")" : "") + "<br>" + fmt(r[4][base], 4) + " -> " + fmt(r[4][o], 4) +
+            (r[5] ? " " + r[5] : "") + " (" + fmtRel(cmpRel(r[4][base], r[4][o])) + "%)";
+        }), hoverinfo: "text" };
+    });
+    Plotly.newPlot(id, traces, baseLayout({
+      showlegend: others.length > 1, barmode: "group", bargap: 0.25, bargroupgap: 0.08,
+      legend: { orientation: "h", x: 0, y: 1, yanchor: "bottom", traceorder: "reversed", font: { color: cssv("--text-secondary") } },
+      margin: { l: 150, r: 16, t: others.length > 1 ? 30 : 8, b: 40 },
+      xaxis: { title: { text: "relative difference to " + C.labels[base] + " (%), rows that changed" }, zeroline: true },
+      yaxis: { categoryorder: "array", categoryarray: labels.slice().reverse() } }), PCFG);
+  }
+  function cmpValues(rows, base) {
+    var C = DATA.compare, p = CP.vsec.split("\n"), n = C.labels.length;
+    var rs = rows.filter(function (r) { return r[0] === p[0] && r[1] === p[1]; }).slice(0, 40);
+    if (!rs.length) { Plotly.purge("cm-vals"); return; }
+    var labels = rs.map(function (r) { return r[2]; }), order = [base];
+    for (var i = 0; i < n; i++) { if (i !== base) { order.push(i); } }
+    $("cm-vals").style.height = Math.max(180, Math.round(labels.length * (14 + 8 * n)) + 90) + "px";
+    var traces = order.slice().reverse().map(function (i) {
+      return { type: "bar", orientation: "h", name: C.labels[i], y: labels, x: rs.map(function (r) { return r[4][i]; }),
+        marker: { color: cmpCol(i) },
+        hovertext: rs.map(function (r) { return C.labels[i] + ": " + r[2] + " " + fmt(r[4][i], 4) + (r[5] ? " " + r[5] : ""); }),
+        hoverinfo: "text" };
+    });
+    Plotly.newPlot("cm-vals", traces, baseLayout({
+      showlegend: true, barmode: "group", bargap: 0.25, bargroupgap: 0.08,
+      legend: { orientation: "h", x: 0, y: 1, yanchor: "bottom", traceorder: "reversed", font: { color: cssv("--text-secondary") } },
+      margin: { l: 150, r: 16, t: 30, b: 40 },
+      xaxis: { title: { text: rs[0][5] || "" } },
+      yaxis: { categoryorder: "array", categoryarray: labels.slice().reverse() } }), PCFG);
+  }
+  function cmpWaterfall(scope, j) {
+    var C = DATA.compare, base = CP.base, o = CP.vs;
+    var at = cmpAttribScope(scope, j, CP.sel, base, o);
+    if (!at) {
+      Plotly.purge("cm-wf");
+      $("cm-wf").style.height = "40px";
+      $("cm-wf-sub").textContent = "No delay split for " + (scope === "net" ? "this net" : "the nets") +
+        " in both netlists (a power net, no arc, or a net past compare_detail_nets).";
+      $("cm-wf-t").innerHTML = "";
+      return;
+    }
+    var dT = at.TB - at.TA, tiny = 1e-9 * Math.max(Math.abs(at.TA), Math.abs(at.TB));
+    var nz = at.rows.filter(function (r) { return Math.abs(r[5]) > tiny; });
+    var top = nz.slice(0, 12), small = nz.slice(12), sm = 0;
+    small.forEach(function (r) { sm += r[5]; });
+    var cats = ["T " + C.labels[base]], ys = [at.TA], bs = [0], cols = [cmpCol(base)], hv = ["T of " + C.labels[base] + ": " + fmt(at.TA, 5) + " ps"];
+    var up = isDark() ? "#eb6263" : "#ec4647", dn = isDark() ? "#338ced" : "#1b64be", cum = at.TA;
+    function step(label, v, tip) {
+      cats.push(label); ys.push(v); bs.push(cum); cols.push(v >= 0 ? up : dn); hv.push(tip);
+      cum += v;
+    }
+    top.forEach(function (r) {
+      step(r[0] + " " + r[1], r[5], (r[0] === "C" ? "capacitance " : "resistance ") + r[1] + ": " + (r[5] >= 0 ? "+" : "") + fmt(r[5], 4) + " ps" +
+        (r[2] !== null && r[2] !== undefined ? "<br>ratio " + C.labels[o] + " / " + C.labels[base] + " = " + fmt(r[2], 4) : "") +
+        "<br>delay part " + fmt(r[3], 4) + " -> " + fmt(r[4], 4) + " ps");
+    });
+    if (small.length) { step("other keys (" + small.length + ")", sm, small.length + " smaller terms: " + fmt(sm, 4) + " ps"); }
+    step("rest", at.rest, "not explained by one ratio per layer / key: " + fmt(at.rest, 4) + " ps");
+    cats.push("T " + C.labels[o]); ys.push(at.TB); bs.push(0); cols.push(cmpCol(o)); hv.push("T of " + C.labels[o] + ": " + fmt(at.TB, 5) + " ps");
+    // the axis: around the levels the steps go through (small changes stay
+    // visible); from 0 when the change is large
+    var lev = [at.TA, at.TB];
+    for (var q = 1; q < cats.length - 1; q++) { lev.push(bs[q], bs[q] + ys[q]); }
+    var lo = Math.min.apply(null, lev), hi = Math.max.apply(null, lev), span = hi - lo || 0.1 * Math.abs(hi) || 1;
+    var y0 = lo - 0.8 * span, pad = 0.15 * span;
+    if (y0 < 0.3 * hi) { y0 = Math.min(0, lo - pad); }
+    $("cm-wf").style.height = "360px";
+    Plotly.newPlot("cm-wf", [{ type: "bar", x: cats, y: ys, base: bs, marker: { color: cols, line: { width: 0 } },
+      hovertext: hv, hoverinfo: "text" }], baseLayout({
+      margin: { l: 60, r: 16, t: 8, b: 110 }, bargap: 0.25,
+      xaxis: { tickangle: -40, type: "category" },
+      yaxis: { title: { text: "Elmore delay (ps)" }, range: [y0, hi + pad] } }), PCFG);
+    $("cm-wf-sub").textContent = (scope === "net" ? "Net " + C.nets[j] + ", arc " + at.t + ", sink " + at.sA + (at.sB !== at.sA ? " (" + C.labels[o] + ": " + at.sB + ")" : "") :
+      "Sum over " + at.n + " nets with the delay split in both netlists") + ": T " + fmt(at.TA, 5) + " -> " + fmt(at.TB, 5) + " ps (" +
+      fmtRel(cmpRel(at.TA, at.TB)) + "%).  Red: this change made the delay longer, blue: shorter" + (y0 > 0 ? "; the axis does not start at 0." : ".");
+    var rowsT = at.rows.map(function (r) {
+      return [r[0] === "C" ? "C" : "R", r[1], r[2] === null || r[2] === undefined ? (r[0] && scope === "net" ? (r[3] ? "gone" : "new") : "") : fmt(r[2], 4),
+        fmt(r[3], 4), fmt(r[4], 4), (r[5] >= 0 ? "+" : "") + fmt(r[5], 4), dT ? pct(r[5] / dT) : "-"];
+    });
+    rowsT.push(["", "rest (not explained)", "", "", "", (at.rest >= 0 ? "+" : "") + fmt(at.rest, 4), dT ? pct(at.rest / dT) : "-"]);
+    $("cm-wf-t").innerHTML = tbl(["", "layer / cap key", "ratio " + C.labels[o] + " / " + C.labels[base], "delay part " + C.labels[base] + " (ps)",
+      "delay part " + C.labels[o] + " (ps)", "change (ps)", "of the change"], rowsT, { left: 2 });
+  }
+  function cmpNets(base, others) {
+    var C = DATA.compare, R = C.recs, m = cmpMatched(), rows = [], traces = [];
+    var list = m.map(function (j) { return [j, cmpNetChange(j)]; });
+    list.sort(function (x, y) { return Math.abs(y[1] || 0) - Math.abs(x[1] || 0); });
+    list.slice(0, 400).forEach(function (x) {
+      var j = x[0], b = cmpPick(R[base][j], CP.sel, null), rb = R[base][j];
+      var cb = rb.c[0] + rb.c[1] + rb.c[2], row = [C.nets[j], b ? fmt(b.T, 4) : "-"];
+      others.forEach(function (o) {
+        var a = cmpPick(R[o][j], CP.sel, rb), ro = R[o][j];
+        row.push(a ? fmt(a.T, 4) : "-", fmtRel(cmpRel(b && b.T, a && a.T)), fmtRel(cmpRel(cb, ro.c[0] + ro.c[1] + ro.c[2])),
+          fmtRel(cmpRel(b && b.reff, a && a.reff)));
+      });
+      rows.push(row);
+    });
+    var hdr = ["net", "T " + C.labels[base] + " (ps)"];
+    others.forEach(function (o) { hdr.push("T " + C.labels[o], "T rel %", "Ctot rel %", "Reff rel %"); });
+    $("cm-nets").innerHTML = tbl(hdr, rows, { click: true });
+    $("cm-nets").querySelectorAll("tr.click").forEach(function (tr) {
+      tr.addEventListener("click", function () { cmpOpenNet(list[+tr.dataset.r][0]); });
+    });
+    var mx = 0;
+    others.forEach(function (o) {
+      var xs = [], ys = [], tx = [], ids = [];
+      m.forEach(function (j) {
+        var b = cmpPick(R[base][j], CP.sel, null), a = cmpPick(R[o][j], CP.sel, R[base][j]);
+        if (!b || !a || b.T === null || a.T === null) { return; }
+        xs.push(b.T); ys.push(a.T); ids.push(j);
+        mx = Math.max(mx, b.T, a.T);
+        tx.push(C.nets[j] + (C.own[o][j] !== C.nets[j] ? " (" + C.own[o][j] + ")" : "") + "<br>" + C.labels[base] + " " + fmt(b.T, 4) + " ps, " +
+          C.labels[o] + " " + fmt(a.T, 4) + " ps (" + fmtRel(cmpRel(b.T, a.T)) + "%)");
+      });
+      traces.push({ type: "scatter", mode: "markers", name: C.labels[o], x: xs, y: ys, customdata: ids, hovertext: tx, hoverinfo: "text",
+        marker: { color: cmpCol(o), size: 8, line: { color: cssv("--surface-1"), width: 1 } } });
+    });
+    traces.unshift({ type: "scatter", mode: "lines", x: [0, mx * 1.05], y: [0, mx * 1.05], hoverinfo: "skip", showlegend: false,
+      line: { color: cssv("--axis"), width: 1, dash: "dot" } });
+    $("cm-scat").style.height = "420px";
+    Plotly.newPlot("cm-scat", traces, baseLayout({ showlegend: others.length > 1,
+      legend: { orientation: "h", x: 0, y: 1, yanchor: "bottom", font: { color: cssv("--text-secondary") } },
+      margin: { l: 70, r: 16, t: others.length > 1 ? 30 : 8, b: 50 },
+      xaxis: { title: { text: "T " + C.labels[base] + " (ps)" } }, yaxis: { title: { text: "T other netlist (ps)" } } }), PCFG);
+    $("cm-scat").on("plotly_click", function (ev) {
+      var p = ev.points && ev.points[0];
+      if (p && p.customdata !== undefined) { cmpOpenNet(p.customdata); }
+    });
+  }
+  function cmpOpenNet(j) {
+    CP.net = j; CP.scope = "net";
+    $("cm-scope").value = "net";
+    $("cm-net").value = j;
+    renderCompare();
+    window.scrollTo(0, 0);
+  }
+  function cmpSinks(j, base, others) {
+    var C = DATA.compare, R = C.recs, b = cmpPick(R[base][j], CP.sel, null), h = "";
+    C.labels.forEach(function (l, i) {
+      if (C.own[i][j]) { h += "<button class=\"mini\" data-i=\"" + i + "\">report: " + esc(l) + " " + esc(C.own[i][j]) + "</button> "; }
+    });
+    $("cm-rep").innerHTML = h + "<span class=\"hint\" id=\"cm-rep-msg\"></span>";
+    $("cm-rep").querySelectorAll("button").forEach(function (bt) {
+      bt.addEventListener("click", function () {
+        var i = +bt.dataset.i;
+        if (!openReport(i, C.own[i][j])) { $("cm-rep-msg").textContent = "not in the report of " + C.labels[i] + " (report_nets)"; }
+      });
+    });
+    if (!b) { $("cm-sinks").innerHTML = "<p class=\"note\">No arc in " + esc(C.labels[base]) + ".</p>"; return; }
+    var arcs = others.map(function (o) { return cmpPick(R[o][j], CP.sel, R[base][j]); });
+    var names = b.sk.map(function (s) { return s[0]; });
+    arcs.forEach(function (a) { (a ? a.sk : []).forEach(function (s) { if (names.indexOf(s[0]) < 0) { names.push(s[0]); } }); });
+    var get = function (a, nm) { var x = (a ? a.sk : []).filter(function (s) { return s[0] === nm; })[0]; return x ? x[1] : null; };
+    var rows = names.map(function (nm) {
+      var tb = get(b, nm), row = [nm + (nm === b.s ? "  (compared)" : ""), tb === null ? "-" : fmt(tb, 4)];
+      arcs.forEach(function (a) { var t = get(a, nm); row.push(t === null ? "-" : fmt(t, 4), fmtRel(cmpRel(tb, t))); });
+      return row;
+    });
+    var hdr = ["sink (" + b.t + ")", "T " + C.labels[base] + " (ps)"];
+    others.forEach(function (o) { hdr.push("T " + C.labels[o], "rel %"); });
+    $("cm-sinks").innerHTML = tbl(hdr, rows);
+  }
+  function cmpInfo() {
+    var C = DATA.compare, h = "", n = C.labels.length;
+    h += tbl(["netlist", "file", "nets", "not in the base", "nets of the base missing", "merged layers", "cap groups"], C.labels.map(function (l, i) {
+      var d = DATA.datasets[i], rs = grpRules(d);
+      return [l + (i === C.base ? " (base of the run)" : ""), d.file.split("/").pop(), C.recs[i].filter(function (r) { return r; }).length,
+        C.extra[i].length, C.unmatched[i].length, rs.merge.map(function (m) { return m[0]; }).join(", ") || "-",
+        rs.cap.map(function (m) { return m[0]; }).join(", ") || "-"];
+    }), { left: 2 });
+    h += "<div class=\"hint\">" + cmpMatched().length + " nets in every netlist (matched by name after net_map); " +
+      "merged layers and cap groups: Groups tab (own rules per netlist).  The delay split is embedded for " + C.detail_nets + " nets.</div>";
+    C.labels.forEach(function (l, i) {
+      if (C.unmatched[i].length || C.extra[i].length) {
+        h += "<div class=\"warn\">" + esc(l) + ": " + (C.unmatched[i].length ? "missing " + esc(C.unmatched[i].slice(0, 20).join(", ")) +
+          (C.unmatched[i].length > 20 ? ", ..." : "") : "") + (C.extra[i].length ? (C.unmatched[i].length ? "; " : "") + "not in the base " +
+          esc(C.extra[i].slice(0, 20).join(", ")) + (C.extra[i].length > 20 ? ", ..." : "") : "") + "</div>";
+      }
+    });
+    (C.dups || []).slice(0, 20).forEach(function (x) {
+      h += "<div class=\"warn\">" + esc(C.labels[x[0]]) + ": nets " + esc(x[2]) + " all map to " + esc(x[1]) + " (the first is used)</div>";
+    });
+    (C.checks || []).forEach(function (c) { h += "<div class=\"warn\">" + esc(c) + "</div>"; });
+    if ((C.settings || []).length) {
+      h += "<div class=\"ghead\">Settings that differ</div>" + tbl(["setting"].concat(C.labels), C.settings.map(function (s) {
+        return [s[0]].concat(s[1].map(function (v) { return String(v).length > 80 ? String(v).slice(0, 77) + "..." : v; }));
+      }), { left: n + 1 });
+    }
+    $("cm-info").innerHTML = h;
+  }
+
   // ---------------------------------------------------------- help
   function renderHelp() {
     var p = DATA.meta.params || {}, hp = DATA.meta.param_help || {};
@@ -4391,8 +5130,11 @@
       var v = p[k];
       return [k, typeof v === "object" ? JSON.stringify(v) : String(v), hp[k] || ""];
     });
-    rows.push(["layer_merge", GRP.merge.map(function (m) { return m[0] + " = " + m[1].join("; "); }).join(", ") || "none", hp.layer_merge || ""]);
-    rows.push(["cap_groups", GRP.cap.map(function (m) { return m[0] + " = " + m[1].join("; "); }).join(", ") || "none", hp.cap_groups || ""]);
+    (GRP.same ? [0] : DATA.datasets.map(function (d, i) { return i; })).forEach(function (i) {
+      var rs = GRP.sets[i], sfx = GRP.same ? "" : " (" + DATA.datasets[i].label + ")";
+      rows.push(["layer_merge" + sfx, rs.merge.map(function (m) { return m[0] + " = " + m[1].join("; "); }).join(", ") || "none", hp.layer_merge || ""]);
+      rows.push(["cap_groups" + sfx, rs.cap.map(function (m) { return m[0] + " = " + m[1].join("; "); }).join(", ") || "none", hp.cap_groups || ""]);
+    });
     rows.push(["process_sigma", JSON.stringify(DATA.meta.process_sigma || {}), hp.process_sigma || ""]);
     $("h-ptab").innerHTML = tbl(["setting", "value in this page", "what it does"], rows, { left: 3 });
   }
@@ -4620,4 +5362,5 @@
     $("msg").textContent = "3D view not available: " + err.message;
     if (window.console) { console.error(err); }
   }
+  if (DATA.compare) { showTab("tcmp"); }
 }());

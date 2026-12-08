@@ -194,6 +194,7 @@ class Layers(object):
     def __init__(self, netlists, cfg, structure=None):
         self.lmap = LayerMap(cfg["layer_map"])
         via_re = re.compile(cfg["via_layers"])
+        self.via_re = via_re
         names = []
         seen = set()
         for nl in netlists:
@@ -277,6 +278,29 @@ class Layers(object):
                 if via_re.match(nm):
                     z = structure.layer_z(nm)
                     self.stack_vias.append((nm, z[0], z[1]))
+
+    def reorder(self, order, zinfo):
+        """Use the layer list `order`, the union of the layers of all
+        netlists of a comparison (one index space for the layer pair codes
+        of every netlist).  The layers of this netlist keep their own z,
+        via and ground flags; the others take the z of zinfo (name ->
+        (zb, zt)) and are not ground."""
+        old = dict((c, i) for i, c in enumerate(self.names))
+        self.present = set(old)
+
+        def pick(a, other):
+            return np.array([a[old[c]] if c in old else other(c)
+                             for c in order], dtype=a.dtype)
+        self.zb = pick(self.zb, lambda c: zinfo[c][0])
+        self.zt = pick(self.zt, lambda c: zinfo[c][1])
+        self.known_z = pick(self.known_z, lambda c: False)
+        self.is_via = pick(self.is_via, lambda c: bool(self.via_re.match(c)))
+        self.is_ground = pick(self.is_ground, lambda c: False)
+        for c in order:
+            if c not in old:
+                self.z_src.setdefault(c, "another netlist of the comparison")
+        self.names = list(order)
+        self.index = dict((c, i) for i, c in enumerate(self.names))
 
     def via_between(self, a, b):
         """Name of the only via layer of the stack between canonical
@@ -401,7 +425,10 @@ class Layers(object):
 
     def lines(self):
         out = ["%-24s %9s %9s  %s" % ("layer", "z_bot", "z_top", "kind")]
+        present = getattr(self, "present", None)
         for i, c in enumerate(self.names):
+            if present is not None and c not in present:
+                continue
             out.append("%-24s %9.4f %9.4f  %s%s" % (
                 c, self.zb[i], self.zt[i],
                 "via" if self.is_via[i] else "wire",

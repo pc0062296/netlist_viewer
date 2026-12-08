@@ -23,6 +23,12 @@ For one netlist (SPICE + .pos or DSPF) and an optional structure file:
 * **Version diff** of two netlists: the delay difference split exactly by
   resistor class, by capacitance (ground layer / aggressor net) and by
   region
+* **Compare** 2 to 5 netlists against a base (versions of one layout:
+  other extraction settings, values or tools; or one design in other
+  processes): index tables (rows = indices, columns = base, other,
+  difference, relative difference), a waterfall of why the delay
+  changed (by cap group / layer pair and by resistor layer), every net
+  and sink side by side; each netlist with its own settings
 * **3D view** of the net (wires and vias) and of the structure shapes
   (metal, via, poly ... boxes and polygons), coloured by any of the above,
   with layer toggles, clip box, z scale and picking; **own colours** per
@@ -64,8 +70,11 @@ bin/netlist_viewer synth -o demo
 bin/netlist_viewer synth --kind bus -o demo2      # dense coupling between many nets
 bin/netlist_viewer synth --kind demo -o demo3     # layer / structure cases, see demo3/README.txt
 bin/netlist_viewer synth --kind groups -o demo4   # merged layers, cap groups, colours, see demo4/README.txt
+bin/netlist_viewer synth --kind compare -o demo5  # sets for compare, see demo5/README.txt
 bin/netlist_viewer analyze demo/cell_a.spf -s demo/cell_a.struct -o demo_out
 bin/netlist_viewer diff demo/cell_a.spf demo/cell_b.sp -s demo/cell_a.struct -o demo_diff
+bin/netlist_viewer compare demo5/version/compare_version.toml -o demo_cmp
+bin/netlist_viewer compare a.spf b.spf c.spf --name A,B,C --base B -o cmp_out
 bin/netlist_viewer stack demo/cell_a.struct --netlist demo/cell_a.spf -o layer_map.toml
 bin/netlist_viewer config            # settings in effect and the files read
 ```
@@ -196,7 +205,73 @@ ZN = '#00b894'
   `process_sigma` also takes merged layers and cap groups
   (`cf = { c = 0.1 }`).
 * Grouping is by name and per dataset, so the same settings apply to
-  every netlist of a run (also both sides of `diff`).
+  every netlist of a run (also both sides of `diff`); `compare` gives
+  every netlist its own settings (see Comparing netlists).
+
+## Comparing netlists
+
+```
+bin/netlist_viewer compare compare.toml -o cmp_out
+bin/netlist_viewer compare a.spf b.spf c.spf --name A,B,C --base A -s cell.struct -o cmp_out
+```
+
+Two to five netlists, one of them the **base**; the others are compared
+with it.  Every netlist is analyzed on its own, with its own settings, so
+another extraction tool or another process can have other layer names,
+merged layers, cap groups and ground layers.  The comparison file (TOML)
+holds the datasets and their settings; paths are relative to the file:
+
+```
+title = "one layout, three extractions"
+mode = "version"            # or "process" (labels only)
+base = "v1"                 # any dataset; --base overrides it
+config = "common.toml"      # settings of every netlist (optional)
+
+[[dataset]]
+name = "v1"
+netlist = "v1.spf"          # pos = "v1.pos", format = "spice" for SPICE
+structure = "cell.struct"   # optional: 3D shapes, layer z, ground plane
+
+[[dataset]]
+name = "v3"
+netlist = "v3.spf"
+config = "v3.toml"          # its own settings, read after common.toml
+settings = { miller_factor = 1.0 }        # inline settings, read last
+net_map = ['(.*)_n2  \1']   # REGEX REPLACEMENT: net names onto the base's
+pin_map = ['X(\w+)  \1']   # the same for instance:pin of the sinks
+```
+
+* **Matching**: nets by name after `net_map`, sinks by instance:pin
+  after `pin_map`.  Nets that are not in every netlist are listed in the
+  page and in `summary.txt`.
+* **Rows meet by name**: the rows of the tables are merged layer and cap
+  group names.  Give the layers of another process the names of the base
+  with `layer_merge` (`a = ['m[123]']`) or `layer_map`, and define the
+  same cap group names in every netlist's settings.
+* **Same arc**: the arc and the sink of the base's slowest sink are used
+  in every netlist ("Elmore delay, own slowest sink" is each one's own).
+* **Structure file**: optional per netlist; without one there is no 3D
+  structure and no ground plane from the stack for that netlist (set
+  `ground_layers` or `ground_z`; the comparison warns when the ground
+  layers differ).  `--no-3d` leaves the 3D data out (smaller page).
+* **Tables** (Compare tab, `compare_tables.csv`): delay, capacitance
+  (total, cap groups, layers, layer pairs), resistance (Reff, Reff /
+  R sum / R per um / R per via / length / vias by layer), delay by layer,
+  sensitivity (elasticities) and net size; for one net or all nets found
+  in every netlist (C, R sums and sizes summed; delay, Reff and
+  elasticities averaged); absolute, % of the netlist's own total, or
+  capacitance per um of wire.
+* **Why the delay changed** (waterfall, `compare_attribution.csv`): the
+  change T_B - T_A split by cap key and resistor layer from the ratios
+  C_B / C_A and Reff_B / Reff_A (formulas in the Help tab, section 13).
+  Exact for a uniform scaling of every layer / key on trees and for any C
+  change; the rest is what one ratio per layer or key does not explain
+  (values moved along the net, other segmentation, R on meshes).
+* The page computes the tables from the embedded records, so a change of
+  the merged layers or cap groups of a netlist on the Groups tab (own
+  rules per netlist, or "same rules for every dataset") updates them.
+* `compare_detail_nets` (default 400): the delay split (delay by layer,
+  sensitivity, waterfall) is embedded for that many of the slowest nets.
 
 ## Input formats
 
@@ -698,7 +773,7 @@ A and in B, not a causal attribution.
 
 | file | content |
 |---|---|
-| `index.html` | 3D view, net report, portfolio, version diff, summary |
+| `index.html` | 3D view, net report, portfolio, version diff, compare, summary |
 | `summary.txt` | the main tables as text |
 | `layers_debug.txt` | netlist layers with their z source, z map rules, ground layers, structure layer ids (plotLayer / capLayer) and warnings |
 | `arcs.csv` | every sink: Elmore, D2M, Reff, load term, Ctot |
@@ -711,6 +786,10 @@ A and in B, not a causal attribution.
 | `complexity.csv` | complexity and coupling metrics per net |
 | `power_pins.csv` | power nets: Reff and IR drop per device pin |
 | `diff_*.csv` | version diff: arcs, splits, net capacitances |
+| `compare_tables.csv` | compare: every index, base / other / difference / relative difference (all nets) |
+| `compare_nets.csv` | compare: every net, delay, Reff, C and length per netlist and relative to the base |
+| `compare_attribution.csv` | compare: per net and netlist, the delay change by cap key and resistor layer |
+| `<name>_*.csv` | compare: the tables above for every netlist |
 
 Units: R ohm, C fF, delay ps, coordinates um.
 
@@ -738,7 +817,11 @@ term), the rules of merged layers and cap groups against an independent
 version, the What-if prediction against a full recomputation, the
 elasticities against finite differences, and that `docs/elmore.txt`
 matches the Help tab (after a change of the Help tab:
-`python -m netlist_viewer.helpdoc`).
+`python -m netlist_viewer.helpdoc`).  `tests/test_compare.py` checks the
+comparison: identical netlists give no difference, a uniformly scaled copy
+gives an exact attribution with the scale factors as ratios, the synthetic
+version and process sets (renamed nodes, layer_map, merged layers, net_map)
+and the comparison file errors.
 
 ## Licenses of embedded libraries
 

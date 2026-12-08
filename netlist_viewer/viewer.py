@@ -44,11 +44,13 @@ def _num(v, nd=6):
 class ViewSpec(object):
     """What goes into the 3D view."""
 
-    def __init__(self, nets=None, bbox=None, layers=None, min_share=0.0):
+    def __init__(self, nets=None, bbox=None, layers=None, min_share=0.0,
+                 no3d=False):
         self.nets = nets            # regex or None
         self.bbox = bbox            # (x1, y1, x2, y2) or None
         self.layers = layers        # set of canonical names or None
         self.min_share = min_share
+        self.no3d = no3d            # no 3D data at all (smaller page)
 
 
 def choose_view_nets(results, cfg, spec, forced=None):
@@ -461,7 +463,6 @@ def pack_net(run, nr, cfg, spec, sidx=None, with_3d=True):
         shape, width = geometry.map_points(
             sidx, [rc.names[c] for c in cls], 0.5 * (x1 + x2),
             0.5 * (y1 + y2), rc.is_via[cls], nr.name)
-    L = np.hypot(x2 - x1, y2 - y1)
     gl = rc.length[ng.e_glob]
     wl = gl[np.isfinite(gl) & (gl > 0)]
     dflt = float(np.clip(0.3 * np.median(wl), 0.005, 0.5)) if len(wl) \
@@ -882,9 +883,17 @@ def coupling_table(run, victims):
     return cols
 
 
+def _grouping(cfg):
+    return {"merge": [[k, list(v)] for k, v in cfg["layer_merge"].items()],
+            "cap": [[k, list(v)] for k, v in cfg["cap_groups"].items()]}
+
+
 def build(runs, cfg, spec, structure=None, diff=None, title="",
-          inputs=None, summary=None):
-    """runs: list of (label, run).  Returns the data dict for the page."""
+          inputs=None, summary=None, compare=None, structure_ds=None):
+    """runs: list of (label, run); a run may carry its own settings
+    (run["cfg"], a comparison), else cfg.  structure_ds: indices of the
+    runs the structure belongs to (default all).  Returns the data dict
+    for the page."""
     data = {"meta": {"title": title, "created": time.strftime(
         "%Y-%m-%d %H:%M:%S"), "inputs": inputs or [],
         "miller_factor": cfg["miller_factor"],
@@ -896,10 +905,7 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                        cfg["view_z_scale"]],
         "view_edges": cfg["view_edges"], "view_select": cfg["view_select"],
         "view_select_color": cfg["view_select_color"],
-        "grouping": {"merge": [[k, list(v)] for k, v in
-                               cfg["layer_merge"].items()],
-                     "cap": [[k, list(v)] for k, v in
-                             cfg["cap_groups"].items()]},
+        "grouping": _grouping(cfg),
         "colors": {"layer": [[k, v] for k, v in
                              cfg["layer_colors"].items()],
                    "net": [[k, v] for k, v in cfg["net_colors"].items()]},
@@ -926,11 +932,19 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         for d in diff["arcs"][:cfg["view_nets"]]:
             forced.add(d.net)
     sig_paths = []
+    if spec.no3d:
+        structure = None
+    if structure_ds is None:
+        structure_ds = list(range(len(runs)))
     for label, run in runs:
-        nets = choose_view_nets(run["results"], cfg, spec, forced)
-        nets = nets + _aggressor_nets(run, nets, cfg)
+        rcfg = run.get("cfg") or cfg
+        nets = choose_view_nets(run["results"], rcfg, spec,
+                                run.get("view_forced", forced))
+        nets = nets + _aggressor_nets(run, nets, rcfg)
+        if spec.no3d:
+            nets = []
         try:
-            paths, notes, topo = stage.find_paths(run, cfg)
+            paths, notes, topo = stage.find_paths(run, rcfg)
         except Exception as e:          # pragma: no cover - keep the page
             paths, notes, topo = [], ["signal paths failed: %s" % e], None
         have = set(id(n) for n in nets)
@@ -959,25 +973,31 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         snets = sidx.nets()
         if snets:
             nn = set()
-            for _, run in runs:
+            for _, run in [runs[i] for i in structure_ds]:
                 nn.update(n.lower() for n in run["nl"].nets)
             sidx.use_net = bool(snets & nn)
         data["structure"]["use_net"] = sidx.use_net
     report_n = cfg.get("report_nets", 50)
     sheet = {}
-    for (label, run), (_, vnets), (paths, pnotes, topo) in zip(
-            runs, view, sig_paths):
+    for k_ds, ((label, run), (_, vnets), (paths, pnotes, topo)) in \
+            enumerate(zip(runs, view, sig_paths)):
         rc = run["rc"]
+        cfg_ds = cfg
+        cfg = run.get("cfg") or cfg_ds
+        sidx_ds = sidx if k_ds in structure_ds else None
         evs = {}
         ds = {"label": label, "file": run["nl"].path,
               "lnames": list(run["layers"].names),
               "rclasses": rc.names, "rvia": [bool(v) for v in rc.is_via],
+              "grouping": _grouping(cfg),
+              "present": sorted(run["layers"].present) if hasattr(
+                  run["layers"], "present") else None,
               "nets": [], "portfolio": [], "power": []}
         vset = set(id(n) for n in vnets)
         mapping = {}
         faces_stat = []
-        first = set(id(n) for n in choose_view_nets(run["results"], cfg,
-                                                    spec, forced))
+        first = set(id(n) for n in choose_view_nets(
+            run["results"], cfg, spec, run.get("view_forced", forced)))
         aset = vset - first
         sig = sorted([r for r in run["results"] if r.metrics],
                      key=lambda r: -r.metrics.get("T_ps", 0.0))
@@ -1000,11 +1020,12 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
             if id(nr) not in rep and not (nr.power is not None and
                                           id(nr) in vset):
                 continue
-            pk, extra = pack_net(run, nr, cfg, spec, sidx, id(nr) in vset)
+            pk, extra = pack_net(run, nr, cfg, spec, sidx_ds,
+                                 id(nr) in vset)
             pk["role"] = "aggressor" if id(nr) in aset else "view"
             if extra is not None:
                 evs[nr.name] = extra[0]
-            if extra is not None and sidx is not None:
+            if extra is not None and sidx_ds is not None:
                 ev, shape, width = extra
                 ng = nr.graph
                 segL = ev.agg(np.nan_to_num(rc.length[ng.e_glob]))
@@ -1058,13 +1079,16 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                            if topo.roles[i] != stage.SIG]
         data["datasets"].append(ds)
         data["quality"].append({"label": label, "rows": quality.check_run(
-            run, label, cfg, structure, mapping if sidx is not None else None,
-            faces_stat)})
+            run, label, cfg, run.get("structure", structure),
+            mapping if sidx_ds is not None else None, faces_stat)})
+        cfg = cfg_ds
     data["sheet"] = [[lab, nm, _num(np.median(v[0])), v[1],
                       _num(np.median(v[2]))]
                      for (lab, nm), v in sorted(sheet.items())]
     if diff is not None:
         data["diff"] = pack_diff(diff)
+    data["structure_ds"] = structure_ds if data["structure"] else []
+    data["compare"] = compare
     return data
 
 

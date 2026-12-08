@@ -102,7 +102,6 @@ class NetGraph(object):
         gnodes = idx.nodes(net)
         self.gnodes = gnodes
         nloc = len(gnodes)
-        gidx = {}
         # global -> local via sorted search
         srt = np.argsort(gnodes)
         gs = gnodes[srt]

@@ -8,6 +8,7 @@ M1 resistance +10 %) for the version diff.
 
 import math
 import os
+import re
 
 # layer: (z_bottom, z_top, sheet ohm/sq, ground cap fF/um, lvl id)
 STACK = [
@@ -935,8 +936,18 @@ def make_groups(outdir):
     """The cell with the layers of GROUPS_STACK: PO split into a_poly (net
     ZN) and b_poly (net I), OD into nsd / psd by the device, M1..M3 named
     a1..a3; gate overlap capacitors poly -> diffusion."""
-    global STACK, LAY, STRUCT_ID, DIEL
-    b = build("a", gate_caps=True)
+    _write_groups(_groups_builder(), outdir, "groups")
+    os.remove(os.path.join(outdir, "groups_cfg.toml"))
+    with open(os.path.join(outdir, "groups.toml"), "w") as f:
+        f.write(GROUPS_TOML)
+    with open(os.path.join(outdir, "README.txt"), "w") as f:
+        f.write(GROUPS_README)
+    return [os.path.join(outdir, "groups.%s" % e)
+            for e in ("sp", "spf", "struct", "toml")]
+
+
+def _groups_builder(seg=0.25):
+    b = build("a", gate_caps=True, seg=seg)
     model = dict((inst, m) for inst, m, _ in b.insts)
     metal = {"M1": "a1", "M2": "a2", "M3": "a3"}
 
@@ -965,6 +976,11 @@ def make_groups(outdir):
             lay = metal.get(lay, lay)
         shapes.append((lay, kind, data, tag))
     b.shapes = shapes
+    return b
+
+
+def _write_groups(b, outdir, name):
+    global STACK, LAY, STRUCT_ID, DIEL
     old = (STACK, LAY, STRUCT_ID, DIEL)
     try:
         STACK = [(nm,) + LAY[src][1:5] + (lvl,)
@@ -972,19 +988,289 @@ def make_groups(outdir):
         LAY = dict((st[0], st) for st in STACK)
         STRUCT_ID = dict((nm, sid) for nm, _, _, sid in GROUPS_STACK)
         DIEL = ("a1", "M4")
-        write(b, outdir, "groups")
+        write(b, outdir, name)
     finally:
         STACK, LAY, STRUCT_ID, DIEL = old
-    os.remove(os.path.join(outdir, "groups_cfg.toml"))
-    with open(os.path.join(outdir, "groups.toml"), "w") as f:
-        f.write(GROUPS_TOML)
+
+
+# ---- comparison sets --------------------------------------------------
+def spf_variant(text, layers=None, r=None, c=None, xy=1.0, renumber=False,
+                nets=None):
+    """Another 'extraction' of an SPF of this module: layer renames
+    (*LAYER_MAP), resistor factors per layer name (r: name -> f), capacitor
+    factors (c(name1, name2 or 'GND') -> f), coordinates times xy, internal
+    nodes NET#k renumbered, nets renamed (nets: old -> new); the *|NET
+    totals follow the capacitors."""
+    lname = {}
+    for m in re.finditer(r"^\*(\d+) (\S+)$", text, re.M):
+        lname[m.group(1)] = m.group(2)
+    newname = dict((k, (layers or {}).get(v, v)) for k, v in lname.items())
+    out = []
+    for line in text.split("\n"):
+        m = re.match(r"^\*(\d+) (\S+)$", line)
+        if m:
+            line = "*%s %s" % (m.group(1), newname[m.group(1)])
+        m = re.match(r"^(R\S+ \S+ \S+ )(\S+)( \$lvl=(\d+).*)$", line)
+        if m and r:
+            f = r.get(lname.get(m.group(4), ""), 1.0)
+            line = "%s%.6g%s" % (m.group(1), float(m.group(2)) * f,
+                                 m.group(3))
+        m = re.match(r"^(C\S+ (\S+) (\S+) )(\S+)( \$lvl1=(\d+)"
+                     r"(?: \$lvl2=(\d+))?.*)$", line)
+        if m and c:
+            a = lname.get(m.group(6), "?")
+            b = "GND" if m.group(3) == "0" else lname.get(m.group(7) or "",
+                                                          "?")
+            line = "%s%.6g%s" % (m.group(1), float(m.group(4)) * c(a, b),
+                                 m.group(5))
+        if xy != 1.0 and re.match(r"^\*\|[SIP] \(", line):
+            m = re.match(r"^(.*) (\S+) (\S+)\)(.*)$", line)
+            line = "%s %.4f %.4f)%s" % (m.group(1), float(m.group(2)) * xy,
+                                        float(m.group(3)) * xy, m.group(4))
+        out.append(line)
+    text = "\n".join(out)
+    if renumber:
+        text = re.sub(r"(?<=[\s(])([A-Za-z_]\w*)#(\d+)(?=[\s)]|$)",
+                      lambda m: "%s#%d" % (m.group(1),
+                                           int(m.group(2)) * 7 + 3), text,
+                      flags=re.M)
+    for old, new in (nets or {}).items():
+        text = re.sub(r"(?<=[\s(])%s(?=[#\s)]|$)" % re.escape(old), new,
+                      text, flags=re.M)
+    # *|NET totals: the capacitors written in each net section
+    lines = text.split("\n")
+    head = None
+    tot = {}
+    for k, line in enumerate(lines):
+        if line.startswith("*|NET "):
+            head = k
+            tot[k] = 0.0
+        elif head is not None and re.match(r"^C\S+ \S+ \S+ \S+", line):
+            tot[head] += float(line.split()[3])
+    for k, v in tot.items():
+        p = lines[k].split()
+        lines[k] = "*|NET %s %.6g" % (p[1], v)
+    return "\n".join(lines)
+
+
+COMPARE_README = """\
+Comparison sets (netlist_viewer synth --kind compare): the groups cell
+(synth --kind groups) as other extractions and as another process.
+
+version/      one layout, other extractions (compare_version.toml)
+  v1.spf      the base, with the structure cell.struct
+  v2.spf      other extraction values: R of a2 x 1.08, gate overlap
+              capacitance (cap group cf) x 1.15, coupling between the
+              metals (group up) x 0.9; the internal nodes renumbered
+  v3.spf      another tool: finer pieces (more nodes, other topology),
+              other layer names (metal1, poly_a, cont ...: v3.toml maps
+              them back with layer_map), ground capacitance x 1.03, no
+              structure file
+process/      one design in two processes (compare_process.toml)
+  n1.spf      process 1 (the groups cell), structure n1.struct, n1.toml
+  n2.spf      process 2: layer names m1..m4, poly, ndiff / pdiff, ct,
+              v1..v3; the layout shrunk to 0.7; R per layer x 1.2 .. 1.5,
+              ground C x 0.8, same-layer coupling x 1.1, gate overlap
+              x 0.7; signal nets named NET_n2 (net_map in the comparison
+              file); n2.toml merges the layers onto the names of n1
+
+  netlist_viewer compare version/compare_version.toml -o version_out
+  netlist_viewer compare process/compare_process.toml -o process_out
+
+What to look at (Compare tab):
+- the index tables: base against the others, value, difference, %
+  (one net or all nets; absolute, share of the total or per um)
+- why the delay changed: the waterfall from the base to another netlist
+  by cap group / layer pair and by resistor layer, and the rest
+- the nets table and scatter, the sinks of one net (version mode)
+- matching (nets missing in a netlist) and the settings that differ
+- Groups tab: the rules of each netlist (n2 has its own)
+"""
+
+COMPARE_COMMON = """\
+# settings of every netlist of the comparison (layer groups of the base)
+struct_xy_scale = 0.001
+
+[layer_merge]
+a = ['a\\d+']
+poly = ['(a|b)_poly']
+
+[cap_groups]
+cf = ['poly <-> nsd|psd']
+gate_gnd = ['poly <-> GND']
+up = ['a <-> a']
+"""
+
+V3_TOML = """\
+# another extraction tool: its layer names onto the names of the base
+[layer_map]
+a1 = ['metal1']
+a2 = ['metal2']
+a3 = ['metal3']
+a_poly = ['poly_a']
+b_poly = ['poly_b']
+CO = ['cont']
+VIA1 = ['via1']
+VIA2 = ['via2']
+VIA3 = ['via3']
+M4 = ['metal4']
+"""
+
+N1_TOML = COMPARE_COMMON.replace("every netlist of the comparison (layer "
+                                 "groups of the base)", "process 1")
+
+N2_TOML = """\
+# process 2: its layers merged onto the names of process 1, so that the
+# rows of both meet (a, poly, nsd, psd, CO, VIA1 ...)
+[layer_merge]
+a = ['m[123]']
+poly = ['poly']
+nsd = ['ndiff']
+psd = ['pdiff']
+CO = ['ct']
+VIA1 = ['v1']
+VIA2 = ['v2']
+VIA3 = ['v3']
+M4 = ['m4']
+
+[cap_groups]
+cf = ['poly <-> nsd|psd']
+gate_gnd = ['poly <-> GND']
+up = ['a <-> a']
+"""
+
+VERSION_MANIFEST = """\
+# netlist_viewer compare compare_version.toml -o out
+title = "one layout, three extractions"
+mode = "version"
+base = "v1"
+config = "common.toml"
+
+[[dataset]]
+name = "v1"
+netlist = "v1.spf"
+structure = "cell.struct"
+
+[[dataset]]
+name = "v2"
+netlist = "v2.spf"
+structure = "cell.struct"
+
+[[dataset]]
+name = "v3"
+netlist = "v3.spf"
+config = "v3.toml"
+"""
+
+PROCESS_MANIFEST = """\
+# netlist_viewer compare compare_process.toml -o out
+title = "one design, two processes"
+mode = "process"
+base = "n1"
+
+[[dataset]]
+name = "n1"
+netlist = "n1.spf"
+structure = "n1.struct"
+config = "n1.toml"
+
+[[dataset]]
+name = "n2"
+netlist = "n2.spf"
+config = "n2.toml"
+net_map = ['(.*)_n2  \\1']
+"""
+
+
+def make_compare(outdir):
+    """The comparison sets (see COMPARE_README)."""
+    vd = os.path.join(outdir, "version")
+    pd = os.path.join(outdir, "process")
+    files = []
+    for d in (vd, pd):
+        if not os.path.isdir(d):
+            os.makedirs(d)
+    # ---- version set
+    _write_groups(_groups_builder(), vd, "v1")
+    v1 = open(os.path.join(vd, "v1.spf")).read()
+    os.rename(os.path.join(vd, "v1.struct"), os.path.join(vd, "cell.struct"))
+
+    def c_v2(a, b):
+        ab = set([a, b])
+        if ab & set(["a_poly", "b_poly"]) and ab & set(["nsd", "psd"]):
+            return 1.15
+        if a in ("a1", "a2", "a3") and b in ("a1", "a2", "a3"):
+            return 0.9
+        return 1.0
+    with open(os.path.join(vd, "v2.spf"), "w") as f:
+        f.write(spf_variant(v1, r={"a2": 1.08}, c=c_v2, renumber=True))
+    _write_groups(_groups_builder(seg=0.125), vd, "v3")
+    v3 = open(os.path.join(vd, "v3.spf")).read()
+    tool = {"a1": "metal1", "a2": "metal2", "a3": "metal3",
+            "a_poly": "poly_a", "b_poly": "poly_b", "CO": "cont",
+            "VIA1": "via1", "VIA2": "via2", "VIA3": "via3", "M4": "metal4"}
+    with open(os.path.join(vd, "v3.spf"), "w") as f:
+        f.write(spf_variant(v3, layers=tool, renumber=True,
+                            c=lambda a, b: 1.03 if b == "GND" else 1.0))
+    for e in ("sp", "pos", "struct"):
+        os.remove(os.path.join(vd, "v3." + e))
+    for nm in ("v1", "v3"):
+        p = os.path.join(vd, nm + "_cfg.toml")
+        if os.path.exists(p):
+            os.remove(p)
+    for e in ("sp", "pos"):
+        os.remove(os.path.join(vd, "v1." + e))
+    for nm, text in (("common.toml", COMPARE_COMMON), ("v3.toml", V3_TOML),
+                     ("compare_version.toml", VERSION_MANIFEST)):
+        with open(os.path.join(vd, nm), "w") as f:
+            f.write(text)
+    files += [os.path.join(vd, x) for x in (
+        "v1.spf", "v2.spf", "v3.spf", "cell.struct", "common.toml",
+        "v3.toml", "compare_version.toml")]
+    # ---- process set
+    _write_groups(_groups_builder(), pd, "n1")
+    n1 = open(os.path.join(pd, "n1.spf")).read()
+    for e in ("sp", "pos"):
+        os.remove(os.path.join(pd, "n1." + e))
+    p = os.path.join(pd, "n1_cfg.toml")
+    if os.path.exists(p):
+        os.remove(p)
+    proc = {"a1": "m1", "a2": "m2", "a3": "m3", "M4": "m4",
+            "a_poly": "poly", "b_poly": "poly", "nsd": "ndiff",
+            "psd": "pdiff", "CO": "ct", "VIA1": "v1", "VIA2": "v2",
+            "VIA3": "v3"}
+    rf = {"a1": 1.5, "a2": 1.35, "a3": 1.2, "a_poly": 1.25, "b_poly": 1.25,
+          "CO": 1.3, "VIA1": 1.3, "VIA2": 1.3}
+
+    def c_n2(a, b):
+        ab = set([a, b])
+        if ab & set(["a_poly", "b_poly"]) and ab & set(["nsd", "psd"]):
+            return 0.7
+        if b == "GND":
+            return 0.8
+        if a == b:
+            return 1.1
+        return 1.0
+    sig = ["A1", "I", "IA", "ZN", "Z0", "Z1", "Z2"]
+    with open(os.path.join(pd, "n2.spf"), "w") as f:
+        f.write(spf_variant(n1, layers=proc, r=rf, c=c_n2, xy=0.7,
+                            renumber=True,
+                            nets=dict((n, n + "_n2") for n in sig)))
+    for nm, text in (("n1.toml", N1_TOML), ("n2.toml", N2_TOML),
+                     ("compare_process.toml", PROCESS_MANIFEST)):
+        with open(os.path.join(pd, nm), "w") as f:
+            f.write(text)
     with open(os.path.join(outdir, "README.txt"), "w") as f:
-        f.write(GROUPS_README)
-    return [os.path.join(outdir, "groups.%s" % e)
-            for e in ("sp", "spf", "struct", "toml")]
+        f.write(COMPARE_README)
+    files += [os.path.join(pd, x) for x in (
+        "n1.spf", "n2.spf", "n1.struct", "n1.toml", "n2.toml",
+        "compare_process.toml")]
+    return files + [os.path.join(outdir, "README.txt")]
 
 
 def make(outdir, loads=3, seg=0.25, kind="cell"):
+    if kind == "compare":
+        return make_compare(outdir)
     if kind == "demo":
         return make_demo(outdir)
     if kind == "groups":

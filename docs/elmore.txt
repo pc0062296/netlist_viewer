@@ -210,7 +210,52 @@ file for the scale command, which writes a netlist with the scaled values;
   - The 3D view joins resistors in series (view_merge) for drawing; their
     values are summed.
 
-13. Settings of this run
+13. Comparing netlists
+----------------------
+
+The compare command analyzes every netlist on its own, with its own settings
+(layer names, merged layers, cap groups, ground layers), and matches nets by
+name (after the net_map rules of a netlist) and sinks by instance:pin (after
+pin_map). The rows of the tables are merged layer and cap group names, so
+the rows of two netlists meet where their names are the same: give the
+layers of another process the names of the base with layer_merge or
+layer_map.
+
+  - Same arc in every netlist: the arc (transition) and the sink are those
+    of the base's slowest sink; "Elmore delay, own slowest sink" is each
+    netlist's own maximum.
+  - Columns: the base, then for every other netlist its value, the
+    difference (other - base) and the relative difference (other - base) /
+    |base|.
+  - All nets: the nets found in every netlist; capacitance, R sums, counts
+    and lengths are summed, delay, Reff and elasticities averaged (a net
+    without the row counts 0), ratios (R per um, R per via, coupling share)
+    are sum / sum. The delay by layer and the elasticities use the nets with
+    the delay split in every netlist (compare_detail_nets).
+  - % of the netlist's own total: capacitance rows / Ctot, delay rows / T, R
+    and length rows / their sum: where each netlist spends its capacitance
+    or delay, independent of the size of the design. Per um: capacitance /
+    wire length.
+
+Delay attribution (why T changed from netlist A to B): with T = sum over
+resistor layers r and capacitor keys p (cap group, else layer pair) of M[r,
+p] and the ratios
+
+    rho_r   = Reff_B[r] / Reff_A[r]     resistance of layer r on the path to the sink
+    gamma_p = C_B[p] / C_A[p]           capacitance of key p on the net (Miller factor included)
+    
+    C key p:   0.5 [(gamma_p - 1) mA[p] + (1 - 1/gamma_p) mB[p]]     mA[p] = sum_r M_A[r, p]
+    R layer r: 0.5 [(rho_r - 1) mA[r] + (1 - 1/rho_r) mB[r]]         mA[r] = sum_p M_A[r, p]
+    rest:      T_B - T_A - (sum of the terms above)
+
+A key found only in A gives -mA, only in B +mB. When B is A with the R of
+every layer and the C of every key scaled by one factor each, the terms add
+up to the change exactly (rest 0) on trees, and for C changes on any net.
+The rest is what one ratio per layer or key does not explain: values moved
+along the net, other topology or segmentation, R changes on meshes. The
+waterfall chart goes from T of A through the terms to T of B.
+
+14. Settings of this run
 ------------------------
 
 Settings used by these computations (values: config/config.toml and

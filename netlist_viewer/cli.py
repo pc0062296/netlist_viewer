@@ -2,6 +2,7 @@
 
   netlist_viewer analyze NETLIST [-s STRUCT] [-c CFG] [-o OUT] ...
   netlist_viewer diff A B [-s STRUCT] [-c CFG] [-o OUT] ...
+  netlist_viewer compare COMPARE.toml | NETLIST NETLIST ... [-o OUT] ...
   netlist_viewer stack STRUCT [--netlist N] [-o layer_map.toml]
   netlist_viewer config [-c CFG] [--write FILE [--defaults]]
 
@@ -19,6 +20,7 @@ import sys
 import time
 
 from . import config as config_mod
+from .compare import CompareError
 from .groups import GroupError
 from .netlist import ParseError, read_netlist
 from .scale import ScaleError
@@ -183,11 +185,19 @@ def cmd_diff(args):
     t = time.time()
     d = diff_runs(ra, rb, cfg)
     _log("diff: %d matched arcs (%.1f s)" % (len(d["arcs"]), time.time() - t))
+    from . import compare
+    for r in (ra, rb):
+        r["cfg"] = cfg
+        r["structure"] = st
+    cdata, cmp = compare.build([ra, rb], ["A", "B"], 0, "version",
+                               [cfg, cfg], [None, None], [None, None],
+                               cfg["compare_detail_nets"])
     out = args.out
     if not os.path.isdir(out):
         os.makedirs(out)
     files = report.write_tables(out, ra, "A") + \
-        report.write_tables(out, rb, "B") + report.write_diff(out, d)
+        report.write_tables(out, rb, "B") + report.write_diff(out, d) + \
+        compare.write_csv(out, cmp)
     _write_layers_debug(out, layers, st, cfg, [ra, rb])
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
@@ -196,9 +206,194 @@ def cmd_diff(args):
                         title=args.title or "%s vs %s" % (
                             os.path.basename(args.a),
                             os.path.basename(args.b)),
-                        inputs=[args.a, args.b, args.structure or ""])
+                        inputs=[args.a, args.b, args.structure or ""],
+                        compare=cdata)
     text = report.summary_text([("A", ra), ("B", rb)], cfg, diff=d,
                                extra=notes, checks=data["quality"])
+    text += "\n" + "\n".join(compare.summary_lines(cmp, cdata)) + "\n"
+    data["meta"]["summary"] = text
+    with open(os.path.join(out, "summary.txt"), "w") as f:
+        f.write(text)
+    _report_checks(data["quality"])
+    html = os.path.join(out, "index.html")
+    n = viewer.write_html(html, data)
+    _log("wrote %s (%.1f MB), summary.txt and %d CSV tables in %s" % (
+        html, n / 1e6, len(files), out))
+    return 0
+
+
+def _compare_inputs(args):
+    """Datasets of a comparison: a comparison file (TOML) or netlists on
+    the command line (with -s, -c and --name for all of them)."""
+    from .compare import read_manifest
+    if len(args.inputs) == 1 and args.inputs[0].lower().endswith(".toml"):
+        m = read_manifest(args.inputs[0])
+        if args.config:
+            m["config"] = args.config
+        for d in m["datasets"]:
+            if args.structure and not d["structure"]:
+                d["structure"] = args.structure
+            if args.z_map and not d["z_map"]:
+                d["z_map"] = args.z_map
+    else:
+        if len(args.inputs) < 2:
+            raise CompareError("compare needs a comparison file (.toml) or "
+                               "at least two netlists")
+        names = [x.strip() for x in (args.name or "").split(",")
+                 if x.strip()]
+        if names and len(names) != len(args.inputs):
+            raise CompareError("--name needs %d names" % len(args.inputs))
+        ds = []
+        seen = set()
+        for k, path in enumerate(args.inputs):
+            nm = names[k] if names else os.path.splitext(
+                os.path.basename(path))[0]
+            while nm in seen:
+                nm += "_%d" % (k + 1)
+            seen.add(nm)
+            ds.append({"name": nm, "netlist": path, "pos": None,
+                       "format": None, "structure": args.structure,
+                       "config": None, "z_map": args.z_map, "net_map": [],
+                       "pin_map": [], "settings": {}})
+        m = {"title": "", "base": None, "mode": "version",
+             "config": args.config, "datasets": ds}
+    if args.base:
+        m["base"] = args.base
+    if args.mode:
+        m["mode"] = args.mode
+    if args.title:
+        m["title"] = args.title
+    labels = [d["name"] for d in m["datasets"]]
+    if m["base"] is None:
+        m["base"] = labels[0]
+    if str(m["base"]) not in labels:
+        raise CompareError("base %s is not a dataset (%s)" % (
+            m["base"], ", ".join(labels)))
+    return m
+
+
+def run_compare(args):
+    """Read, analyze and match the netlists of a comparison.  Returns a
+    dict: m (datasets), labels, base, cfgs, runs, sts (structures), notes,
+    cdata (page data), cmp (tables)."""
+    from . import compare
+    from .layers import Layers
+    m = _compare_inputs(args)
+    labels = [d["name"] for d in m["datasets"]]
+    base = labels.index(str(m["base"]))
+    cfgs, nls, sts, lays, notes = [], [], [], [], []
+    for d in m["datasets"]:
+        extra = []
+        if d["config"]:
+            extra.append(d["config"])
+        if d["settings"]:
+            extra.append(("%s: settings of the comparison file" % d["name"],
+                          d["settings"]))
+        cfg = config_mod.load(m["config"], extra=extra)
+        _log("%s: settings %s" % (d["name"], "; ".join(
+            "%s (%s)" % (p, ", ".join(ch) if ch else "all defaults")
+            for p, _, ch in cfg.files) or "built-in defaults"))
+        a = argparse.Namespace(z_map=d["z_map"], vdd=args.vdd,
+                               vss=args.vss, signal=args.signal,
+                               path=args.path)
+        _apply_roles(cfg, a)
+        nl = _read(d["netlist"], cfg, d["pos"], d["format"])
+        st, nt = _load_structure(d["structure"], cfg, [nl])
+        notes += ["%s: %s" % (d["name"], x) for x in nt]
+        cfgs.append(cfg)
+        nls.append(nl)
+        sts.append(st)
+        lays.append(Layers([nl], cfg, st))
+    # one layer list for all (base first): the same pair codes everywhere
+    order, zinfo = [], {}
+    for L in [lays[base]] + [x for k, x in enumerate(lays) if k != base]:
+        for i, c in enumerate(L.names):
+            if c not in zinfo:
+                zinfo[c] = (float(L.zb[i]), float(L.zt[i]))
+                order.append(c)
+    order.sort(key=lambda c: (zinfo[c][0], zinfo[c][1], c))
+    for L in lays:
+        L.reorder(order, zinfo)
+    runs = []
+    for k, d in enumerate(m["datasets"]):
+        _log("analyze %s" % d["name"])
+        run = _analyze(nls[k], lays[k], cfgs[k], args.net)
+        run["cfg"] = cfgs[k]
+        run["structure"] = sts[k]
+        runs.append(run)
+    nmaps = [compare.renamer(d["net_map"], "%s net_map" % d["name"])
+             for d in m["datasets"]]
+    pmaps = [compare.renamer(d["pin_map"], "%s pin_map" % d["name"])
+             for d in m["datasets"]]
+    t = time.time()
+    cdata, cmp = compare.build(runs, labels, base, m["mode"], cfgs, nmaps,
+                               pmaps, cfgs[base]["compare_detail_nets"])
+    _log("compare: %d nets in every netlist, %d nets in all (%.1f s)" % (
+        len(cmp["matched"]), len(cmp["names"]), time.time() - t))
+    for c in cdata["checks"]:
+        _log("  " + (c if c.startswith("info:") else "CHECK " + c))
+    return {"m": m, "labels": labels, "base": base, "cfgs": cfgs,
+            "runs": runs, "sts": sts, "notes": notes, "cdata": cdata,
+            "cmp": cmp}
+
+
+def cmd_compare(args):
+    """Several netlists against a base: versions of one layout or one
+    design in other processes (see compare.py)."""
+    from . import compare, report, viewer
+    r = run_compare(args)
+    m, labels, base, cfgs = r["m"], r["labels"], r["base"], r["cfgs"]
+    runs, sts, notes = r["runs"], r["sts"], r["notes"]
+    cdata, cmp = r["cdata"], r["cmp"]
+    out = args.out
+    if not os.path.isdir(out):
+        os.makedirs(out)
+    files = []
+    for k, run in enumerate(runs):
+        files += report.write_tables(out, run, labels[k])
+    files += compare.write_csv(out, cmp)
+    _write_layers_debug(out, None, None, runs=runs, labels=labels)
+    # 3D: the same nets in every netlist, the largest delay changes first
+    spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
+                           set(args.layers.split(",")) if args.layers
+                           else None, args.min_share, no3d=args.no_3d)
+    if not args.view_net:
+        ch = []
+        for j, c in enumerate(cmp["names"]):
+            if c not in cmp["matched"]:
+                continue
+            tb = compare.pick_arc(cmp["recs"][base][j])
+            d = 0.0
+            for k in range(len(runs)):
+                tk = compare.pick_arc(cmp["recs"][k][j],
+                                      ref=cmp["recs"][base][j])
+                if tb and tk and tb["T"]:
+                    d = max(d, abs(tk["T"] - tb["T"]) / tb["T"])
+            ch.append((d, tb["T"] if tb else 0.0, c))
+        ch.sort(key=lambda x: (-x[0], -x[1]))
+        keep = set(c for _, _, c in ch[:cfgs[base]["view_nets"]])
+        for k, run in enumerate(runs):
+            run["view_forced"] = set(
+                cmp["own"][k][j] for j, c in enumerate(cmp["names"])
+                if c in keep and cmp["own"][k][j])
+    st_page, st_ds = None, []
+    for k in [base] + [x for x in range(len(runs)) if x != base]:
+        if sts[k] is not None:
+            st_page = sts[k]
+            path = m["datasets"][k]["structure"]
+            st_ds = [j for j, d in enumerate(m["datasets"])
+                     if d["structure"] and os.path.abspath(d["structure"]) ==
+                     os.path.abspath(path)]
+            break
+    title = m["title"] or "comparison: " + ", ".join(labels)
+    data = viewer.build([(labels[k], runs[k]) for k in range(len(runs))],
+                        cfgs[base], spec, st_page, title=title,
+                        inputs=[d["netlist"] for d in m["datasets"]],
+                        compare=cdata, structure_ds=st_ds)
+    text = report.summary_text([(labels[k], runs[k])
+                                for k in range(len(runs))], cfgs[base],
+                               extra=notes, checks=data["quality"])
+    text += "\n" + "\n".join(compare.summary_lines(cmp, cdata)) + "\n"
     data["meta"]["summary"] = text
     with open(os.path.join(out, "summary.txt"), "w") as f:
         f.write(text)
@@ -473,6 +668,13 @@ def cmd_synth(args):
                 os.path.join(d, "demo_zmap.txt"), os.path.join(d, cf),
                 d.rstrip("/"), o))
         return 0
+    if args.kind == "compare":
+        d = args.out.rstrip("/")
+        print("examples (see %s):" % os.path.join(d, "README.txt"))
+        for k in ("version", "process"):
+            print("  %s compare %s -o %s_%s_out" % (
+                command(), os.path.join(d, k, "compare_%s.toml" % k), d, k))
+        return 0
     if args.kind == "groups":
         d = args.out
         print("example (see %s):\n  %s analyze %s -s %s -c %s -o %s_out" % (
@@ -544,10 +746,31 @@ def _apply_zmap(cfg, args):
     _log("z map %s: %d rules" % (path, len(rules)))
 
 
-def _write_layers_debug(out, layers, st, cfg=None, runs=()):
+def _write_layers_debug(out, layers, st, cfg=None, runs=(), labels=None):
     """layers_debug.txt: netlist layers with their z source, the z map
     rules, the ground layers, the layer groups (layer_merge, cap_groups)
-    and the structure layer ids (plotLayer / capLayer) with warnings."""
+    and the structure layer ids (plotLayer / capLayer) with warnings.
+    labels: a comparison, every run with its own layers and settings."""
+    if labels is not None:
+        lines = []
+        for lab, run in zip(labels, runs):
+            lines += ["=" * 70, "NETLIST %s" % lab, "=" * 70]
+            lines += _layers_debug_lines(run["layers"], run["structure"],
+                                         run["cfg"], [run])
+            lines.append("")
+    else:
+        lines = _layers_debug_lines(layers, st, cfg, runs)
+    p = os.path.join(out, "layers_debug.txt")
+    with open(p, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    bad = [x for x in lines if x.startswith("WARNING") or
+           x.startswith("CHECK")]
+    if bad:
+        _log("  see %s: %s" % (p, "; ".join(b.split(":")[0] for b in bad)))
+    return p
+
+
+def _layers_debug_lines(layers, st, cfg, runs):
     lines = layers.debug_lines()
     if cfg is not None:
         import numpy as np
@@ -565,14 +788,7 @@ def _write_layers_debug(out, layers, st, cfg=None, runs=()):
         lines += [""] + g.debug_lines(codes, cols)
     if st is not None:
         lines += [""] + st.layer_report()
-    p = os.path.join(out, "layers_debug.txt")
-    with open(p, "w") as f:
-        f.write("\n".join(lines) + "\n")
-    bad = [x for x in lines if x.startswith("WARNING") or
-           x.startswith("CHECK")]
-    if bad:
-        _log("  see %s: %s" % (p, "; ".join(b.split(":")[0] for b in bad)))
-    return p
+    return lines
 
 
 def _apply_roles(cfg, args):
@@ -587,7 +803,35 @@ def _apply_roles(cfg, args):
         cfg["signal_paths"] = list(args.path)
 
 
+def parse_args(argv=None):
+    """The parsed command line (argparse namespace; None without a
+    command)."""
+    ap = _parser()
+    args = ap.parse_args(argv)
+    if not getattr(args, "func", None):
+        ap.print_help()
+        return None
+    return args
+
+
 def main(argv=None):
+    args = parse_args(argv)
+    if args is None:
+        return 1
+    try:
+        return args.func(args)
+    except (ParseError, StructureError, config_mod.ConfigError,
+            ScaleError, GroupError, CompareError) as e:
+        _log("error: %s" % e)
+        return 2
+    except BrokenPipeError:
+        # output piped into head / less that stopped reading
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        return 0
+
+
+def _parser():
     ap = argparse.ArgumentParser(
         prog="netlist_viewer",
         description="RC netlist analysis (Elmore, Reff, sensitivities, "
@@ -611,6 +855,24 @@ def main(argv=None):
     p.add_argument("-o", "--out", default="nlv_diff")
     _view_args(p)
     p.set_defaults(func=cmd_diff)
+    p = sub.add_parser("compare", help="compare several netlists against "
+                       "a base (versions of one layout, or other "
+                       "processes): index tables, delay attribution")
+    p.add_argument("inputs", nargs="+", metavar="INPUT",
+                   help="a comparison file (.toml, see README) or two or "
+                   "more netlists")
+    p.add_argument("--name", help="comma list: names of the netlists "
+                   "(default: the file names)")
+    p.add_argument("--base", help="name of the base netlist (default: the "
+                   "first)")
+    p.add_argument("--mode", choices=("version", "process"),
+                   help="version: one layout, other extraction; process: "
+                   "one design in other processes (labels of the page)")
+    p.add_argument("--no-3d", action="store_true",
+                   help="no 3D data: smaller and faster page")
+    p.add_argument("-o", "--out", default="nlv_compare")
+    _view_args(p)
+    p.set_defaults(func=cmd_compare)
     p = sub.add_parser("stack", help="show the stack and layers of a "
                        "structure file; with --netlist check the layer "
                        "names and write a layer_map template")
@@ -668,28 +930,17 @@ def main(argv=None):
     p.add_argument("-o", "--out", default="synth")
     p.add_argument("--loads", type=int, default=3)
     p.add_argument("--seg", type=float, default=0.25)
-    p.add_argument("--kind", choices=("cell", "bus", "demo", "groups"),
+    p.add_argument("--kind", choices=("cell", "bus", "demo", "groups",
+                                      "compare"),
                    default="cell",
                    help="cell: driver, loads, neighbour (and version b); "
                    "bus: dense coupling between many nets; demo: the "
                    "cell with the layer / structure cases (z on layer "
-                   "lines, plotLayer, z map, ground plane, ...)")
+                   "lines, plotLayer, z map, ground plane, ...); groups: "
+                   "merged layers and cap groups; compare: sets for the "
+                   "compare command (versions, processes)")
     p.set_defaults(func=cmd_synth)
-    args = ap.parse_args(argv)
-    if not getattr(args, "func", None):
-        ap.print_help()
-        return 1
-    try:
-        return args.func(args)
-    except (ParseError, StructureError, config_mod.ConfigError,
-            ScaleError, GroupError) as e:
-        _log("error: %s" % e)
-        return 2
-    except BrokenPipeError:
-        # output piped into head / less that stopped reading
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        return 0
+    return ap
 
 
 if __name__ == "__main__":

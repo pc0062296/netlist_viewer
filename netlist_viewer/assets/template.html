@@ -12,6 +12,7 @@
 <header id="top">
   <div class="brand">@@TITLE@@</div>
   <nav id="tabs">
+    <button data-tab="tcmp" id="tab-cmp-btn">Compare</button>
     <button data-tab="t3d" class="on">3D view</button>
     <button data-tab="trep">Net report</button>
     <button data-tab="tcpl">Coupling</button>
@@ -387,6 +388,38 @@
     <div id="p-power" class="tblwrap"></div></div>
 </section>
 
+<section id="tcmp" class="tab">
+  <div class="bar">
+    <label>Base <select id="cm-base"></select></label>
+    <label>Scope <select id="cm-scope">
+      <option value="all">all nets found in every netlist</option>
+      <option value="net">one net</option>
+    </select></label>
+    <label>Net <select id="cm-net"></select></label>
+    <label>Arc <select id="cm-arc"></select></label>
+    <label>Over the nets <select id="cm-how">
+      <option value="auto">sum (C, R sums, sizes) / mean (delay, Reff, elasticity)</option>
+      <option value="sum">sum</option>
+      <option value="mean">mean</option>
+      <option value="median">median</option>
+      <option value="max">max</option>
+    </select></label>
+    <label>Values <select id="cm-norm">
+      <option value="abs">absolute</option>
+      <option value="share">% of the netlist's own total</option>
+      <option value="perum">capacitance per um of wire</option>
+    </select></label>
+    <label>Rows <select id="cm-rows">
+      <option value="0">all</option>
+      <option value="1">change &gt;= 1%</option>
+      <option value="5">change &gt;= 5%</option>
+    </select></label>
+    <a href="#" class="qm" data-h="compare">?</a>
+  </div>
+  <div id="cm-tiles" class="tiles"></div>
+  <div id="cm-body"></div>
+</section>
+
 <section id="tdiff" class="tab">
   <div class="bar">
     <label>Arc <select id="d-arc"></select></label>
@@ -397,6 +430,7 @@
 <section id="tgrp" class="tab">
   <div class="bar">
     <label>Dataset <select id="g-ds"></select></label>
+    <label id="g-same-l" style="display:none" title="off: every netlist has its own merged layers and cap groups (the settings of each netlist of a comparison)"><input type="checkbox" id="g-same"> same rules for every dataset</label>
     <button id="g-export">save groups_colours.toml</button>
     <label class="filebtn">load a .toml (e.g. config.toml) <input type="file" id="g-import" accept=".toml,.txt"></label>
     <button id="g-reset">back to the settings file</button>
@@ -453,7 +487,8 @@
     <li><a href="#" data-h="whatif">10. What-if</a></li>
     <li><a href="#" data-h="groups">11. Merged layers and cap groups</a></li>
     <li><a href="#" data-h="notes">12. Things to know (built-in assumptions)</a></li>
-    <li><a href="#" data-h="params">13. Settings of this run</a></li>
+    <li><a href="#" data-h="compare">13. Comparing netlists</a></li>
+    <li><a href="#" data-h="params">14. Settings of this run</a></li>
   </ul></div>
 
   <div class="card" id="h-model"><div class="ctitle">1. The model</div>
@@ -579,7 +614,40 @@ new Ctot = Ctot + sum over layer pairs p of (sC[p] - 1) x C of pair p</pre>
     <li>The 3D view joins resistors in series (view_merge) for drawing; their values are summed.</li>
   </ul></div>
 
-  <div class="card" id="h-params"><div class="ctitle">13. Settings of this run</div>
+  <div class="card" id="h-compare"><div class="ctitle">13. Comparing netlists</div>
+  <p>The compare command analyzes every netlist on its own, with its own settings (layer names,
+  merged layers, cap groups, ground layers), and matches nets by name (after the net_map rules of a
+  netlist) and sinks by instance:pin (after pin_map).  The rows of the tables are merged layer and
+  cap group names, so the rows of two netlists meet where their names are the same: give the
+  layers of another process the names of the base with layer_merge or layer_map.</p>
+  <ul>
+    <li><b>Same arc in every netlist</b>: the arc (transition) and the sink are those of the base's
+      slowest sink; "Elmore delay, own slowest sink" is each netlist's own maximum.</li>
+    <li><b>Columns</b>: the base, then for every other netlist its value, the difference
+      (other - base) and the relative difference (other - base) / |base|.</li>
+    <li><b>All nets</b>: the nets found in every netlist; capacitance, R sums, counts and lengths
+      are summed, delay, Reff and elasticities averaged (a net without the row counts 0),
+      ratios (R per um, R per via, coupling share) are sum / sum.  The delay by layer and the
+      elasticities use the nets with the delay split in every netlist (compare_detail_nets).</li>
+    <li><b>% of the netlist's own total</b>: capacitance rows / Ctot, delay rows / T, R and length
+      rows / their sum: where each netlist spends its capacitance or delay, independent of the
+      size of the design.  <b>Per um</b>: capacitance / wire length.</li>
+  </ul>
+  <p><b>Delay attribution</b> (why T changed from netlist A to B): with T = sum over resistor
+  layers r and capacitor keys p (cap group, else layer pair) of M[r, p] and the ratios</p>
+  <pre>rho_r   = Reff_B[r] / Reff_A[r]     resistance of layer r on the path to the sink
+gamma_p = C_B[p] / C_A[p]           capacitance of key p on the net (Miller factor included)
+
+C key p:   0.5 [(gamma_p - 1) mA[p] + (1 - 1/gamma_p) mB[p]]     mA[p] = sum_r M_A[r, p]
+R layer r: 0.5 [(rho_r - 1) mA[r] + (1 - 1/rho_r) mB[r]]         mA[r] = sum_p M_A[r, p]
+rest:      T_B - T_A - (sum of the terms above)</pre>
+  <p>A key found only in A gives -mA, only in B +mB.  When B is A with the R of every layer and the
+  C of every key scaled by one factor each, the terms add up to the change exactly (rest 0) on
+  trees, and for C changes on any net.  The rest is what one ratio per layer or key does not
+  explain: values moved along the net, other topology or segmentation, R changes on meshes.
+  The waterfall chart goes from T of A through the terms to T of B.</p></div>
+
+  <div class="card" id="h-params"><div class="ctitle">14. Settings of this run</div>
   <div id="h-ptab" class="tblwrap"></div></div>
   </div>
 </section>
