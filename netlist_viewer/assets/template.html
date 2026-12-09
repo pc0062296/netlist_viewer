@@ -39,6 +39,9 @@
     <div id="status" class="status"></div>
     <details open id="d-focus"><summary>Focus<span class="sum" id="sum-focus"></span></summary>
       <label>Dataset <select id="sel-ds"></select></label>
+      <div class="btns" id="sbs-row" style="display:none">
+        <button id="sbs-open" title="two 3D views of this page next to each other, each with its own dataset, camera and panel">two 3D views side by side</button>
+      </div>
       <label>Net (coloured by the analysis) <select id="sel-net"></select></label>
       <label>Arc <select id="sel-arc"></select></label>
       <label>Sink <select id="sel-sink"></select></label>
@@ -154,6 +157,7 @@
       <div class="hint">Labels follow the layer table (a node shows when its layer has R or C on) and the region.</div>
     </details>
     <details id="d-struct"><summary>Structure<span class="sum" id="sum-st"></span></summary>
+      <div class="hint" id="st-file"></div>
       <label>Colour <select id="st-mode">
         <option value="heat">heat of the shown nets (others grey)</option>
         <option value="layer">grey by layer</option>
@@ -238,6 +242,18 @@
     <div id="msg"></div>
   </div>
 </section>
+<div id="sbs" style="display:none">
+  <div class="sbs-bar">
+    <b>3D side by side</b>
+    <label>left <select id="sbs-da"></select></label>
+    <label>right <select id="sbs-db"></select></label>
+    <span class="hint">each view has its own camera and panel (&raquo; at the left edge opens it)</span>
+    <div class="spacer"></div>
+    <label class="cb"><input type="checkbox" id="sbs-sync"> same camera (rotate and zoom both)</label>
+    <button id="sbs-close">close</button>
+  </div>
+  <div class="sbs-panes"><iframe id="sbs-a" title="left 3D view"></iframe><iframe id="sbs-b" title="right 3D view"></iframe></div>
+</div>
 
 <section id="trep" class="tab">
   <div class="bar">

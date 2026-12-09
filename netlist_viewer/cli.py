@@ -3,11 +3,16 @@
   netlist_viewer analyze NETLIST [-s STRUCT] [-c CFG] [-o OUT] ...
   netlist_viewer diff A B [-s STRUCT] [-c CFG] [-o OUT] ...
   netlist_viewer compare COMPARE.toml | NETLIST NETLIST ... [-o OUT] ...
+  netlist_viewer run OUT/run.toml [-o OUT2]   (again, from the run file)
   netlist_viewer stack STRUCT [--netlist N] [-o layer_map.toml]
   netlist_viewer config [-c CFG] [--write FILE [--defaults]]
 
 Settings: config/config.toml of the program is read by every command,
-then -c CFG (see config.py).
+then -c CFG (see config.py).  Every analyze, diff, compare and scale run
+writes OUT/run.toml: absolute paths, options and settings to run it again
+(see runfile.py).  Without --pos / -s the .pos and .cap (structure) file
+next to the netlist are taken: the one with the netlist's name, else the
+only one in its folder; "none" for no file.
   netlist_viewer synth -o DIR [--loads N]
 """
 
@@ -20,9 +25,11 @@ import sys
 import time
 
 from . import config as config_mod
+from . import runfile
 from .compare import CompareError
 from .groups import GroupError
 from .netlist import ParseError, read_netlist
+from .runfile import RunFileError
 from .scale import ScaleError
 from .structure import StructureError, auto_xy_scale, read_structure
 
@@ -38,14 +45,83 @@ def _log(msg):
 
 
 def _load_cfg(args):
-    """Settings: defaults, config/config.toml, -c FILE; the files read
-    are logged with the settings they change."""
-    cfg = config_mod.load(getattr(args, "config", None))
+    """Settings: defaults, config/config.toml, -c FILE (a run file: its
+    settings, args.run_settings, and maybe no config/config.toml); the
+    files read are logged with the settings they change.  cfg.recorded:
+    the settings for the run file (before the command line options)."""
+    if runfile.is_none(getattr(args, "config", None)):
+        args.config = None
+    cfg = config_mod.load(getattr(args, "config", None),
+                          auto=getattr(args, "program_config", True),
+                          extra=getattr(args, "run_settings", None) or ())
     for path, _, changed in cfg.files:
         _log("settings %s: %s" % (path, (
             "%d changed (%s)" % (len(changed), ", ".join(changed))
             if changed else "all defaults")))
+    cfg.recorded = runfile.changed(cfg)
     return cfg
+
+
+# ---- input files next to the netlist ------------------------------------
+def _next_to(netlist, ext, what, opt):
+    """The file with extension ext for a netlist: the one with the
+    netlist's name, else the only *ext file in its folder (none or more
+    than one: no file)."""
+    d = os.path.dirname(os.path.abspath(netlist))
+    try:
+        names = sorted(f for f in os.listdir(d) if f.lower().endswith(ext)
+                       and os.path.isfile(os.path.join(d, f)))
+    except OSError:
+        return None
+    bn = os.path.basename(netlist)
+    for cand in (os.path.splitext(bn)[0] + ext, bn + ext):
+        for f in names:
+            if f.lower() == cand.lower():
+                p = os.path.join(d, f)
+                _log("%s: %s %s (same name)" % (bn, what, p))
+                return p
+    if len(names) == 1:
+        p = os.path.join(d, names[0])
+        _log("%s: %s %s (the only %s file in the folder)" % (bn, what, p, ext))
+        return p
+    if names:
+        _log("%s: %d %s files in %s, none taken (give %s)" % (
+            bn, len(names), ext, d, opt))
+    return None
+
+
+def _inputs(netlist, pos, structure, fmt):
+    """(pos, structure, format) of a netlist: as given, "none" for no
+    file, else found next to it (_next_to: .pos of a SPICE netlist, .cap
+    structure file).  pos "" means no pos file."""
+    from .netlist import detect_format
+    if not os.path.isfile(netlist):
+        raise ParseError("%s: no such file" % netlist)
+    fmt = fmt or detect_format(netlist)
+    if runfile.is_none(pos):
+        pos = ""
+    elif not pos and fmt == "spice":
+        pos = _next_to(netlist, ".pos", "pos", "--pos") or ""
+    if runfile.is_none(structure):
+        structure = None
+    elif not structure:
+        structure = _next_to(netlist, ".cap", "structure", "-s")
+    return pos, structure, fmt
+
+
+def _write_run(args, out, cmd, datasets, settings, title="", base=None,
+               mode=None):
+    """OUT/run.toml (runfile.py)."""
+    opts = {}
+    for k, _ in runfile.OPTIONS[cmd]:
+        v = getattr(args, k, None)
+        if k == "whatif" and v:
+            v = os.path.abspath(v)
+        opts[k] = v
+    p = runfile.write(out, cmd, datasets, settings, opts, title=title,
+                      base=base, mode=mode)
+    _log("wrote %s: run it again with  %s run %s" % (p, command(), p))
+    return p
 
 
 def _bbox(text):
@@ -133,6 +209,8 @@ def cmd_analyze(args):
     from . import report, viewer
     from .layers import Layers
     cfg = _load_cfg(args)
+    args.pos, args.structure, args.format = _inputs(
+        args.netlist, args.pos, args.structure, args.format)
     _apply_roles(cfg, args)
     nl = _read(args.netlist, cfg, args.pos, args.format)
     st, notes = _load_structure(args.structure, cfg, [nl])
@@ -163,6 +241,10 @@ def cmd_analyze(args):
     n = viewer.write_html(html, data)
     _log("wrote %s (%.1f MB), summary.txt and %d CSV tables in %s" % (
         html, n / 1e6, len(files), out))
+    _write_run(args, out, "analyze", [{
+        "name": "A", "netlist": args.netlist, "pos": args.pos,
+        "format": args.format, "structure": args.structure,
+        "z_map": args.z_map}], [cfg.recorded], title=args.title or "")
     return 0
 
 
@@ -171,6 +253,13 @@ def cmd_diff(args):
     from .diff import diff_runs
     from .layers import Layers
     cfg = _load_cfg(args)
+    # one structure for both: -s, else the one next to A, else next to B
+    s0 = args.structure
+    args.a_pos, st_a, args.a_format = _inputs(args.a, args.a_pos, s0,
+                                              args.a_format)
+    args.b_pos, st_b, args.b_format = _inputs(args.b, args.b_pos,
+                                              st_a or s0, args.b_format)
+    args.structure = st_a or st_b
     _apply_roles(cfg, args)
     na = _read(args.a, cfg, args.a_pos, args.a_format)
     nb = _read(args.b, cfg, args.b_pos, args.b_format)
@@ -219,6 +308,14 @@ def cmd_diff(args):
     n = viewer.write_html(html, data)
     _log("wrote %s (%.1f MB), summary.txt and %d CSV tables in %s" % (
         html, n / 1e6, len(files), out))
+    _write_run(args, out, "diff", [
+        {"name": "A", "netlist": args.a, "pos": args.a_pos,
+         "format": args.a_format, "structure": args.structure,
+         "z_map": args.z_map},
+        {"name": "B", "netlist": args.b, "pos": args.b_pos,
+         "format": args.b_format, "structure": args.structure,
+         "z_map": args.z_map}], [cfg.recorded, cfg.recorded],
+        title=args.title or "")
     return 0
 
 
@@ -235,6 +332,11 @@ def _compare_inputs(args):
                 d["structure"] = args.structure
             if args.z_map and not d["z_map"]:
                 d["z_map"] = args.z_map
+        # [options] of the file where the command line gives none
+        for k, _ in runfile.OPTIONS["compare"]:
+            v = runfile.option(m, k)
+            if v is not None and not getattr(args, k, None):
+                setattr(args, k, v)
     else:
         if len(args.inputs) < 2:
             raise CompareError("compare needs a comparison file (.toml) or "
@@ -256,7 +358,8 @@ def _compare_inputs(args):
                        "config": None, "z_map": args.z_map, "net_map": [],
                        "pin_map": [], "settings": {}})
         m = {"title": "", "base": None, "mode": "version",
-             "config": args.config, "datasets": ds}
+             "config": args.config, "program_config": True, "settings": {},
+             "options": {}, "datasets": ds}
     if args.base:
         m["base"] = args.base
     if args.mode:
@@ -281,18 +384,26 @@ def run_compare(args):
     m = _compare_inputs(args)
     labels = [d["name"] for d in m["datasets"]]
     base = labels.index(str(m["base"]))
-    cfgs, nls, sts, lays, notes = [], [], [], [], []
+    cfgs, nls, sts, lays, notes, recorded = [], [], [], [], [], []
+    src = m.get("path") or "comparison file"
     for d in m["datasets"]:
         extra = []
-        if d["config"]:
+        if m.get("settings"):
+            extra.append(("%s: [settings]" % src, m["settings"]))
+        if d["config"] and not runfile.is_none(d["config"]):
             extra.append(d["config"])
         if d["settings"]:
-            extra.append(("%s: settings of the comparison file" % d["name"],
+            extra.append(("%s: settings of %s" % (src, d["name"]),
                           d["settings"]))
-        cfg = config_mod.load(m["config"], extra=extra)
+        top = m["config"] if not runfile.is_none(m["config"]) else None
+        cfg = config_mod.load(top, auto=m.get("program_config", True),
+                              extra=extra)
         _log("%s: settings %s" % (d["name"], "; ".join(
             "%s (%s)" % (p, ", ".join(ch) if ch else "all defaults")
             for p, _, ch in cfg.files) or "built-in defaults"))
+        recorded.append(runfile.changed(cfg))
+        d["pos"], d["structure"], d["format"] = _inputs(
+            d["netlist"], d["pos"], d["structure"], d["format"])
         a = argparse.Namespace(z_map=d["z_map"], vdd=args.vdd,
                                vss=args.vss, signal=args.signal,
                                path=args.path)
@@ -334,7 +445,7 @@ def run_compare(args):
         _log("  " + (c if c.startswith("info:") else "CHECK " + c))
     return {"m": m, "labels": labels, "base": base, "cfgs": cfgs,
             "runs": runs, "sts": sts, "notes": notes, "cdata": cdata,
-            "cmp": cmp}
+            "cmp": cmp, "recorded": recorded}
 
 
 def cmd_compare(args):
@@ -376,20 +487,24 @@ def cmd_compare(args):
             run["view_forced"] = set(
                 cmp["own"][k][j] for j, c in enumerate(cmp["names"])
                 if c in keep and cmp["own"][k][j])
-    st_page, st_ds = None, []
-    for k in [base] + [x for x in range(len(runs)) if x != base]:
-        if sts[k] is not None:
-            st_page = sts[k]
-            path = m["datasets"][k]["structure"]
-            st_ds = [j for j, d in enumerate(m["datasets"])
-                     if d["structure"] and os.path.abspath(d["structure"]) ==
-                     os.path.abspath(path)]
-            break
+    # 3D: every netlist with its own structure; one file read with the
+    # same scales is packed once
+    page_st = []
+    for k, st in enumerate(sts):
+        for j in range(k):
+            o = sts[j]
+            if st is not None and o is not None and \
+                    os.path.abspath(st.path) == os.path.abspath(o.path) \
+                    and (st.xy_scale, st.z_scale, st.own_z) == \
+                    (o.xy_scale, o.z_scale, o.own_z):
+                st = page_st[j]
+                break
+        page_st.append(st)
     title = m["title"] or "comparison: " + ", ".join(labels)
     data = viewer.build([(labels[k], runs[k]) for k in range(len(runs))],
-                        cfgs[base], spec, st_page, title=title,
+                        cfgs[base], spec, title=title,
                         inputs=[d["netlist"] for d in m["datasets"]],
-                        compare=cdata, structure_ds=st_ds)
+                        compare=cdata, structures=page_st)
     text = report.summary_text([(labels[k], runs[k])
                                 for k in range(len(runs))], cfgs[base],
                                extra=notes, checks=data["quality"])
@@ -402,16 +517,9 @@ def cmd_compare(args):
     n = viewer.write_html(html, data)
     _log("wrote %s (%.1f MB), summary.txt and %d CSV tables in %s" % (
         html, n / 1e6, len(files), out))
+    _write_run(args, out, "compare", m["datasets"], r["recorded"],
+               title=m["title"], base=labels[base], mode=m["mode"])
     return 0
-
-
-def _find_pos(path, pos):
-    if pos:
-        return pos
-    for cand in (os.path.splitext(path)[0] + ".pos", path + ".pos"):
-        if os.path.exists(cand):
-            return cand
-    return None
 
 
 def cmd_scale(args):
@@ -422,10 +530,11 @@ def cmd_scale(args):
     from . import report, scale, viewer
     from .diff import diff_runs
     from .layers import Layers, ResClasses
-    from .netlist import detect_format
     cfg = _load_cfg(args)
     _apply_zmap(cfg, args)
-    fmt = args.format or detect_format(args.netlist)
+    args.pos, args.structure, fmt = _inputs(args.netlist, args.pos,
+                                            args.structure, args.format)
+    args.format = fmt
     sc = scale.load_scaling(args.whatif, args.r, args.c, args.g)
     nl = _read(args.netlist, cfg, args.pos, fmt)
     st, notes = _load_structure(args.structure, cfg, [nl])
@@ -450,8 +559,12 @@ def cmd_scale(args):
     _log("wrote %s: %d of %d R and C values changed (%s)" % (
         new_path, n, len(fr) + len(fc), header))
     new_pos = None
+    _write_run(args, out, "scale", [{
+        "name": "A", "netlist": args.netlist, "pos": args.pos,
+        "format": fmt, "structure": args.structure, "z_map": args.z_map}],
+        [cfg.recorded])
     if fmt == "spice":
-        pos = _find_pos(args.netlist, args.pos)
+        pos = args.pos
         if pos:
             new_pos = os.path.join(out, base + "_scaled.pos")
             shutil.copyfile(pos, new_pos)
@@ -652,6 +765,69 @@ def cmd_config(args):
     return 0
 
 
+def cmd_run(args):
+    """Run a run file again (run.toml of an analyze, diff, compare or
+    scale run, see runfile.py)."""
+    R = runfile.read(args.file)
+    cmd = R["command"] or ("compare" if len(R["datasets"]) > 1 else None)
+    if cmd is None:
+        raise RunFileError("%s: no command = (analyze, diff, compare or "
+                           "scale)" % args.file)
+    ns = argparse.Namespace(
+        out=args.out or R["out"] or {"analyze": "nlv_out", "diff": "nlv_diff",
+                                     "compare": "nlv_compare",
+                                     "scale": "nlv_scaled"}[cmd],
+        config=R["config"], program_config=R["program_config"],
+        title=R["title"] or None, run_settings=[])
+    for k, default in runfile.OPTIONS[cmd]:
+        v = runfile.option(R, k)
+        if v is None:
+            v = default if isinstance(default, (bool, float)) else None
+        setattr(ns, k, v)
+    if R["settings"]:
+        ns.run_settings.append(("%s: [settings]" % args.file, R["settings"]))
+    ds = R["datasets"]
+    if cmd == "compare":
+        if len(ds) < 2:
+            raise RunFileError("%s: compare needs two or more [[dataset]]"
+                               % args.file)
+        ns.inputs = [R["path"]]
+        ns.name = ns.base = ns.mode = ns.structure = ns.z_map = None
+        ns.config = None
+        _log("run %s: compare %d netlists" % (args.file, len(ds)))
+        return cmd_compare(ns)
+    need = 2 if cmd == "diff" else 1
+    if len(ds) != need:
+        raise RunFileError("%s: %s needs %d [[dataset]], got %d" % (
+            args.file, cmd, need, len(ds)))
+    own = [d["settings"] for d in ds if d["settings"]]
+    if cmd == "diff" and own and not (len(own) == 2 and own[0] == own[1]):
+        raise RunFileError("%s: diff reads both netlists with one set of "
+                           "settings: put them in [settings]" % args.file)
+    for d in ds[:1]:
+        if d["config"] and not runfile.is_none(d["config"]):
+            ns.run_settings.append(d["config"])
+        if d["settings"]:
+            ns.run_settings.append(("%s: settings of %s" % (
+                args.file, d["name"]), d["settings"]))
+    a = ds[0]
+    ns.structure, ns.z_map = a["structure"], a["z_map"]
+    if cmd == "diff":
+        b = ds[1]
+        for key in ("structure", "z_map"):
+            if b[key] != a[key]:
+                _log("note: diff uses one %s for both netlists: %s (of %s)"
+                     % (key, a[key], a["name"]))
+        ns.a, ns.b = a["netlist"], b["netlist"]
+        ns.a_pos, ns.b_pos = a["pos"], b["pos"]
+        ns.a_format, ns.b_format = a["format"], b["format"]
+    else:
+        ns.netlist, ns.pos, ns.format = a["netlist"], a["pos"], a["format"]
+    _log("run %s: %s" % (args.file, cmd))
+    return {"analyze": cmd_analyze, "diff": cmd_diff,
+            "scale": cmd_scale}[cmd](ns)
+
+
 def cmd_synth(args):
     from . import synth
     files = synth.make(args.out, loads=args.loads, seg=args.seg,
@@ -704,7 +880,9 @@ def _view_args(p):
                    help="3D: drop resistors whose largest delay share is "
                    "below this (e.g. 0.001)")
     p.add_argument("--title")
-    p.add_argument("-s", "--structure", help="structure file (3D shapes)")
+    p.add_argument("-s", "--structure", help="structure file (3D shapes); "
+                   "default: the .cap file next to the netlist (same name, "
+                   "else the only one in the folder); none: no file")
     p.add_argument("-c", "--config", help=CFG_HELP)
     p.add_argument("--vdd", help="comma list: nets that are VDD rails "
                    "(default: power nets fed by P devices)")
@@ -730,7 +908,7 @@ def _apply_zmap(cfg, args):
     """--z-map FILE: rules 'REGEX TARGET' (one per line, # comments)
     appended to layer_z_map."""
     path = getattr(args, "z_map", None)
-    if not path:
+    if not path or runfile.is_none(path):
         return
     rules = []
     with io.open(path, "r", errors="replace") as fh:
@@ -821,7 +999,7 @@ def main(argv=None):
     try:
         return args.func(args)
     except (ParseError, StructureError, config_mod.ConfigError,
-            ScaleError, GroupError, CompareError) as e:
+            ScaleError, GroupError, CompareError, RunFileError) as e:
         _log("error: %s" % e)
         return 2
     except BrokenPipeError:
@@ -840,7 +1018,9 @@ def _parser():
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("analyze", help="analyze one netlist")
     p.add_argument("netlist")
-    p.add_argument("--pos", help=".pos file of a SPICE netlist")
+    p.add_argument("--pos", help=".pos file of a SPICE netlist; default: "
+                   "the .pos next to it (same name, else the only one in the "
+                   "folder); none: no file")
     p.add_argument("--format", choices=("spice", "spf"))
     p.add_argument("-o", "--out", default="nlv_out")
     _view_args(p)
@@ -926,6 +1106,14 @@ def _parser():
                    help="ignore config/config.toml and -c: print or write "
                    "the built-in defaults")
     p.set_defaults(func=cmd_config)
+    p = sub.add_parser("run", help="run again from a run file: OUT/run.toml "
+                       "of an analyze, diff, compare or scale run (absolute "
+                       "paths, options and settings; edit it to change "
+                       "them)")
+    p.add_argument("file", help="run file (TOML)")
+    p.add_argument("-o", "--out", help="output folder (default: out of the "
+                   "run file)")
+    p.set_defaults(func=cmd_run)
     p = sub.add_parser("synth", help="write synthetic test data")
     p.add_argument("-o", "--out", default="synth")
     p.add_argument("--loads", type=int, default=3)

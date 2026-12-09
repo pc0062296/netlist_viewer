@@ -528,8 +528,22 @@
     sel: { on: DATA.meta.view_select !== false, w: 4, items: [],
       col: /^#[0-9a-f]{6}$/i.test(DATA.meta.view_select_color || "") ? DATA.meta.view_select_color : "#ff2bd6" }
   };
+  // a 3D-only copy of the page (two views side by side):
+  // #solo3d=<dataset>&theme=<light|dark>
+  var SOLO = /[#&]solo3d=(\d+)/.exec(location.hash || "");
+  if (SOLO) {
+    document.documentElement.classList.add("solo3d");
+    S.ds = Math.max(0, Math.min(+SOLO[1], DATA.datasets.length - 1));
+    var soloTheme = /[#&]theme=(light|dark)/.exec(location.hash);
+    if (soloTheme) { document.documentElement.setAttribute("data-theme", soloTheme[1]); $("theme-sel").value = soloTheme[1]; }
+  }
   var renderer, scene, camera, controls, root, boxGeo;
   var stGroup = null, stLayers = [];
+  // the structures of the page (a comparison: each netlist its own);
+  // DATA.structure is the one of the dataset shown (useStructure)
+  DATA.structures = DATA.structures || (DATA.structure ? [DATA.structure] : []);
+  DATA.structure = null;
+  var stCache = [], stCur = -2;
   var spLines = null, spDevs = [];
   var downAt = null;
   var planes = [];
@@ -1131,11 +1145,14 @@
   function setupSelectors() {
     setupPath();
     fillDs($("sel-ds"));
+    $("sel-ds").value = S.ds;
+    setupSideBySide();
     $("sel-ds").addEventListener("change", function () {
       hideAllNets();
       S.ds = +this.value; S.shown = {}; S.focus = 0; S.region = null; S.sp = null; buildPathLines();
       S.sel.items = []; selRebuild();
       startDataset();
+      if (SOLO && window.parent !== window) { window.parent.postMessage({ nv3d: "dsel", k: S.ds }, "*"); }
     });
     $("sel-net").addEventListener("change", function () { setFocus(+this.value); });
     $("sel-arc").addEventListener("change", function () {
@@ -1323,11 +1340,6 @@
     readScales();
     $("ws-row").style.display = "none";
     stSummary();
-    if (DATA.structure && DATA.structure.tags && DATA.structure.tags.some(function (t) { return t.net; })) {
-      $("st-which-hint").textContent = "net tags in the structure file: " + (DATA.structure.use_net ?
-        "resistors and coupling are placed only on shapes of their own net" :
-        "no tag matches a netlist net, not used for placing resistors");
-    }
   }
   function stSummary() {
     $("sum-st").textContent = "opacity " + $("st-op").value + (S.stWhich === "nets" ? ", shown nets" : "") +
@@ -2170,11 +2182,49 @@
       stLayers.push(entry);
     }
   }
-  // the structure file belongs to these datasets (a comparison: the
-  // netlists read with it); the others show no structure
-  function stOk() {
+  // the structure of a dataset (index into DATA.structures, -1: none)
+  function stIndex(k) {
+    var d = DATA.datasets[k];
+    if (d && d.st !== undefined) { return d.st; }
     var sd = DATA.structure_ds;
-    return !!DATA.structure && (!sd || !DATA.compare || sd.indexOf(S.ds) >= 0);
+    return DATA.structures.length && (!sd || sd.indexOf(k) >= 0) ? 0 : -1;
+  }
+  function stOk() { return !!DATA.structure; }
+  // show the structure of the current dataset: built once, then kept
+  // (hidden) while another dataset is shown
+  function useStructure() {
+    var i = stIndex(S.ds), c;
+    if (i === stCur) { return; }
+    if (stCur >= 0 && stCache[stCur]) {
+      c = stCache[stCur];
+      c.devOrd = devOrd; c.filtered = stFiltered;
+      c.group.visible = false;
+    }
+    stCur = i;
+    DATA.structure = i >= 0 ? DATA.structures[i] : null;
+    stGroup = null; stLayers = []; devOrd = null; stFiltered = false;
+    if (i >= 0) {
+      c = stCache[i];
+      if (c) {
+        stGroup = c.group; stLayers = c.layers; devOrd = c.devOrd; stFiltered = c.filtered;
+        if (S.edge.on) { buildEdges(); }
+      } else {
+        buildStructure();
+        stCache[i] = { group: stGroup, layers: stLayers, devOrd: null, filtered: false };
+      }
+    }
+    var dev = !!stGroup && stHas(2);
+    $("d-dev").style.display = dev ? "" : "none";
+    if (dev) { $("dv-hex").value = devHex(); }
+    var st = DATA.structure;
+    $("st-which-hint").textContent = st && st.tags && st.tags.some(function (t) { return t.net; }) ?
+      "net tags in the structure file: " + (st.use_net ?
+        "resistors and coupling are placed only on shapes of their own net" :
+        "no tag matches a netlist net, not used for placing resistors") : "";
+    $("st-file").textContent = !DATA.structures.length ? "" : st ?
+      "file: " + (st.file ? st.file.split(/[\\/]/).pop() : "structure " + (i + 1)) +
+      (DATA.structures.length > 1 ? " (" + (i + 1) + " of " + DATA.structures.length + " in this page)" : "") :
+      "no structure file for this dataset";
   }
   function structureVisibility() {
     if (!stGroup) { return; }
@@ -3129,8 +3179,84 @@
     }
   }
 
+  // ---------------------------------------------------------- side by side
+  // two copies of this page in 3D-only mode (iframes), each with its own
+  // dataset, camera and panel; "same camera" passes the camera of one
+  // to the other
+  function sbsUrl(k) {
+    var th = document.documentElement.getAttribute("data-theme");
+    return location.href.split("#")[0] + "#solo3d=" + k + (th ? "&theme=" + th : "");
+  }
+  function sbsPost(fr, msg) {
+    try { fr.contentWindow.postMessage(msg, "*"); } catch (e) { /* closed */ }
+  }
+  function sbsOpen() {
+    var n = DATA.datasets.length, base = DATA.compare ? DATA.compare.base || 0 : 0;
+    var b = S.ds !== base ? S.ds : (base + 1) % n;
+    $("sbs-sync").checked = false;
+    fillDs($("sbs-da")); fillDs($("sbs-db"));
+    $("sbs-da").value = base; $("sbs-db").value = b;
+    $("sbs-a").src = sbsUrl(base);
+    $("sbs-b").src = sbsUrl(b);
+    $("sbs").style.display = "";
+  }
+  function sbsClose() {
+    $("sbs").style.display = "none";
+    $("sbs-a").src = "about:blank";
+    $("sbs-b").src = "about:blank";
+  }
+  var camApplying = false;
+  function camSend() {
+    if (!SOLO || camApplying || window.parent === window) { return; }
+    window.parent.postMessage({ nv3d: "cam", p: camera.position.toArray(), t: controls.target.toArray(),
+      u: camera.up.toArray() }, "*");
+  }
+  function camSet(m) {
+    if (!camera || !m.p || !m.t) { return; }
+    camApplying = true;
+    camera.position.fromArray(m.p);
+    controls.target.fromArray(m.t);
+    if (m.u) { camera.up.fromArray(m.u); }
+    controls.update();
+    render();
+    camApplying = false;
+  }
+  function setupSideBySide() {
+    if (DATA.datasets.length > 1 && !SOLO) { $("sbs-row").style.display = ""; }
+    $("sbs-open").addEventListener("click", sbsOpen);
+    $("sbs-close").addEventListener("click", sbsClose);
+    $("sbs-da").addEventListener("change", function () { sbsPost($("sbs-a"), { nv3d: "ds", k: +this.value }); });
+    $("sbs-db").addEventListener("change", function () { sbsPost($("sbs-b"), { nv3d: "ds", k: +this.value }); });
+    $("sbs-sync").addEventListener("change", function () {
+      if (this.checked) { sbsPost($("sbs-a"), { nv3d: "pushcam" }); }
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") { return; }
+      if (SOLO && window.parent !== window) { window.parent.postMessage({ nv3d: "close" }, "*"); }
+      else if ($("sbs").style.display !== "none") { sbsClose(); }
+    });
+    window.addEventListener("message", function (e) {
+      var m = e.data;
+      if (!m || typeof m !== "object" || !m.nv3d) { return; }
+      if (SOLO) {
+        if (e.source !== window.parent) { return; }
+        if (m.nv3d === "cam") { camSet(m); } else if (m.nv3d === "pushcam") { camSend(); }
+        else if (m.nv3d === "ds" && m.k >= 0 && m.k < DATA.datasets.length && m.k !== S.ds) {
+          $("sel-ds").value = m.k; $("sel-ds").dispatchEvent(new Event("change"));
+        }
+        return;
+      }
+      var fa = $("sbs-a"), fb = $("sbs-b"), mine = e.source === fa.contentWindow ? fa : e.source === fb.contentWindow ? fb : null;
+      if (!mine) { return; }
+      if (m.nv3d === "close") { sbsClose(); }
+      else if (m.nv3d === "dsel") { $(mine === fa ? "sbs-da" : "sbs-db").value = m.k; }
+      else if (m.nv3d === "cam" && $("sbs-sync").checked) { sbsPost(mine === fa ? fb : fa, m); }
+    });
+  }
+
   // ---------------------------------------------------------- startup
   function startDataset() {
+    useStructure();
     if (!nets3d().length) {
       $("msg").textContent = "No net of this dataset is in the 3D view (no coordinates, or not selected).";
       return;
@@ -5838,28 +5964,30 @@
           return [s[0], s[1], fmt(s[2], 4), s[3], fmt(s[4], 4)];
         }), { left: 2 }) + "</div>";
     }
-    if (DATA.structure) {
-      var st = DATA.structure;
+    DATA.structures.forEach(function (st, si) {
       var tk = {}, tb = st.t ? arr(st, "t", "i4") : [];
       for (var ti = 0; ti < tb.length; ti++) { var kk = tb[ti] >= 0 ? st.tags[tb[ti]].k : ""; tk[kk] = (tk[kk] || 0) + 1; }
       st.polys.forEach(function (p) { var k2 = p.t >= 0 ? st.tags[p.t].k : ""; tk[k2] = (tk[k2] || 0) + 1; });
       var tparts = [["net", "net"], ["node", "node"], ["float", "floating"], ["device", "device region"], ["other", "other"], ["", "untagged"]]
         .filter(function (x) { return tk[x[0]]; }).map(function (x) { return tk[x[0]] + " " + x[1]; });
-      h += "<div class=\"card\"><div class=\"ctitle\">Structure</div><p>" + st.nbox + " boxes, " + st.polys.length + " polygons in view" +
+      var who = (st.ds || []).map(function (k) { return DATA.datasets[k] ? DATA.datasets[k].label : k; });
+      h += "<div class=\"card\"><div class=\"ctitle\">Structure" + (st.file ? ": " + esc(st.file) : "") +
+        (DATA.structures.length > 1 && who.length ? " (" + esc(who.join(", ")) + ")" : "") + "</div><p>" + st.nbox + " boxes, " + st.polys.length + " polygons in view" +
         ((st.tags || []).length ? " (" + tparts.join(", ") + ")" : "") +
         (st.dielectric ? ", " + st.dielectric + " dielectric block" + (st.dielectric > 1 ? "s" : "") + " skipped" : "") +
         (st.truncated ? ", " + st.truncated + " smaller shapes left out (max_view_polys)" : "") +
         (st.no_z ? ", " + st.no_z + " shapes without z skipped" : "") + ".</p></div>";
-    }
+    });
     h += "<pre class=\"sum\">" + esc(DATA.meta.summary || "") + "</pre>";
     $("s-body").innerHTML = h;
   }
 
   // ---------------------------------------------------------- start
   try {
+    if (SOLO) { $("side").classList.add("hidden"); $("side-toggle").innerHTML = "&raquo;"; }
     initThree();
-    buildStructure();
-    if (stGroup && stHas(2)) { $("d-dev").style.display = ""; $("dv-hex").value = devHex(); }
+    if (SOLO) { controls.addEventListener("change", camSend); }
+    useStructure();
     buildRegionUI();
     setupSelectors();
     startDataset();
@@ -5867,5 +5995,5 @@
     $("msg").textContent = "3D view not available: " + err.message;
     if (window.console) { console.error(err); }
   }
-  if (DATA.compare) { showTab("tcmp"); }
+  if (DATA.compare && !SOLO) { showTab("tcmp"); }
 }());

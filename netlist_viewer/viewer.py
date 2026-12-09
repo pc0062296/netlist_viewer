@@ -889,11 +889,14 @@ def _grouping(cfg):
 
 
 def build(runs, cfg, spec, structure=None, diff=None, title="",
-          inputs=None, summary=None, compare=None, structure_ds=None):
+          inputs=None, summary=None, compare=None, structure_ds=None,
+          structures=None):
     """runs: list of (label, run); a run may carry its own settings
-    (run["cfg"], a comparison), else cfg.  structure_ds: indices of the
-    runs the structure belongs to (default all).  Returns the data dict
-    for the page."""
+    (run["cfg"], a comparison), else cfg.  structure: one structure for
+    the runs in structure_ds (default all); structures: else one per
+    run (None: no structure; the same object is packed once).  Returns
+    the data dict for the page: data["structures"] holds the packed
+    structures, ds["st"] the index of a dataset's one (-1: none)."""
     data = {"meta": {"title": title, "created": time.strftime(
         "%Y-%m-%d %H:%M:%S"), "inputs": inputs or [],
         "miller_factor": cfg["miller_factor"],
@@ -916,7 +919,7 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                                           "process_sigma")),
         "cmd": os.environ.get("NETLIST_VIEWER_BIN") or
         "python -m netlist_viewer"},
-        "datasets": [], "structure": None, "diff": None, "quality": []}
+        "datasets": [], "structures": [], "diff": None, "quality": []}
     layers = runs[0][1]["layers"]
     data["layers"] = [{"name": n, "zb": _num(layers.zb[i]),
                        "zt": _num(layers.zt[i]),
@@ -932,10 +935,12 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         for d in diff["arcs"][:cfg["view_nets"]]:
             forced.add(d.net)
     sig_paths = []
+    if structures is None:
+        sd = set(range(len(runs)) if structure_ds is None else structure_ds)
+        structures = [structure if k in sd else None
+                      for k in range(len(runs))]
     if spec.no3d:
-        structure = None
-    if structure_ds is None:
-        structure_ds = list(range(len(runs)))
+        structures = [None] * len(runs)
     for label, run in runs:
         rcfg = run.get("cfg") or cfg
         nets = choose_view_nets(run["results"], rcfg, spec,
@@ -957,26 +962,44 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                     nets.append(r)
         sig_paths.append((paths, notes, topo))
         view.append((run, nets))
-    sidx = None
-    sh = None
-    if structure is not None:
-        bbox = view_bbox(view, cfg["struct_margin"])
+    # each structure once, cut to the view of the runs read with it
+    uniq = []
+    for k, st in enumerate(structures):
+        if st is None:
+            continue
+        for u in uniq:
+            if u[0] is st:
+                u[1].append(k)
+                break
+        else:
+            uniq.append((st, [k]))
+    sidx_of = [None] * len(runs)
+    st_of = [-1] * len(runs)
+    lok = None
+    if spec.layers is not None:
+        lset = set(x.lower() for x in spec.layers)
+        lok = lambda nm: nm.lower() in lset
+    for i, (st, ks) in enumerate(uniq):
+        scfg = runs[ks[0]][1].get("cfg") or cfg
+        bbox = view_bbox([view[k] for k in ks], scfg["struct_margin"])
         if spec.bbox is not None and bbox is not None:
             bbox = (max(bbox[0], spec.bbox[0]), max(bbox[1], spec.bbox[1]),
                     min(bbox[2], spec.bbox[2]), min(bbox[3], spec.bbox[3]))
-        lok = None
-        if spec.layers is not None:
-            lset = set(x.lower() for x in spec.layers)
-            lok = lambda nm: nm.lower() in lset
-        data["structure"], sh = pack_structure(structure, bbox, cfg, lok)
-        sidx = geometry.ShapeIndex(sh, structure.layer_name, structure.tags)
+        pk, sh = pack_structure(st, bbox, scfg, lok)
+        sidx = geometry.ShapeIndex(sh, st.layer_name, st.tags)
         snets = sidx.nets()
         if snets:
             nn = set()
-            for _, run in [runs[i] for i in structure_ds]:
-                nn.update(n.lower() for n in run["nl"].nets)
+            for k in ks:
+                nn.update(n.lower() for n in runs[k][1]["nl"].nets)
             sidx.use_net = bool(snets & nn)
-        data["structure"]["use_net"] = sidx.use_net
+        pk["use_net"] = sidx.use_net
+        pk["file"] = getattr(st, "path", "") or ""
+        pk["ds"] = ks
+        data["structures"].append(pk)
+        for k in ks:
+            sidx_of[k] = sidx
+            st_of[k] = i
     report_n = cfg.get("report_nets", 50)
     sheet = {}
     for k_ds, ((label, run), (_, vnets), (paths, pnotes, topo)) in \
@@ -984,7 +1007,7 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         rc = run["rc"]
         cfg_ds = cfg
         cfg = run.get("cfg") or cfg_ds
-        sidx_ds = sidx if k_ds in structure_ds else None
+        sidx_ds = sidx_of[k_ds]
         evs = {}
         ds = {"label": label, "file": run["nl"].path,
               "lnames": list(run["layers"].names),
@@ -992,7 +1015,8 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
               "grouping": _grouping(cfg),
               "present": sorted(run["layers"].present) if hasattr(
                   run["layers"], "present") else None,
-              "nets": [], "portfolio": [], "power": []}
+              "nets": [], "portfolio": [], "power": [],
+              "st": st_of[k_ds]}
         vset = set(id(n) for n in vnets)
         mapping = {}
         faces_stat = []
@@ -1079,7 +1103,7 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                            if topo.roles[i] != stage.SIG]
         data["datasets"].append(ds)
         data["quality"].append({"label": label, "rows": quality.check_run(
-            run, label, cfg, run.get("structure", structure),
+            run, label, cfg, run.get("structure", structures[k_ds]),
             mapping if sidx_ds is not None else None, faces_stat)})
         cfg = cfg_ds
     data["sheet"] = [[lab, nm, _num(np.median(v[0])), v[1],
@@ -1087,7 +1111,6 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
                      for (lab, nm), v in sorted(sheet.items())]
     if diff is not None:
         data["diff"] = pack_diff(diff)
-    data["structure_ds"] = structure_ds if data["structure"] else []
     data["compare"] = compare
     return data
 

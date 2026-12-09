@@ -42,6 +42,11 @@ For one netlist (SPICE + .pos or DSPF) and an optional structure file:
   per layer / group for the Elmore delay, Reff and Ctot
 * A **Help** tab (also `docs/elmore.txt`) that explains every number and
   the settings behind it
+* Every run writes **`run.toml`** (absolute paths, options and every
+  changed setting, merged layers and cap groups included):
+  `netlist_viewer run OUT/run.toml` does it again
+* The **.pos** and **.cap** (structure) files next to a netlist are found
+  on their own
 
 ## Install
 
@@ -80,20 +85,20 @@ bin/netlist_viewer config            # settings in effect and the files read
 ```
 
 Open `demo_out/index.html` in a browser.  Each run also writes
-`summary.txt` and CSV tables (see Outputs).
+`summary.txt`, CSV tables (see Outputs) and `run.toml` (see Run files).
 
 Options of `analyze` and `diff`:
 
 | option | meaning |
 |---|---|
-| `-s FILE` | structure file (3D shapes and the layer z stack) |
+| `-s FILE` | structure file (3D shapes and the layer z stack); default: the .cap file next to the netlist (see Files next to the netlist); `-s none`: no structure |
 | `-c FILE` | another settings file, read after `config/config.toml` (TOML; YAML for `.yaml` / `.yml`) |
 | `--net REGEX` | analyze only these nets |
 | `--view-net REGEX` | nets embedded in the 3D view (default: the `view_nets` slowest) |
 | `--bbox x1,y1,x2,y2` | 3D view region in um |
 | `--layers M1,M2,VIA1` | layers shown in 3D |
 | `--min-share 0.001` | 3D: drop resistors whose largest delay share is below this |
-| `--pos FILE` | .pos file of a SPICE netlist (default `<netlist>.pos`) |
+| `--pos FILE` | .pos file of a SPICE netlist; default: the .pos file next to the netlist; `--pos none`: no .pos file |
 | `--vdd REGEX`, `--vss REGEX` | nets that are VDD / VSS rails (signal paths; default: found from the devices) |
 | `--signal REGEX` | nets that are signals even if `power_nets` matches them |
 | `--path IN:OUT` | signal path to embed (repeatable; default: every input to every net it reaches) |
@@ -102,6 +107,85 @@ Options of `analyze` and `diff`:
 The analysis always uses whole nets: the region, layer and share filters
 only decide what is drawn (cutting a net before solving would change its
 delay).
+
+### Files next to the netlist
+
+Netlist, .pos and structure file are usually kept in one folder.  When
+`--pos` or `-s` is not given, analyze, diff, compare and scale look in the
+netlist's folder:
+
+* `.pos` (SPICE netlists only) and `.cap` (structure file): the file with
+  the netlist's name (`cell.sp` -> `cell.pos`, `cell.cap`) if there is
+  one, else the only file with that extension in the folder;
+* two or more files with that extension and none with the netlist's
+  name: none is taken (the log says so; give `--pos` / `-s`);
+* `none` (`--pos none`, `-s none`, `pos = "none"` in a TOML file): no
+  file and no search.
+
+The log names every file it took and why.  diff uses one structure for
+both netlists (`-s`, else the one next to A, else the one next to B);
+compare one per netlist.
+
+### Run files (run.toml)
+
+Every analyze, diff, compare and scale run writes `OUT/run.toml`: the
+command, the absolute paths of every input file (netlists, pos, structure,
+z map; `"none"` where there was none), the options and every setting
+that differs from the built-in defaults, `layer_merge`, `cap_groups`,
+`layer_map`, colours ... included, wherever they came from
+(config/config.toml, `-c`, a comparison file).  Do the same run again:
+
+```
+bin/netlist_viewer run demo_out/run.toml               # into the same folder
+bin/netlist_viewer run demo_out/run.toml -o demo_out2  # into another one
+```
+
+The file is self-contained (`read_program_config = false`: the program's
+config/config.toml is not read, its values are in the file), so a later
+change of config/config.toml does not change the rerun.  Edit it to
+change a path, an option or a setting:
+
+```
+command = "compare"          # analyze, diff, compare or scale
+out = "/abs/cmp_out"
+read_program_config = false
+base = "v1"
+mode = "version"
+
+[options]                    # the command line options
+net = ""
+path = ["I:ZN"]
+
+[settings]                   # settings of every netlist
+struct_xy_scale = 0.001
+
+[settings.layer_merge]
+a = ['a\d+']
+
+[settings.cap_groups]
+cf = ['a_poly|b_poly <-> nsd|psd']
+
+[[dataset]]
+name = "v1"
+netlist = "/abs/v1.sp"
+format = "spice"
+pos = "/abs/v1.pos"
+structure = "/abs/cell.cap"
+z_map = "none"
+
+[[dataset]]
+name = "v3"
+netlist = "/abs/v3.spf"
+format = "spice"
+pos = "none"
+structure = "none"
+z_map = "none"
+
+[dataset.settings]           # settings of this netlist only
+miller_factor = 1.0
+```
+
+A run file is also a comparison file: `compare OUT/run.toml` reads it.
 
 ## Settings: config/config.toml
 
@@ -250,10 +334,16 @@ pin_map = ['X(\w+)  \1']   # the same for instance:pin of the sinks
   same cap group names in every netlist's settings.
 * **Same arc**: the arc and the sink of the base's slowest sink are used
   in every netlist ("Elmore delay, own slowest sink" is each one's own).
-* **Structure file**: optional per netlist; without one there is no 3D
-  structure and no ground plane from the stack for that netlist (set
-  `ground_layers` or `ground_z`; the comparison warns when the ground
-  layers differ).  `--no-3d` leaves the 3D data out (smaller page).
+* **Structure file**: optional per netlist (`structure =`, or the .cap
+  file next to the netlist); each netlist is drawn in 3D with its own
+  structure (a file used by several netlists is embedded once).  Without
+  one there is no 3D structure and no ground plane from the stack for
+  that netlist (set `ground_layers` or `ground_z`; the comparison warns
+  when the ground layers differ).  `--no-3d` leaves the 3D data out
+  (smaller page).
+* **Two 3D views side by side** (3D view, Focus: "two 3D views side by
+  side"): two netlists next to each other, each with its own structure,
+  camera, zoom and panel; "same camera" turns and zooms both together.
 * **Capacitance terms**: Ctotal = the total capacitance of a net, split
   by layer (merged layers, the layer groups; a capacitor between two
   layers half to each) or by net.  Ccoupling = the capacitance between two
@@ -518,7 +608,7 @@ state.
 
 | section | what it does |
 |---|---|
-| Focus | dataset, the net coloured by the analysis, its arc and sink |
+| Focus | dataset (each with its own structure file), the net coloured by the analysis, its arc and sink; with two or more datasets: two 3D views side by side |
 | Show | switches: R network, C coupling (sticks from the victim node to the aggressor node), C to ground (dots on the wires), nodes, drivers / sinks, structure, floating shapes and device regions (when the structure file tags them) |
 | Nets | every net embedded in the page: show several at once (check box), pick the focus (radio), filter by name, `+ aggressors` adds the aggressor nets of the focus net; **coupling between two nets**: pick net A and net B and show only them, only the capacitors between them (lines and faces) and a summary (total C, share of each net's coupling, delay cost on each net, C by layer pair); also from a clicked capacitor ("only this pair of nets") |
 | Layers | one row per layer, ordered by height, with switches for R, C and S (structure); click a layer name to see only that layer (again: back), a column head to switch the whole column |
@@ -529,6 +619,15 @@ state.
 | Device regions | (with deviceRegion tags) colour: one colour / per device / by layer, opacity, solid / outline / both, in front of the other shapes, device names, name filter |
 | Structure | heat of the shown nets on the shapes, or grey by layer; opacity; all shapes or only the shapes of the shown nets; coupling on faces (own / aggressor / both, faces making up X % of the total); edges: thin lines along the shape edges with their opacity (off by default, setting `view_edges`) |
 | View | resistors drawn as lines (default; width in pixels, readable at any zoom) or as boxes (metal width and layer thickness); capacitor line width; x / y / z scale (1 when the page opens, settings `view_x_scale` ...); click selection on / off, its colour and edge width; 3D / top / front / side |
+
+Two 3D views side by side (Focus, pages with two or more datasets): the
+page opens two copies of its 3D view next to each other, left the base,
+right the dataset shown (both can be changed in the bar above them).
+Each has its own camera, zoom, region and panel (closed at first; the
+button at the left edge opens it).  "same camera" passes every turn and
+zoom of one view to the other; close or Esc goes back.  Each view is a
+full copy of the page in the browser, so a very large page needs twice
+the memory.
 
 Click selection (View, on by default, setting `view_select`): a click on
 a structure shape, a wire, a capacitor, a pin, a face or a node colours it
@@ -799,6 +898,7 @@ A and in B, not a causal attribution.
 |---|---|
 | `index.html` | 3D view, net report, portfolio, version diff, compare, summary |
 | `summary.txt` | the main tables as text |
+| `run.toml` | the run: input files (absolute paths), options, changed settings; `netlist_viewer run OUT/run.toml` repeats it |
 | `layers_debug.txt` | netlist layers with their z source, z map rules, ground layers, structure layer ids (plotLayer / capLayer) and warnings |
 | `arcs.csv` | every sink: Elmore, D2M, Reff, load term, Ctot |
 | `delay_by_class.csv` | delay and Reff split by resistor class (worst sink) |
@@ -845,7 +945,10 @@ matches the Help tab (after a change of the Help tab:
 comparison: identical netlists give no difference, a uniformly scaled copy
 gives an exact attribution with the scale factors as ratios, the synthetic
 version and process sets (renamed nodes, layer_map, merged layers, net_map)
-and the comparison file errors.
+and the comparison file errors.  `tests/test_runfile.py` checks the run
+files (written, read back, rerun with the same results), the .pos / .cap
+files found next to a netlist and a comparison with a structure file per
+netlist.
 
 ## Licenses of embedded libraries
 

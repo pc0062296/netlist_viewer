@@ -50,7 +50,6 @@ The page computes the same (viewer_app_js.txt: cmpAttrib) and can change
 the merged layers and cap groups of every netlist.
 """
 
-import io
 import math
 import os
 import re
@@ -58,7 +57,6 @@ from collections import OrderedDict
 
 import numpy as np
 
-from . import tomlmini
 from .analysis import cap_pairs
 from .rcnet import CAP_SELF
 
@@ -84,9 +82,6 @@ TABLES = [("delay", "Delay", "ps"),
           ("sens", "Sensitivity (elasticity of the Elmore delay)", ""),
           ("net", "Net size", "")]
 
-MANIFEST_KEYS = ("title", "base", "mode", "config", "dataset")
-DATASET_KEYS = ("name", "netlist", "pos", "format", "structure", "config",
-                "z_map", "net_map", "pin_map", "settings")
 
 
 class CompareError(Exception):
@@ -106,81 +101,35 @@ def _num(v, nd=6):
 
 # ---------------------------------------------------------------- inputs
 def read_manifest(path):
-    """The comparison file (TOML):
+    """The comparison file (TOML, the layout of a run file, see
+    runfile.py):
 
         title = "..."            base = "NAME"      mode = "version"
         config = "common.toml"   (settings of every netlist)
+        [settings]               (settings of every netlist, inline)
         [[dataset]]
         name = "A"               netlist = "a.spf"  (pos, format,
         structure, config, z_map: optional)
         net_map = ['REGEX REPLACEMENT', ...]   pin_map = [...]
         settings = { miller_factor = 1.0 }     (own settings, inline)
 
-    Paths are relative to the file.  Returns a dict."""
-    with io.open(path, "rb") as fh:
-        text = fh.read().decode("utf-8", "replace")
+    Paths are relative to the file.  Returns the dict of runfile.read."""
+    from .runfile import RunFileError, read
     try:
-        data = tomlmini.loads(text, path)
-    except tomlmini.TomlError as e:
+        m = read(path)
+    except RunFileError as e:
         raise CompareError(str(e))
-    for k in data:
-        if k not in MANIFEST_KEYS:
-            raise CompareError("%s: unknown key %r (known: %s)" % (
-                path, k, ", ".join(MANIFEST_KEYS)))
-    base_dir = os.path.dirname(os.path.abspath(path))
-
-    def rel(p):
-        if not p:
-            return None
-        p = os.path.expanduser(str(p))
-        return p if os.path.isabs(p) else os.path.join(base_dir, p)
-    ds = data.get("dataset") or []
-    if not isinstance(ds, list) or len(ds) < 2:
+    if m["command"] not in (None, "compare"):
+        raise CompareError("%s: a run file of %s, not a comparison (use: "
+                           "netlist_viewer run %s)" % (path, m["command"],
+                                                       path))
+    if len(m["datasets"]) < 2:
         raise CompareError("%s: needs at least two [[dataset]] tables" % path)
-    out = []
-    for k, d in enumerate(ds):
-        if not isinstance(d, dict):
-            raise CompareError("%s: dataset %d is not a table" % (path, k + 1))
-        for key in d:
-            if key not in DATASET_KEYS:
-                raise CompareError("%s: dataset %d: unknown key %r (known: "
-                                   "%s)" % (path, k + 1, key,
-                                            ", ".join(DATASET_KEYS)))
-        if not d.get("netlist"):
-            raise CompareError("%s: dataset %d has no netlist" % (path, k + 1))
-        st = d.get("settings") or {}
-        if not isinstance(st, dict):
-            raise CompareError("%s: dataset %d: settings must be a table"
-                               % (path, k + 1))
-        out.append({"name": str(d.get("name") or "")
-                    or os.path.splitext(os.path.basename(
-                        str(d["netlist"])))[0],
-                    "netlist": rel(d["netlist"]), "pos": rel(d.get("pos")),
-                    "format": d.get("format") or None,
-                    "structure": rel(d.get("structure")),
-                    "config": rel(d.get("config")),
-                    "z_map": rel(d.get("z_map")),
-                    "net_map": _as_list(d.get("net_map")),
-                    "pin_map": _as_list(d.get("pin_map")),
-                    "settings": st})
-    names = [d["name"] for d in out]
-    if len(set(names)) != len(names):
-        raise CompareError("%s: dataset names must differ: %s" % (
-            path, ", ".join(names)))
-    mode = str(data.get("mode") or "version")
+    mode = str(m["mode"] or "version")
     if mode not in ("version", "process"):
         raise CompareError("%s: mode must be 'version' or 'process'" % path)
-    return {"title": data.get("title") or "", "base": data.get("base"),
-            "mode": mode, "config": rel(data.get("config")),
-            "datasets": out}
-
-
-def _as_list(v):
-    if v is None:
-        return []
-    if isinstance(v, (list, tuple)):
-        return [str(x) for x in v]
-    return [str(v)]
+    m["mode"] = mode
+    return m
 
 
 def renamer(rules, what):

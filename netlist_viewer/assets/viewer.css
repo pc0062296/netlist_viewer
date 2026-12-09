@@ -231,6 +231,24 @@ button.tg3:disabled { border-style: dashed; opacity: 0.35; cursor: default; }
 #side-toggle { position: absolute; left: 6px; top: 50%; z-index: 4; padding: 6px 4px;
   font-size: 12px; transform: translateY(-50%); }
 #legend { left: 30px; }
+
+/* ---- 3D side by side: two copies of the page in 3D-only mode -------- */
+#sbs { position: fixed; inset: 0; z-index: 50; background: var(--page);
+  display: flex; flex-direction: column; }
+#sbs .sbs-bar { display: flex; align-items: center; gap: 12px; height: 40px;
+  padding: 0 12px; background: var(--surface-1);
+  border-bottom: 1px solid var(--border); }
+#sbs .sbs-panes { flex: 1; display: flex; min-height: 0; }
+#sbs iframe { flex: 1; min-width: 0; border: 0; height: 100%; }
+#sbs .sbs-bar .hint { margin-top: 0; }
+#sbs .sbs-bar label { color: var(--text-secondary); }
+#sbs .sbs-bar select { max-width: 22vw; }
+#sbs label.cb { display: inline-flex; align-items: center; gap: 4px;
+  color: var(--text-secondary); }
+#sbs iframe + iframe { border-left: 2px solid var(--border); }
+html.solo3d header#top { display: none; }
+html.solo3d .tab { height: 100%; }
+html.solo3d aside#side { width: 250px; min-width: 250px; }
 #legend .row2 { margin-top: 8px; }
 #info .btns { margin-top: 6px; }
 

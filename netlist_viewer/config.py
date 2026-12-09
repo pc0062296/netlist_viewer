@@ -559,9 +559,10 @@ def _example(key, indent="#   "):
 FILE_HEADER = """\
 # netlist_viewer settings (TOML)
 #
-# Every netlist_viewer command (analyze, diff, stack, scale, config) reads
-# this file automatically, so the settings are kept here instead of in a
-# file given for every run.  Change a value below and run the program.
+# Every netlist_viewer command (analyze, diff, compare, stack, scale,
+# config) reads this file automatically, so the settings are kept here
+# instead of in a file given for every run.  Change a value below and run
+# the program.
 #
 # Order, later wins:
 #   1. built-in defaults
@@ -573,6 +574,10 @@ FILE_HEADER = """\
 #
 # A setting that is deleted or commented out takes its built-in default,
 # so this file may also keep only the values you change.
+# Every run writes OUT/run.toml with the input files and the settings in
+# effect that differ from the defaults (merged layers, cap groups ...);
+#   bin/netlist_viewer run OUT/run.toml       repeats that run (this file
+#                                             is not read then)
 #   bin/netlist_viewer config                 settings in effect, files read
 #   bin/netlist_viewer config --write FILE    write a complete file like this
 #                                             one with the values in effect
