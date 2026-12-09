@@ -361,3 +361,7 @@ table.wt th i.dot { display: inline-block; width: 8px; height: 8px; border-radiu
 .wigrid.one .wipanel > .ctl, .wigrid.one .wipanel > .hint { grid-column: 1 / -1; }
 #cm-wi-in td.l { white-space: nowrap; }
 table.t.cmp td.l.sub { padding-left: 22px; }
+
+/* delay model (header): elm-part = Elmore sensitivities, sim-part =
+   simulated values; html.dm-* set by the page */
+html.dm-elmore .sim-part, html.dm-sim .elm-part { display: none !important; }

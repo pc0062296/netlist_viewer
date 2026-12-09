@@ -52,7 +52,7 @@ VIEW_OPTIONS = (("net", ""), ("view_net", ""), ("bbox", ""), ("layers", ""),
                 ("min_share", 0.0), ("vdd", ""), ("vss", ""),
                 ("signal", ""), ("path", []))
 OPTIONS = {
-    "analyze": VIEW_OPTIONS,
+    "analyze": VIEW_OPTIONS + (("sim", ""), ("sim_run", "wait")),
     "diff": VIEW_OPTIONS,
     "compare": VIEW_OPTIONS + (("no_3d", False),),
     "scale": (("whatif", ""), ("r", []), ("c", []), ("g", []),

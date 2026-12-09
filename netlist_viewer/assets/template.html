@@ -17,7 +17,8 @@
     <button data-tab="trep">Net report</button>
     <button data-tab="tcpl">Coupling</button>
     <button data-tab="twhat">What-if</button>
-    <button data-tab="tsens">Sensitivity</button>
+    <button data-tab="tsens" id="tab-sens-btn" class="elm-part">Sensitivity</button>
+    <button data-tab="tsim" id="tab-sim-btn" class="sim-part">Simulation</button>
     <button data-tab="tport">Portfolio</button>
     <button data-tab="tdiff" id="tab-diff-btn">Version diff</button>
     <button data-tab="tgrp">Groups</button>
@@ -25,6 +26,13 @@
     <button data-tab="thelp">Help</button>
   </nav>
   <div class="spacer"></div>
+  <label class="theme" id="dmode-l" title="the delay changes of the page: Elmore (computed), measured by simulation, or both">Delay model
+    <select id="dmode">
+      <option value="elmore">Elmore (no simulation)</option>
+      <option value="both">simulation vs Elmore</option>
+      <option value="sim">simulation only</option>
+    </select>
+  </label>
   <label class="theme">Theme
     <select id="theme-sel">
       <option value="auto">auto</option>
@@ -341,15 +349,20 @@
       <textarea id="w-cmd" readonly rows="4" class="mono"></textarea>
     </div>
     <div>
-      <div id="w-tiles" class="tiles"></div>
-      <div class="card"><div class="ctitle">Delay change per net</div>
+      <div class="card sim-part" id="w-sim-card"><div class="ctitle">Simulated measures <a href="#" class="qm" data-h="sim">?</a></div>
+        <div class="csub">The measures of the simulation file under this scaling: the measured value plus the
+          change of every simulated layer / layer pair at its factor (read off its simulated points, linear in
+          the factor), added up.  First order: the interaction of the parts is left out.</div>
+        <div id="w-sim" class="tblwrap"></div></div>
+      <div id="w-tiles" class="tiles elm-part"></div>
+      <div class="card elm-part"><div class="ctitle">Delay change per net</div>
         <div class="csub">Slowest sink of each net's slowest arc; red: slower, blue: faster.</div>
         <div id="w-plot" class="plot"></div></div>
-      <div class="card"><div class="ctitle">All nets (click a header to sort, a row for its sinks)</div>
+      <div class="card elm-part"><div class="ctitle">All nets (click a header to sort, a row for its sinks)</div>
         <div id="w-table" class="tblwrap"></div></div>
-      <div class="card"><div class="ctitle" id="w-stitle">Sinks</div>
+      <div class="card elm-part"><div class="ctitle" id="w-stitle">Sinks</div>
         <div id="w-sinks" class="tblwrap"></div></div>
-      <p class="note">Elmore (wire) delay, Reff and Ctot.  Exact for C changes and for
+      <p class="note elm-part">Elmore (wire) delay, Reff and Ctot.  Exact for C changes and for
         tree-shaped nets; for nets with loops (via arrays, straps) the R part is first
         order (the Process sensitivity chart and process_exact give exact values for
         single layers).</p>
@@ -387,6 +400,44 @@
   <div class="card"><div class="ctitle" id="s-title"></div><div class="csub" id="s-sub"></div>
     <div id="s-plot" class="plot"></div></div>
   <div class="card"><div class="ctitle">All knobs</div><div id="s-table" class="tblwrap"></div></div>
+</section>
+
+<section id="tsim" class="tab">
+  <div class="bar">
+    <label>Measure <select id="sm-meas"></select></label>
+    <label>Knobs <select id="sm-view">
+      <option value="r">R by layer</option>
+      <option value="cl">Ctotal by layer</option>
+      <option value="cc">Ccoupling by coupling group</option>
+      <option value="cg">Cground by layer</option>
+      <option value="cp">C by layer pair</option>
+      <option value="cgrp">C by cap group (ground pairs too)</option>
+      <option value="atom">every simulated layer / layer pair</option>
+      <option value="direct">simulated as a whole (groups, all R / C, nets)</option>
+    </select></label>
+    <label>Show <select id="sm-show">
+      <option value="abs">change for +10% (unit of the measure)</option>
+      <option value="pct">change for +10% (% of the measured value)</option>
+    </select></label>
+    <a href="#" class="qm" data-h="sim">?</a>
+  </div>
+  <div id="sm-tiles" class="tiles"></div>
+  <div class="card"><div class="ctitle">Measures</div>
+    <div class="csub" id="sm-msub"></div>
+    <div id="sm-mtab" class="tblwrap"></div></div>
+  <div class="card"><div class="ctitle" id="sm-title"></div><div class="csub" id="sm-sub"></div>
+    <div id="sm-plot" class="plot"></div></div>
+  <div class="card elm-part" id="sm-sc-card"><div class="ctitle">Simulated vs Elmore, every simulated layer / layer pair</div>
+    <div class="csub">One point per knob: the change of the measure for +10%.  On the dotted line both agree;
+      the driver and the receiver are not in the Elmore delay of the wire, so the simulated C changes are often larger.</div>
+    <div id="sm-scatter" class="plot"></div></div>
+  <div class="card"><div class="ctitle">Knobs (click a header to sort)</div><div id="sm-table" class="tblwrap"></div></div>
+  <div class="card" id="sm-ver-card"><div class="ctitle">What-if files simulated as a whole</div>
+    <div class="csub">verify = [...] of the simulation file: the measured change next to the sum of the simulated
+      parts (what the page predicts) and the Elmore prediction.  A large gap: interactions or a nonlinear range,
+      simulate such a scaling as a whole.</div>
+    <div id="sm-ver" class="tblwrap"></div></div>
+  <div class="card"><div class="ctitle">Jobs</div><div id="sm-jobs" class="tblwrap"></div></div>
 </section>
 
 <section id="tport" class="tab">
@@ -492,7 +543,8 @@
     <li><a href="#" data-h="groups">11. Merged layers and cap groups</a></li>
     <li><a href="#" data-h="notes">12. Things to know (built-in assumptions)</a></li>
     <li><a href="#" data-h="compare">13. Comparing netlists</a></li>
-    <li><a href="#" data-h="params">14. Settings of this run</a></li>
+    <li><a href="#" data-h="sim">14. Simulations: measured sensitivities</a></li>
+    <li><a href="#" data-h="params">15. Settings of this run</a></li>
   </ul></div>
 
   <div class="card" id="h-model"><div class="ctitle">1. The model</div>
@@ -683,7 +735,41 @@ f_layer[p]       = f of the layer for a pair to ground / unknown or inside one l
   for C changes and, on nets without loops, for R changes (first order on meshes), as on the
   What-if tab.  Example: apply the ratios of B to A only and compare T' of A with T of B.</p></div>
 
-  <div class="card" id="h-params"><div class="ctitle">14. Settings of this run</div>
+  <div class="card" id="h-sim"><div class="ctitle">14. Simulations: measured sensitivities</div>
+  <p>With <b>analyze --sim SIM.toml</b> the program simulates the netlist with scaled values and
+  collects measured values (the .mt0 file of every deck).  A <b>knob</b> is scaled at a time, to every
+  factor of the simulation file (default 0.9 and 1.1); every deck runs in its own job folder
+  (locally or with bsub, with a time limit and retries) and a job with a result of the same inputs is
+  not run again.</p>
+  <ul>
+    <li><b>Atomic knobs</b>: the R of one resistor class (a layer or via layer) and the C of one layer
+      pair (unordered; GND: capacitors to ground, ?: unknown layer).  Every merged layer and cap group is
+      a union of them.</li>
+    <li><b>Groups simulated as a whole</b>: the R and C of every merged layer and the C of every cap
+      group of the settings (the What-if rules), all R, all C, and optionally the R and C of single
+      nets.  Next to the sum of their parts they show how additive the knobs are.</li>
+    <li><b>Slope</b>: the least squares line through the base of (factor - 1, value), the derivative at
+      factor 1 (exact for a value linear in the factor, as the Elmore delay is in every R and C factor);
+      the page shows the change for +10% = 0.1 x slope.</li>
+  </ul>
+  <pre>change of a group (page) = sum over its atomic knobs of weight x change(knob)
+weight                   = 1, or 0.5 for the C of a pair between two layers when the
+                           group is one of the two layers (the What-if rule)
+Elmore change            = 0.1 x dT / d(knob factor), the split of the Sensitivity tab (exact)
+What-if, measured        = value + sum over atomic knobs of change(knob at its factor),
+                           linear in the factor between the simulated points</pre>
+  <p><b>Groups made in the page</b> (Groups tab: other merged layers or cap groups) are evaluated from
+  the atomic knobs at once, without a new simulation: to first order, the interaction between the
+  parts left out.  A new simulation is needed for knobs finer than a layer or a layer pair (one net
+  on one layer, a region), for large changes (nonlinear range, interaction: list the What-if file in
+  verify = [...] to simulate it as a whole), and for other netlists.</p>
+  <p><b>Delay model</b> (header): <i>Elmore</i> is the page without the simulations;
+  <i>simulation vs Elmore</i> shows both side by side; <i>simulation only</i> leaves out the Elmore
+  sensitivities (the Sensitivity tab, the Elmore parts of the What-if) and uses the measured values
+  only.  The measured value has the driver and the receiver in it and the Elmore delay only the wire,
+  so compare the changes (ps for +10%), not the % of each one's own value.</p></div>
+
+  <div class="card" id="h-params"><div class="ctitle">15. Settings of this run</div>
   <div id="h-ptab" class="tblwrap"></div></div>
   </div>
 </section>

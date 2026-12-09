@@ -30,6 +30,7 @@ from .compare import CompareError
 from .groups import GroupError
 from .netlist import ParseError, read_netlist
 from .runfile import RunFileError
+from .simrun import SimError
 from .scale import ScaleError
 from .structure import StructureError, auto_xy_scale, read_structure
 
@@ -115,7 +116,7 @@ def _write_run(args, out, cmd, datasets, settings, title="", base=None,
     opts = {}
     for k, _ in runfile.OPTIONS[cmd]:
         v = getattr(args, k, None)
-        if k == "whatif" and v:
+        if k in ("whatif", "sim") and v and not runfile.is_none(v):
             v = os.path.abspath(v)
         opts[k] = v
     p = runfile.write(out, cmd, datasets, settings, opts, title=title,
@@ -225,6 +226,11 @@ def cmd_analyze(args):
         os.makedirs(out)
     files = report.write_tables(out, run)
     _write_layers_debug(out, layers, st, cfg, [run])
+    sim = None
+    if getattr(args, "sim", None) and not runfile.is_none(args.sim):
+        args.sim = os.path.abspath(args.sim)
+        sim, sfiles = _simulate(args, nl, run, layers, cfg, out)
+        files += sfiles
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
                            else None, args.min_share)
@@ -233,6 +239,10 @@ def cmd_analyze(args):
                         inputs=[args.netlist, args.structure or ""])
     text = report.summary_text([("A", run)], cfg, extra=notes,
                                checks=data["quality"])
+    if sim is not None:
+        from . import simrun
+        data["sim"] = sim
+        text += "\n".join(simrun.summary_lines(sim)) + "\n"
     data["meta"]["summary"] = text
     with open(os.path.join(out, "summary.txt"), "w") as f:
         f.write(text)
@@ -246,6 +256,39 @@ def cmd_analyze(args):
         "format": args.format, "structure": args.structure,
         "z_map": args.z_map}], [cfg.recorded], title=args.title or "")
     return 0
+
+
+def _simulate(args, nl, run, layers, cfg, out):
+    """The simulations of --sim (simrun.py): run what has no result yet,
+    collect, compare with Elmore.  Returns (page data, CSV files)."""
+    from . import simrun
+    t = time.time()
+    spec = simrun.read_spec(args.sim)
+    _log("sim: %s, runner %s, %d decks, measures %s" % (
+        args.sim, spec["runner"], len(spec["decks"]), ", ".join(
+            m["name"] for m in spec["measures"])))
+    ctx = simrun.Ctx(nl, run["rc"], layers, cfg, args.format)
+    knobs = simrun.make_knobs(spec, ctx, _log)
+    points, jobs = simrun.plan(spec, ctx, knobs, args.netlist, _log)
+    nv = len(spec["verify"])
+    _log("sim: %d knobs x %d factors%s, %d decks: %d jobs (work %s)" % (
+        len(knobs), len(spec["factors"]), " + %d what-if file%s" % (
+            nv, "s" if nv > 1 else "") if nv else "", len(spec["decks"]),
+        len(jobs), spec["work"]))
+    simrun.run_jobs(spec, ctx, jobs, args.netlist,
+                    getattr(args, "sim_run", None) or "wait", _log)
+    simrun.point_values(points, jobs, spec)
+    earcs = simrun.elmore_arcs(spec, ctx, _log)
+    data, rows = simrun.summarize(spec, ctx, knobs, points, jobs, earcs)
+    files = simrun.write_csv(out, data, rows)
+    _log("sim: done (%.0f s): %s" % (time.time() - t, ", ".join(
+        "%d %s" % (v, k) for k, v in sorted(data["jobs"].items()))))
+    return data, files
+
+
+def cmd_fakesim(args):
+    from . import fakesim
+    return fakesim.main(args.rest)
 
 
 def cmd_diff(args):
@@ -858,6 +901,12 @@ def cmd_synth(args):
             os.path.join(d, "groups.spf"), os.path.join(d, "groups.struct"),
             os.path.join(d, "groups.toml"), d.rstrip("/")))
         return 0
+    if args.kind == "sim":
+        d = args.out
+        print("example (see %s):\n  cd %s\n  %s analyze cell.sp -c cell.toml "
+              "--sim sim.toml -o out" % (os.path.join(d, "README.txt"), d,
+                                         command()))
+        return 0
     cfgf = os.path.join(args.out, "bus_cfg.toml" if args.kind == "bus"
                         else "cell_a_cfg.toml")
     print("example:\n  %s analyze %s -s %s -c %s -o %s_out" % (
@@ -999,7 +1048,8 @@ def main(argv=None):
     try:
         return args.func(args)
     except (ParseError, StructureError, config_mod.ConfigError,
-            ScaleError, GroupError, CompareError, RunFileError) as e:
+            ScaleError, GroupError, CompareError, RunFileError,
+            SimError) as e:
         _log("error: %s" % e)
         return 2
     except BrokenPipeError:
@@ -1024,7 +1074,20 @@ def _parser():
     p.add_argument("--format", choices=("spice", "spf"))
     p.add_argument("-o", "--out", default="nlv_out")
     _view_args(p)
+    p.add_argument("--sim", metavar="SIM.toml", help="simulations with "
+                   "scaled R / C (simulation file: decks, commands, "
+                   "measures, runner; see README Simulation)")
+    p.add_argument("--sim-run", choices=("wait", "submit", "none", "plan"),
+                   default="wait", help="wait: run the jobs without a "
+                   "result and wait (default); submit: LSF, submit and "
+                   "build the page with the results there; none: only "
+                   "results already there; plan: write the job folders, "
+                   "run nothing")
     p.set_defaults(func=cmd_analyze)
+    p = sub.add_parser("fakesim", help="a stand-in simulator for trying "
+                       "the simulation flow (writes .mt0; see fakesim.py)")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_fakesim)
     p = sub.add_parser("diff", help="compare two versions of a netlist")
     p.add_argument("a")
     p.add_argument("b")
@@ -1119,14 +1182,15 @@ def _parser():
     p.add_argument("--loads", type=int, default=3)
     p.add_argument("--seg", type=float, default=0.25)
     p.add_argument("--kind", choices=("cell", "bus", "demo", "groups",
-                                      "compare"),
+                                      "compare", "sim"),
                    default="cell",
                    help="cell: driver, loads, neighbour (and version b); "
                    "bus: dense coupling between many nets; demo: the "
                    "cell with the layer / structure cases (z on layer "
                    "lines, plotLayer, z map, ground plane, ...); groups: "
                    "merged layers and cap groups; compare: sets for the "
-                   "compare command (versions, processes)")
+                   "compare command (versions, processes); sim: the "
+                   "simulation flow with the stand-in simulator fakesim")
     p.set_defaults(func=cmd_synth)
     return ap
 

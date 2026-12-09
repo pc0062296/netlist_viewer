@@ -296,7 +296,50 @@ name. T' is exact for C changes and, on nets without loops, for R changes
 (first order on meshes), as on the What-if tab. Example: apply the ratios of
 B to A only and compare T' of A with T of B.
 
-14. Settings of this run
+14. Simulations: measured sensitivities
+---------------------------------------
+
+With analyze --sim SIM.toml the program simulates the netlist with scaled
+values and collects measured values (the .mt0 file of every deck). A knob is
+scaled at a time, to every factor of the simulation file (default 0.9 and
+1.1); every deck runs in its own job folder (locally or with bsub, with a
+time limit and retries) and a job with a result of the same inputs is not
+run again.
+
+  - Atomic knobs: the R of one resistor class (a layer or via layer) and the
+    C of one layer pair (unordered; GND: capacitors to ground, ?: unknown
+    layer). Every merged layer and cap group is a union of them.
+  - Groups simulated as a whole: the R and C of every merged layer and the C
+    of every cap group of the settings (the What-if rules), all R, all C,
+    and optionally the R and C of single nets. Next to the sum of their
+    parts they show how additive the knobs are.
+  - Slope: the least squares line through the base of (factor - 1, value),
+    the derivative at factor 1 (exact for a value linear in the factor, as
+    the Elmore delay is in every R and C factor); the page shows the change
+    for +10% = 0.1 x slope.
+
+    change of a group (page) = sum over its atomic knobs of weight x change(knob)
+    weight                   = 1, or 0.5 for the C of a pair between two layers when the
+                               group is one of the two layers (the What-if rule)
+    Elmore change            = 0.1 x dT / d(knob factor), the split of the Sensitivity tab (exact)
+    What-if, measured        = value + sum over atomic knobs of change(knob at its factor),
+                               linear in the factor between the simulated points
+
+Groups made in the page (Groups tab: other merged layers or cap groups) are
+evaluated from the atomic knobs at once, without a new simulation: to first
+order, the interaction between the parts left out. A new simulation is
+needed for knobs finer than a layer or a layer pair (one net on one layer, a
+region), for large changes (nonlinear range, interaction: list the What-if
+file in verify = [...] to simulate it as a whole), and for other netlists.
+
+Delay model (header): Elmore is the page without the simulations; simulation
+vs Elmore shows both side by side; simulation only leaves out the Elmore
+sensitivities (the Sensitivity tab, the Elmore parts of the What-if) and
+uses the measured values only. The measured value has the driver and the
+receiver in it and the Elmore delay only the wire, so compare the changes
+(ps for +10%), not the % of each one's own value.
+
+15. Settings of this run
 ------------------------
 
 Settings used by these computations (values: config/config.toml and

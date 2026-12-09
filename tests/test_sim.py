@@ -1,0 +1,539 @@
+"""Simulations with scaled R / C (analyze --sim): the simulation file,
+.mt0 files, deck rewriting, the local runner (retry, time limit, cache),
+an LSF runner against a stand-in bsub / bjobs / bkill, the Elmore side
+and the page data.  The simulator is fakesim (netlist_viewer fakesim)."""
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+os.environ["NETLIST_VIEWER_CONFIG"] = "none"
+
+from netlist_viewer import cli, simrun, synth  # noqa: E402
+from netlist_viewer.simrun import SimError  # noqa: E402
+
+
+def _quiet(fn, *a, **kw):
+    err = io.StringIO()
+    out = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+        r = fn(*a, **kw)
+    return r, err.getvalue()
+
+
+def _write(path, text):
+    with open(path, "w") as fh:
+        fh.write(text)
+    return path
+
+
+# A stand-in LSF: bsub starts the job in the background (run limit: -W
+# minutes x FAKELSF_SPM seconds), bjobs reads the states, bkill kills;
+# with FAKELSF_HOLD the odd job ids stay pending until D/release exists.
+FAKE_BSUB = r'''import os, subprocess, sys
+D = os.environ["FAKELSF_DIR"]
+args = sys.argv[1:]
+opts = {}
+i = 0
+while i < len(args) and args[i].startswith("-"):
+    opts[args[i]] = args[i + 1]
+    i += 2
+idf = os.path.join(D, "next_id")
+n = int(open(idf).read()) if os.path.exists(idf) else 1000
+open(idf, "w").write(str(n + 1))
+jd = os.path.join(D, str(n))
+os.makedirs(jd)
+open(os.path.join(jd, "stat"), "w").write("PEND")
+lim = float(opts.get("-W", "60")) * float(os.environ.get("FAKELSF_SPM", "60"))
+open(os.path.join(D, "log"), "a").write(" ".join(sys.argv[1:]) + "\n")
+subprocess.Popen([sys.executable, os.path.join(D, "runjob.py"), jd, str(lim),
+                  opts.get("-o", os.devnull), opts.get("-e", os.devnull)] +
+                 args[i:], start_new_session=True, stdin=subprocess.DEVNULL,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print("Job <%d> is submitted to queue <%s>." % (n, opts.get("-q", "normal")))
+'''
+FAKE_RUNJOB = r'''import os, signal, subprocess, sys, time
+jd, lim, out, err = sys.argv[1:5]
+def st(s):
+    open(os.path.join(jd, "stat.tmp"), "w").write(s)
+    os.replace(os.path.join(jd, "stat.tmp"), os.path.join(jd, "stat"))
+# FAKELSF_HOLD: odd job ids stay pending until D/release exists
+D = os.path.dirname(jd)
+if os.environ.get("FAKELSF_HOLD") and int(os.path.basename(jd)) % 2:
+    while not os.path.exists(os.path.join(D, "release")):
+        time.sleep(0.05)
+st("RUN")
+with open(out, "w") as fo, open(err, "w") as fe:
+    p = subprocess.Popen(sys.argv[5:], stdout=fo, stderr=fe,
+                         start_new_session=True)
+    open(os.path.join(jd, "pid"), "w").write(str(p.pid))
+    try:
+        rc = p.wait(timeout=float(lim))
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        fe.write("TERM_RUNLIMIT: job killed after reaching LSF run time "
+                 "limit.\n")
+        st("EXIT")
+        sys.exit(0)
+st("DONE" if rc == 0 else "EXIT")
+'''
+FAKE_BJOBS = r'''import os, sys
+D = os.environ["FAKELSF_DIR"]
+for a in sys.argv[1:]:
+    if a.startswith("-"):
+        continue
+    p = os.path.join(D, a, "stat")
+    if os.path.exists(p):
+        print("%s user %s short host - nlv Jan 1 00:00" % (a, open(p).read()))
+    else:
+        print("Job <%s> is not found" % a)
+'''
+FAKE_BKILL = r'''import os, signal, sys
+D = os.environ["FAKELSF_DIR"]
+for a in sys.argv[1:]:
+    jd = os.path.join(D, a)
+    open(os.path.join(D, "killed"), "a").write(a + "\n")
+    try:
+        os.killpg(int(open(os.path.join(jd, "pid")).read()), signal.SIGKILL)
+    except (OSError, ValueError):
+        pass
+    open(os.path.join(jd, "stat"), "w").write("EXIT")
+'''
+
+
+def fake_lsf(d):
+    """bsub / bjobs / bkill scripts in d; returns their paths."""
+    os.makedirs(d)
+    _write(os.path.join(d, "runjob.py"), FAKE_RUNJOB)
+    out = {}
+    for nm, text in (("bsub", FAKE_BSUB), ("bjobs", FAKE_BJOBS),
+                     ("bkill", FAKE_BKILL)):
+        p = _write(os.path.join(d, nm + ".py"), text)
+        sh = _write(os.path.join(d, nm), "#!/bin/sh\nexec '%s' '%s' \"$@\"\n"
+                    % (sys.executable, p))
+        os.chmod(sh, 0o755)
+        out[nm] = sh
+    return out
+
+
+class TestSimParts(unittest.TestCase):
+    """The pieces without a simulation."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp(prefix="nlv_simp_")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.d, ignore_errors=True)
+
+    def test_mt0(self):
+        p = _write(os.path.join(self.d, "x.mt0"), (
+            "$DATA1 SOURCE='HSPICE' VERSION='2020'\n"
+            ".TITLE '* a deck'\n"
+            " tpd_rise         tpd_fall         t_slew\n"
+            " temper           alter#\n"
+            "  1.2345e-11       failed           3.000e-12\n"
+            "  25.0000          1.0000\n"))
+        names, rows = simrun.parse_mt0(p)
+        self.assertEqual(names, ["tpd_rise", "tpd_fall", "t_slew", "temper",
+                                 "alter#"])
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["tpd_rise"], 1.2345e-11)
+        self.assertIsNone(rows[0]["tpd_fall"])
+        self.assertAlmostEqual(rows[0]["temper"], 25.0)
+
+    def test_rewrite_deck(self):
+        dd = os.path.join(self.d, "deck")
+        os.makedirs(dd)
+        net = _write(os.path.join(dd, "cell.sp"), "* net\n")
+        text = ("* tb\n.include 'cell.sp'\n.inc \"models/m.lib\"\n"
+                ".lib '/abs/p.lib' tt\n.option post\n")
+        new, found = simrun.rewrite_deck(text, dd, net, "/w/x/cell.sp")
+        self.assertTrue(found)
+        self.assertIn(".include '/w/x/cell.sp'", new)
+        self.assertIn(os.path.join(dd, "models", "m.lib"), new)
+        self.assertIn(".lib '/abs/p.lib' tt", new)
+        new, found = simrun.rewrite_deck("x @NETLIST@\n", dd, net, "/n.sp")
+        self.assertTrue(found)
+        self.assertEqual(new, "x /n.sp\n")
+        _, found = simrun.rewrite_deck(".inc 'other.sp'\n", dd, net, "/n")
+        self.assertFalse(found)
+
+    def test_spec_errors(self):
+        deck = _write(os.path.join(self.d, "tb.sp"), ".include 'c.sp'\n")
+        good = ('[[deck]]\nfile = "tb.sp"\ncommands = "sim tb.sp"\n'
+                'measures = ["a", "b"]\n')
+        sp = simrun.read_spec(_write(os.path.join(self.d, "ok.toml"), good))
+        self.assertEqual(sp["decks"][0]["file"], deck)
+        self.assertEqual(sp["decks"][0]["mt0"], "tb.mt0")
+        self.assertEqual([m["name"] for m in sp["measures"]], ["a", "b"])
+        self.assertEqual(sp["factors"], [0.9, 1.1])
+        for text, msg in (
+                ("speed = 1\n" + good, "unknown key"),
+                ("runner = 'pbs'\n" + good, "runner"),
+                ("factors = [1.0, 1.1]\n" + good, "factors"),
+                ("knobs = ['layers']\n" + good, "knobs"),
+                ("x = 1\n", "unknown key"),
+                ("jobs = 2\n", "no [[deck]]"),
+                (good.replace("tb.sp\"\nc", "nofile.sp\"\nc"), "no such"),
+                (good + '[[deck]]\nfile = "tb.sp"\ncommands = "s"\n'
+                 'measures = ["c"]\n', "same file name"),
+                (good + '[[measure]]\nname = "zz"\n', "in no deck"),
+                (good + '[[measure]]\nname = "a"\nunit = "parsec"\n',
+                 "unit")):
+            p = _write(os.path.join(self.d, "bad.toml"), text)
+            with self.assertRaises(SimError) as cm:
+                simrun.read_spec(p)
+            self.assertIn(msg, str(cm.exception), text)
+
+    def test_interp_slope(self):
+        # linear in the factor: exact
+        fs, vs = [0.8, 1.25], [10.0 - 0.2 * 3, 10.0 + 0.25 * 3]
+        self.assertAlmostEqual(simrun._interp(fs, vs, 10.0, 1.1), 0.3)
+        self.assertAlmostEqual(simrun._interp(fs, vs, 10.0, 0.5), -1.5)
+        self.assertAlmostEqual(simrun.slope(
+            [(f - 1, v) for f, v in zip(fs, vs)], 10.0), 3.0)
+        self.assertEqual(simrun._interp(fs, [None, None], 10.0, 1.1), 0.0)
+
+
+class TestSimRun(unittest.TestCase):
+    """The demo of synth --kind sim, run by the local runner and by the
+    stand-in LSF."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp(prefix="nlv_sim_")
+        cls.demo = os.path.join(cls.d, "demo")
+        _quiet(synth.make, cls.demo, 3, 0.25, "sim")
+        cls.net = os.path.join(cls.demo, "cell.sp")
+        cls.cfg = os.path.join(cls.demo, "cell.toml")
+        # a smaller set: one deck with two measures, atomic knobs, all,
+        # groups; one factor (the base is the second point)
+        with open(os.path.join(cls.demo, "sim.toml")) as fh:
+            text = fh.read()
+        cut = text.index('[[deck]]\nfile = "tb_fall.sp"')
+        end = text.index("[[measure]]")
+        text = text[:cut] + text[end:]
+        text = text.replace('[[measure]]\nname = "tpd_zn_fall"\n'
+                            'arcs = ["ZN:fall:XMN3:g"]\n', "")
+        cls.small = text.replace("factors = [0.8, 1.25]", "factors = [1.2]")
+        cls.spec_small = _write(os.path.join(cls.demo, "small.toml"),
+                                cls.small)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.d, ignore_errors=True)
+
+    def _analyze(self, sim, out, run="wait"):
+        rc, log = _quiet(cli.main, ["analyze", self.net, "-c", self.cfg,
+                                    "--sim", sim, "--sim-run", run,
+                                    "-o", out])
+        self.assertEqual(rc, 0, log)
+        return log
+
+    def _page(self, out):
+        with open(os.path.join(out, "index.html")) as fh:
+            html = fh.read()
+        a = html.index('<script id="nlv-data" type="application/json">')
+        a = html.index(">", a) + 1
+        b = html.index("</script>", a)
+        return json.loads(html[a:b])
+
+    def test_local_full(self):
+        """The demo as is: two decks (one fails once: retry), what-if
+        file, page data, CSV, cache on the second run."""
+        out = os.path.join(self.d, "out_full")
+        log = self._analyze(os.path.join(self.demo, "sim.toml"), out)
+        self.assertIn("0 failed", log)
+        data = self._page(out)
+        sim = data["sim"]
+        self.assertEqual([m["name"] for m in sim["measures"]],
+                         ["tpd_zn_rise", "tpd_a1_rise", "tpd_zn_fall"])
+        self.assertEqual(sim["jobs"], {"done": 132})
+        # the retry: the fall deck failed once in every point
+        tb = [os.path.join(r, "sim.log") for r, _, fs in os.walk(
+            os.path.join(self.demo, "nlv_sim")) if "sim.log" in fs and
+            r.endswith("tb_fall")]
+        self.assertEqual(len(tb), 66)
+        kn = dict((k["id"], k) for k in sim["knobs"])
+        atoms = [k for k in sim["knobs"] if k["atomic"]]
+        self.assertTrue(any(k["kind"] == "r" for k in atoms))
+        self.assertTrue(any(k["kind"] == "c" for k in atoms))
+        for mi, m in enumerate(sim["measures"]):
+            self.assertIsNotNone(m["base"])
+            # Elmore of all C = all R = T of the arcs (T = sum sR sC M)
+            self.assertAlmostEqual(kn["all_c"]["elm"][mi], m["elmore"],
+                                   places=9)
+            self.assertAlmostEqual(kn["all_r"]["elm"][mi], m["elmore"],
+                                   places=9)
+            # a group simulated as a whole = the sum of its parts (fakesim
+            # is linear in a common C factor: to 1 %)
+            for kid in ("all_c", "cm:a", "g:up", "rm:a"):
+                k = kn[kid]
+                tot = sum(w * sim["knobs"][i]["slope"][mi]
+                          for i, w in k["parts"])
+                self.assertAlmostEqual(tot / k["slope"][mi], 1.0, delta=0.02,
+                                       msg="%s %s" % (kid, m["name"]))
+                # Elmore: exactly
+                te = sum(w * sim["knobs"][i]["elm"][mi]
+                         for i, w in k["parts"])
+                self.assertAlmostEqual(te, k["elm"][mi], places=9)
+        # the what-if file: simulated as a whole vs the sum of the parts
+        v = sim["verify"][0]
+        self.assertEqual(v["name"], "whatif_up.yaml")
+        for mi in range(3):
+            self.assertAlmostEqual(v["sim"][mi] / v["v"][mi], 1.0,
+                                   delta=0.05)
+            self.assertGreater(v["elm"][mi], 0)
+        for f in ("sim_knobs.csv", "sim_verify.csv", "sim_jobs.csv"):
+            self.assertTrue(os.path.isfile(os.path.join(out, f)), f)
+        with open(os.path.join(out, "summary.txt")) as fh:
+            self.assertIn("SIMULATION (sim.toml, local)", fh.read())
+        with open(os.path.join(out, "run.toml")) as fh:
+            self.assertIn('sim = "%s"' % os.path.join(self.demo, "sim.toml"),
+                          fh.read())
+        # the scaled netlists are removed (keep_netlists = false)
+        left = [f for r, _, fs in os.walk(os.path.join(
+            self.demo, "nlv_sim")) for f in fs if f == "cell.sp"]
+        self.assertEqual(left, [])
+        # again: every result from the job folders
+        out2 = os.path.join(self.d, "out_full2")
+        log = self._analyze(os.path.join(self.demo, "sim.toml"), out2)
+        self.assertIn("132 jobs, 132 with results", log)
+        self.assertEqual(self._page(out2)["sim"]["knobs"], sim["knobs"])
+
+    def test_time_limit_and_plan(self):
+        """A job past the time limit is killed, retried, failed; plan
+        writes the folders and runs nothing."""
+        d = os.path.join(self.d, "slow")
+        shutil.copytree(self.demo, d, ignore=shutil.ignore_patterns(
+            "nlv_sim"))
+        with open(os.path.join(d, "tb_rise.sp")) as fh:
+            deck = fh.read()
+        _write(os.path.join(d, "tb_rise.sp"), deck.replace(
+            ".end", ".option fakesim_sleep=20\n.end"))
+        text = self.small.replace("time_limit = 2 ", "time_limit = 0.02 ")
+        text = text.replace("retries = 2", "retries = 1")
+        text = text.replace('knobs = ["r_layers", "c_pairs", "groups", '
+                            '"all"]', 'knobs = ["all"]')
+        text = text.replace('verify = ["whatif_up.yaml"]', "")
+        spec = _write(os.path.join(d, "slow.toml"), text)
+        net = os.path.join(d, "cell.sp")
+        out = os.path.join(self.d, "out_slow")
+        t0 = time.time()
+        rc, log = _quiet(cli.main, ["analyze", net, "-c", self.cfg, "--sim",
+                                    spec, "-o", out])
+        self.assertEqual(rc, 0, log)
+        self.assertLess(time.time() - t0, 19)
+        sim = self._page(out)["sim"]
+        self.assertEqual(sim["jobs"], {"failed": 3})
+        self.assertIn("time limit", sim["failed"][0]["error"])
+        self.assertIn("after 2 tries", log)
+        self.assertIsNone(sim["measures"][0]["base"])
+        # plan: folders, nothing run
+        _write(os.path.join(d, "tb_rise.sp"), deck)
+        out = os.path.join(self.d, "out_plan")
+        rc, log = _quiet(cli.main, ["analyze", net, "-c", self.cfg, "--sim",
+                                    spec, "--sim-run", "plan", "-o", out])
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(self._page(out)["sim"]["jobs"], {"planned": 3})
+        jd = os.path.join(d, "nlv_sim", "cell", "base", "tb_rise")
+        for f in ("tb_rise.sp", "run.sh", "wrap.sh", "key"):
+            self.assertTrue(os.path.isfile(os.path.join(jd, f)), f)
+        with open(os.path.join(jd, "tb_rise.sp")) as fh:
+            self.assertIn(".include '%s'" % net, fh.read())
+        self.assertFalse(os.path.isfile(os.path.join(jd, "status")))
+
+    def test_lsf(self):
+        """bsub with queue, time limit, job name; submit and return, then
+        collect the finished jobs and wait for the rest; a run limit
+        reached: EXIT, retried, failed."""
+        d = os.path.join(self.d, "lsf")
+        shutil.copytree(self.demo, d, ignore=shutil.ignore_patterns(
+            "nlv_sim"))
+        lsf = fake_lsf(os.path.join(self.d, "fakelsf"))
+        os.environ["FAKELSF_DIR"] = os.path.join(self.d, "fakelsf")
+        os.environ["FAKELSF_SPM"] = "60"
+        os.environ["FAKELSF_HOLD"] = "1"
+        try:
+            text = self.small.replace('runner = "local"', (
+                'runner = "lsf"\nqueue = "short"\npoll = 0.2\nbsub = "%s"\n'
+                'bjobs = "%s"\nbkill = "%s"\nbsub_options = "-R rusage"' % (
+                    lsf["bsub"], lsf["bjobs"], lsf["bkill"])))
+            text = text.replace('knobs = ["r_layers", "c_pairs", "groups", '
+                                '"all"]', 'knobs = ["all", "groups"]')
+            spec = _write(os.path.join(d, "lsf.toml"), text)
+            net = os.path.join(d, "cell.sp")
+            out = os.path.join(self.d, "out_lsf1")
+            rc, log = _quiet(cli.main, ["analyze", net, "-c", self.cfg,
+                                        "--sim", spec, "--sim-run", "submit",
+                                        "-o", out])
+            self.assertEqual(rc, 0, log)
+            sim = self._page(out)["sim"]
+            n = sum(sim["jobs"].values())
+            self.assertEqual(sim["jobs"], {"queued": n})
+            with open(os.path.join(self.d, "fakelsf", "log")) as fh:
+                sub = fh.read().splitlines()
+            self.assertEqual(len(sub), n)
+            self.assertTrue(sub[0].startswith("-q short -W 2 -J nlv_"),
+                            sub[0])
+            self.assertIn("-R rusage /bin/sh ", sub[0])
+            # wait: the finished ones (even ids) collected, the pending
+            # ones (odd ids, released a second later) adopted
+            work = os.path.join(d, "nlv_sim")
+
+            def nstat():
+                return sum("status" in fs for _, _, fs in os.walk(work))
+            t0 = time.time()
+            while nstat() < (n + 1) // 2 and time.time() - t0 < 60:
+                time.sleep(0.1)
+            self.assertEqual(nstat(), (n + 1) // 2)
+            import threading
+            threading.Timer(1.0, _write, (os.path.join(
+                self.d, "fakelsf", "release"), "")).start()
+            out = os.path.join(self.d, "out_lsf2")
+            rc, log = _quiet(cli.main, ["analyze", net, "-c", self.cfg,
+                                        "--sim", spec, "-o", out])
+            self.assertEqual(rc, 0, log)
+            sim2 = self._page(out)["sim"]
+            self.assertEqual(sim2["jobs"], {"collected": (n + 1) // 2,
+                                            "done": n // 2}, log)
+            self.assertIn("%d jobs of an earlier run still queued" % (
+                n // 2), log)
+            os.environ.pop("FAKELSF_HOLD")
+            with open(os.path.join(self.d, "fakelsf", "log")) as fh:
+                self.assertEqual(len(fh.read().splitlines()), n,
+                                 "nothing submitted twice")
+            # the same values as the local runner
+            loc = os.path.join(self.d, "loc")
+            shutil.copytree(d, loc, ignore=shutil.ignore_patterns(
+                "nlv_sim"))
+            _write(os.path.join(loc, "lsf.toml"), text.replace(
+                'runner = "lsf"', 'runner = "local"'))
+            out = os.path.join(self.d, "out_loc")
+            rc, log = _quiet(cli.main, [
+                "analyze", os.path.join(loc, "cell.sp"), "-c", self.cfg,
+                "--sim", os.path.join(loc, "lsf.toml"), "-o", out])
+            self.assertEqual(rc, 0, log)
+            sim3 = self._page(out)["sim"]
+            for a, b in zip(sim2["knobs"], sim3["knobs"]):
+                self.assertEqual(a["v"], b["v"])
+            # run limit: -W 1 = 0.5 s here; fakesim sleeps 20 s
+            os.environ["FAKELSF_SPM"] = "0.5"
+            with open(os.path.join(d, "tb_rise.sp")) as fh:
+                deck = fh.read()
+            _write(os.path.join(d, "tb_rise.sp"), deck.replace(
+                ".end", ".option fakesim_sleep=20\n.end"))
+            t = text.replace("time_limit = 2 ", "time_limit = 1 ")
+            t = t.replace("retries = 2", "retries = 1")
+            t = t.replace('knobs = ["all", "groups"]', 'knobs = ["all"]')
+            t = t.replace('verify = ["whatif_up.yaml"]', "")
+            spec = _write(os.path.join(d, "lsf.toml"), t)
+            out = os.path.join(self.d, "out_lsf3")
+            t0 = time.time()
+            rc, log = _quiet(cli.main, ["analyze", net, "-c", self.cfg,
+                                        "--sim", spec, "-o", out])
+            self.assertEqual(rc, 0, log)
+            self.assertLess(time.time() - t0, 19)
+            sim = self._page(out)["sim"]
+            self.assertEqual(sim["jobs"], {"failed": 3})
+            self.assertIn("LSF EXIT", sim["failed"][0]["error"])
+            self.assertIn("TERM_RUNLIMIT", sim["failed"][0]["error"])
+        finally:
+            for k in ("FAKELSF_DIR", "FAKELSF_SPM", "FAKELSF_HOLD"):
+                os.environ.pop(k, None)
+
+    def test_page_js(self):
+        """The Simulation tab and the What-if card in a browser (when
+        node and playwright are there)."""
+        import subprocess
+        try:
+            subprocess.run(["node", "-e", "require('playwright')"],
+                           check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, cwd=self.d)
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("node with playwright not found")
+        out = os.path.join(self.d, "out_page")
+        self._analyze(self.spec_small, out)
+        data = self._page(out)["sim"]
+        js = os.path.join(self.d, "page.js")
+        _write(js, r'''
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage();
+  const errs = [];
+  p.on('pageerror', e => errs.push(e.message));
+  await p.goto('file://' + process.argv[2]);
+  await p.click('#tabs button[data-tab=tsim]');
+  const r = await p.evaluate(() => {
+    const T = window.NLV_TEST, o = {};
+    ['r', 'cl', 'cc', 'cg', 'cp', 'cgrp', 'atom', 'direct'].forEach(v => {
+      o[v] = T.simRows(v, 0).map(x => [x.label, x.sim, x.elm, x.sum]); });
+    return o;
+  });
+  await p.click('#tabs button[data-tab=twhat]');
+  await p.fill('#w-call', '20');
+  await p.dispatchEvent('#w-call', 'input');
+  r.wi = await p.evaluate(() => window.NLV_TEST.simWhatif());
+  await p.selectOption('#dmode', 'sim');
+  r.sensHidden = !(await p.isVisible('#tab-sens-btn'));
+  r.errs = errs;
+  console.log(JSON.stringify(r));
+  await b.close();
+})();
+''')
+        env = dict(os.environ)
+        r = subprocess.run(["node", js, os.path.join(out, "index.html")],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, cwd=self.d, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(res["errs"], [])
+        self.assertTrue(res["sensHidden"])
+        kn = data["knobs"]
+        atoms = [k for k in kn if k["atomic"]]
+        # every view adds up to the same totals: R views = sum of the R
+        # knobs, C views = sum of the C knobs (weights 1 or 2 x 0.5)
+        sr = sum(k["slope"][0] for k in atoms if k["kind"] == "r") * 0.1
+        scs = sum(k["slope"][0] for k in atoms if k["kind"] == "c") * 0.1
+        for v, tot in (("r", sr), ("cl", scs), ("cp", scs), ("cgrp", scs)):
+            self.assertAlmostEqual(sum(x[1] for x in res[v]), tot, places=9,
+                                   msg=v)
+        self.assertAlmostEqual(sum(x[1] for x in res["cc"] + res["cg"]),
+                               scs, places=9)
+        # the merged layer a: R of a1, a2, a3 (and VIA? no: own classes)
+        ra = [x for x in res["r"] if x[0] == "a"][0]
+        self.assertAlmostEqual(ra[1], 0.1 * sum(
+            k["slope"][0] for k in atoms if k["kind"] == "r" and
+            k["name"] in ("a1", "a2", "a3")), places=9)
+        # direct: the sum of the parts as in Python
+        for row in res["direct"]:
+            k = [x for x in kn if x["label"] == row[0]][0]
+            if k["parts"]:
+                self.assertAlmostEqual(row[3], 0.1 * sum(
+                    w * kn[i]["slope"][0] for i, w in k["parts"]), places=9)
+        # What-if all C +20%: the knob simulated at 1.2 (all C) = the sum
+        # of the atomic C knobs at 1.2 to 2 %; Elmore = 0.2 T exactly
+        allc = [x for x in kn if x["id"] == "all_c"][0]
+        wi = res["wi"][0]
+        meas = data["measures"][0]
+        self.assertAlmostEqual(wi["dv"] / (allc["v"][0][0] - meas["base"]),
+                               1.0, delta=0.02)
+        self.assertAlmostEqual(wi["de"], 0.2 * meas["elmore"], places=9)
+        self.assertEqual(wi["extr"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

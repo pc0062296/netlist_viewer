@@ -47,6 +47,12 @@ For one netlist (SPICE + .pos or DSPF) and an optional structure file:
   `netlist_viewer run OUT/run.toml` does it again
 * The **.pos** and **.cap** (structure) files next to a netlist are found
   on their own
+* **Simulations** (`analyze --sim`): the netlist simulated with the R of
+  every layer and the C of every layer pair scaled (locally or with
+  bsub: time limit, retries, cache), the measured changes next to the
+  Elmore ones, a Delay model switch (Elmore / simulation vs Elmore /
+  simulation only), merged layers and cap groups made in the page
+  evaluated from the simulated parts
 
 ## Install
 
@@ -798,6 +804,121 @@ random: +/-10 % within 0.06 % of the exact delay, +/-30 % within 0.3 %,
 x0.5 .. x2 within 1.7 %).
 `scale --verify` recomputes the scaled netlist and reports the error.
 
+## Simulations: measured sensitivities (analyze --sim)
+
+The Elmore delay is the wire part of the delay.  To see what a change of
+R or C does to the measured delay (driver, receiver and waveform
+included), `analyze --sim SIM.toml` simulates the netlist with scaled
+values and collects the measures of the simulator (`.mt0`):
+
+```
+bin/netlist_viewer synth --kind sim -o simdemo       # a demo with a stand-in simulator
+cd simdemo
+../bin/netlist_viewer analyze cell.sp -c cell.toml --sim sim.toml -o out
+```
+
+Put the netlist, its .pos, the structure (.cap) and the decks in one
+folder; the simulation file says how to run them:
+
+```toml
+runner = "lsf"                 # or "local"
+queue = "short"                # bsub -q
+time_limit = 10                # minutes per job (bsub -W; local: killed)
+retries = 2                    # a failed job is run again this often
+max_running = 200              # LSF jobs in the queue at once
+jobs = 4                       # local: jobs at once
+bsub_options = ""              # more bsub options, e.g. "-R rusage[mem=2000]"
+work = "nlv_sim"               # job folders (a sub folder per netlist)
+factors = [0.9, 1.1]           # every knob is simulated at these
+knobs = ["r_layers", "c_pairs", "groups", "all"]
+nets = []                      # per net R and C knobs (regex), optional
+c_min_share = 0.0              # skip layer pairs with a smaller C share
+verify = ["whatif.yaml"]       # What-if files simulated as a whole
+keep_netlists = false          # keep the scaled netlist copies
+
+[[deck]]                       # one per simulation file (rise, fall, ...)
+file = "tb_rise.sp"            # has .include of the netlist
+commands = '''
+module load hspice
+hspice -i tb_rise.sp -o tb_rise
+'''
+mt0 = "tb_rise.mt0"            # default: <deck name>.mt0
+measures = ["tpd_rise", "tslew_rise"]   # several per deck are fine
+
+[[measure]]                    # optional: the Elmore arcs of a measure
+name = "tpd_rise"
+arcs = ["ZN:rise:XMN3:g"]      # NET:ARC[:SINK]; ARC rise, fall, in, slowest
+unit = "ps"                    # the page's unit (the .mt0 is in seconds)
+```
+
+* **Jobs**: one per (knob, factor, deck), plus the base.  Every job has
+  its own folder under `work/<netlist>/`: the deck with its `.include`
+  of the netlist pointed at the scaled copy (other relative `.inc` /
+  `.lib` paths made absolute; or write `@NETLIST@` where the netlist
+  goes), `run.sh` = the commands (placeholders `{deck}`, `{stem}`,
+  `{dir}`, `{netlist}`, `{orig_dir}`), `wrap.sh` = run.sh plus a status
+  file, `sim.log`, the `.mt0` and `result.json`.  The commands run in
+  the job folder.
+* **Runners**: `local` runs `jobs` at once and kills a job past
+  `time_limit`; `lsf` submits `bsub -q queue -W time_limit -J nlv_...
+  -o -e ... /bin/sh wrap.sh`, keeps at most `max_running` in the queue,
+  polls `bjobs`; a job that exits (also by the run limit) or leaves no
+  .mt0 is submitted again up to `retries` times.
+* **Cache**: a job whose folder holds a result of the same inputs
+  (netlist, deck, commands, factors) is not run again: run the same
+  command again after a change and only the changed jobs run.
+  `--sim-run submit` submits and writes the page with the results there
+  (the next run collects the finished jobs and waits for the queued
+  ones instead of submitting them again); `--sim-run none` uses only the
+  results there; `--sim-run plan` writes the job folders and runs
+  nothing.
+* **Knobs**: `r_layers` = the R of one resistor class (layer or via
+  layer), `c_pairs` = the C of one layer pair (unordered; GND, ?) - the
+  **atomic** knobs; `groups` = the R and C of every merged layer and the
+  C of every cap group of the settings (the What-if rules); `all` = all
+  R, all C; `nets` = the R of one net and the C touching it.
+
+**Slope** of a knob: the least squares line through the base of
+(factor - 1, value), i.e. the derivative at factor 1; the page shows the
+change for +10 % (0.1 x slope).  The Elmore side is the same derivative
+of the Elmore delay of the measure's arcs (exact: T = sum sR sC M).
+
+The page gets a **Delay model** switch in the header:
+
+* **Elmore (no simulation)**: the page as without `--sim`
+* **simulation vs Elmore**: the Simulation tab with the measured change
+  next to the Elmore change for R by layer, Ctotal by layer, Ccoupling
+  by coupling group, Cground by layer, C by layer pair, C by cap group
+  (ground pairs too), every atomic
+  knob, and the groups simulated as a whole (with the sum of their
+  parts: how additive the knobs are); a scatter simulated vs Elmore;
+  the What-if files simulated as a whole; the jobs.  The What-if tab
+  shows the measures under its % inputs next to the Elmore prediction.
+* **simulation only**: the Sensitivity tab and the Elmore parts of the
+  What-if are hidden; sensitivities and predictions come from the
+  simulations only.
+
+**Groups made later in the page.** Every merged layer and cap group is a
+union of atomic knobs, so its sensitivity is the weighted sum of theirs
+(a pair between two layers counts half for each layer, the What-if
+rule) and the page evaluates new groups at once, without a new
+simulation.  This is first order: the interaction of the parts is left
+out (the `groups` knobs simulate the groups of the settings as a whole
+and show the difference).  A What-if is predicted from the simulated
+points of every atomic knob at its factor (linear in the factor between
+the points, straight on past them) added up.  New simulations are needed
+for knobs finer than a layer or a layer pair (one net on one layer, a
+region), for large changes where the parts interact or the delay is not
+linear (simulate the What-if file as a whole: `verify = [...]`), and for
+another netlist.
+
+`netlist_viewer fakesim DECK` is the stand-in simulator of the demo and
+the tests: `.meas tran NAME fakesim net=ZN arc=rise [sink=XMN3:g]
+[rdrv=300] [t0=8p]` gives t0 + the 50 % time of the step response of the
+net's RC network driven through rdrv (`.option fakesim_fail_once`,
+`.option fakesim_sleep=N` for the retry and time limit).  It is not a
+circuit simulator.
+
 ## Data check
 
 Every run checks the inputs and reports OK / CHECK / FAIL in the Summary
@@ -914,6 +1035,9 @@ A and in B, not a causal attribution.
 | `compare_nets.csv` | compare: every net, delay, Reff, C and length per netlist and relative to the base |
 | `compare_attribution.csv` | compare: per net and netlist, the delay change by Ccoupling of coupling group, Cground of layer and R of layer (column `what`) |
 | `<name>_*.csv` | compare: the tables above for every netlist |
+| `sim_knobs.csv` | --sim: per measure and knob the simulated and Elmore slope, the change for +10 %, their ratio and the measured values |
+| `sim_verify.csv` | --sim: the What-if files simulated as a whole: measured change, sum of the simulated parts, Elmore |
+| `sim_jobs.csv` | --sim: jobs per state and the failed ones with their error |
 
 Units: R ohm, C fF, delay ps, coordinates um.
 
@@ -948,7 +1072,12 @@ version and process sets (renamed nodes, layer_map, merged layers, net_map)
 and the comparison file errors.  `tests/test_runfile.py` checks the run
 files (written, read back, rerun with the same results), the .pos / .cap
 files found next to a netlist and a comparison with a structure file per
-netlist.
+netlist.  `tests/test_sim.py` checks the simulations with fakesim: the
+simulation file, .mt0 files, deck rewriting, the local runner (retry,
+time limit, cache), an LSF runner against a stand-in bsub / bjobs / bkill
+(submit, collect, adopt queued jobs, run limit), Elmore of all R = all C
+= T, groups = the sum of their parts, and the Simulation tab and the
+What-if card in a browser (skipped without node and playwright).
 
 ## Licenses of embedded libraries
 

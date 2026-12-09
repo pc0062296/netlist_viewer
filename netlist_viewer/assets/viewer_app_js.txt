@@ -478,6 +478,7 @@
     if (id === "tcpl") { renderCoupling(); }
     if (id === "twhat") { renderWhatif(); }
     if (id === "tsens") { renderSens(); }
+    if (id === "tsim") { renderSim(); }
     if (id === "tgrp") { renderGroups(); }
     if (id === "thelp") { renderHelp(); }
     if (id === "tdiff") { renderDiff(); }
@@ -4130,6 +4131,7 @@
     whatifSinks(sp);
     $("w-yaml").value = whatifYaml();
     $("w-cmd").value = whatifCmd();
+    whatifSim(d, f);
   }
   function whatifSinks(sp) {
     var w = W.res[W.net];
@@ -5753,6 +5755,292 @@
     }
     $("cm-info").innerHTML = h;
   }
+
+  // ---------------------------------------------------------- simulation
+  // DATA.sim (simrun.py): measured values of the decks with the R of one
+  // resistor class or the C of one layer pair scaled (atomic knobs, at
+  // every factor), groups simulated as a whole, What-if files simulated
+  // as is.  k.slope[m] = d value / d factor at 1 (least squares through
+  // the base), k.elm[m] = the same of the Elmore delay of the measure's
+  // arcs; the change for +10% = 0.1 x slope.
+  // A merged layer / cap group of the page is the weighted sum of its
+  // atomic knobs (first order), so groups made here need no simulation.
+  var SIM = DATA.sim || null;
+  var DM = { mode: SIM ? "both" : "elmore" };
+  var SM = { init: false, m: 0, sortKey: "sim", sortDir: -1 };
+  var D10 = 0.1;
+  function setDmode(v) {
+    DM.mode = SIM ? v : "elmore";
+    var c = document.documentElement.classList;
+    ["dm-elmore", "dm-both", "dm-sim"].forEach(function (k) { c.remove(k); });
+    c.add("dm-" + DM.mode);
+    if (DM.mode === "sim" && current === "tsens") { showTab("tsim"); return; }
+    if (DM.mode === "elmore" && current === "tsim") { showTab("tsum"); return; }
+    if (current === "tsim" || current === "twhat") { showTab(current); }
+  }
+  if (SIM) {
+    $("dmode").value = DM.mode;
+    $("dmode").addEventListener("change", function () { setDmode(this.value); });
+  } else { $("dmode-l").style.display = "none"; }
+  setDmode(DM.mode);
+  function simDs() { return DATA.datasets[SIM.ds || 0]; }
+  function simNum(v) { return v === null || v === undefined || !isFinite(v) ? null : v; }
+  function simSlope(k, mi, elm) { var s = simNum((elm ? k.elm : k.slope)[mi]); return s === null ? null : s * D10; }
+  // change of a value at factor s from its points (f - 1, v - v0), linear
+  // in the factor, straight on past the outer points (simrun._interp)
+  function simInterp(fs, vs, v0, s) {
+    var pts = [[0, 0]];
+    fs.forEach(function (f, i) { if (simNum(vs[i]) !== null && v0 !== null) { pts.push([f - 1, vs[i] - v0]); } });
+    pts.sort(function (a, b) { return a[0] - b[0]; });
+    if (pts.length < 2) { return 0; }
+    var x = s - 1, i = 0;
+    while (i < pts.length - 2 && x > pts[i + 1][0]) { i++; }
+    var p = pts[i], q = pts[i + 1];
+    return p[1] + (q[1] - p[1]) * (x - p[0]) / (q[0] - p[0]);
+  }
+  // rows of a view: label, sim and Elmore change for +10% (weighted sums of
+  // the atomic knobs), parts; view direct: the knobs simulated as a whole
+  function simRows(view, mi) {
+    var d = simDs(), G = grp(d), acc = {}, order = [], L = G.L;
+    function row(key, kind) {
+      if (!acc[key]) { acc[key] = { label: key, kind: kind, sim: 0, elm: 0, hasS: false, hasE: false, miss: 0, parts: [], knob: null }; order.push(key); }
+      return acc[key];
+    }
+    function put(key, k, w, kind) {
+      var r = row(key, kind), s = simSlope(k, mi, false), e = simSlope(k, mi, true);
+      if (s !== null) { r.sim += w * s; r.hasS = true; } else { r.miss++; }
+      if (e !== null) { r.elm += w * e; r.hasE = true; }
+      r.parts.push(k.label + (w !== 1 ? " x" + w : ""));
+      if (view === "atom" || view === "direct") { r.knob = k; }
+    }
+    SIM.knobs.forEach(function (k) {
+      if (view === "direct") {
+        if (k.atomic) { return; }
+        put(k.label, k, 1, k.kind);
+        var r = acc[k.label];
+        r.parts = [];
+        r.sum = null;
+        if (k.parts && k.parts.length) {
+          r.sum = 0;
+          k.parts.forEach(function (p) {
+            var a = SIM.knobs[p[0]], s = simSlope(a, mi, false);
+            if (s !== null) { r.sum += p[1] * s; }
+            r.parts.push(a.label + (p[1] !== 1 ? " x" + p[1] : ""));
+          });
+        }
+        return;
+      }
+      if (!k.atomic) { return; }
+      if (view === "atom") { put(k.label, k, 1, k.kind); return; }
+      if (k.kind === "r") {
+        if (view === "r") { put(dispOf(G, k.name), k, 1, "r"); }
+        return;
+      }
+      var code = k.code, o = gOwn(G, code), t = gOth(G, code);
+      if (view === "cl") {
+        var a = {};
+        splitPair(G, code, 1, a, false);
+        Object.keys(a).forEach(function (x) { put(x, k, a[x], "c"); });
+      } else if (view === "cc") { if (t !== L + 1) { put(pairLabel(G, code), k, 1, "c"); } }
+      else if (view === "cg") { if (t === L + 1) { put(G.disp[o], k, 1, "c"); } }
+      else if (view === "cp") { put(pairKey(G, code), k, 1, "c"); }
+      else if (view === "cgrp") { put(pairLabel(G, code), k, 1, "c"); }
+    });
+    return order.map(function (k) {
+      var r = acc[k];
+      if (!r.hasS) { r.sim = null; }
+      if (!r.hasE) { r.elm = null; }
+      return r;
+    });
+  }
+  var SM_VIEWS = { r: "R by layer", cl: "Ctotal by layer", cc: "Ccoupling by coupling group", cg: "Cground by layer",
+    cp: "C by layer pair", cgrp: "C by cap group (ground pairs too)", atom: "every simulated layer / layer pair", direct: "simulated as a whole" };
+  function initSim() {
+    opt($("sm-meas"), SIM.measures.map(function (m, i) { return [i, m.name + " (" + m.deck + ")"]; }));
+    $("sm-meas").addEventListener("change", function () { SM.m = +this.value; renderSim(); });
+    ["sm-view", "sm-show"].forEach(function (id) { $(id).addEventListener("change", renderSim); });
+    SM.init = true;
+  }
+  function simBars(id, labels, a, b, unit, names, hover) {
+    var n = labels.length;
+    $(id).style.height = Math.max(180, (b ? 30 : 24) * n + 90) + "px";
+    var y = labels.slice().reverse();
+    // the second series first: plotly stacks a group's bars bottom up, so
+    // the first series is the upper bar of each label
+    var tr = [{ type: "bar", orientation: "h", name: names[0], y: y, x: a.slice().reverse(),
+      marker: { color: cssv("--series-1") }, hovertext: hover.slice().reverse(), hoverinfo: "text" }];
+    if (b) {
+      tr.unshift({ type: "bar", orientation: "h", name: names[1], y: y, x: b.slice().reverse(),
+        marker: { color: cssv("--series-2") }, hovertext: hover.slice().reverse(), hoverinfo: "text" });
+    }
+    Plotly.newPlot(id, tr, baseLayout({
+      showlegend: !!b, barmode: "group", bargap: 0.3, bargroupgap: 0.08,
+      legend: { orientation: "h", x: 0, y: 1, yanchor: "bottom", traceorder: "reversed", font: { color: cssv("--text-secondary") } },
+      margin: { l: 110, r: 16, t: b ? 34 : 8, b: 40 },
+      xaxis: { title: { text: unit } },
+      yaxis: { categoryorder: "array", categoryarray: y } }), PCFG);
+  }
+  function renderSim() {
+    if (!SIM) { return; }
+    if (!SM.init) { initSim(); }
+    var mi = SM.m, m = SIM.measures[mi], view = $("sm-view").value, pct = $("sm-show").value === "pct";
+    var both = DM.mode === "both", u = m.unit, base = simNum(m.base);
+    var hasElm = m.arcs.length > 0 && simNum(m.elmore) !== null;
+    function sc(v) { return v === null ? null : pct ? (base ? 100 * v / base : null) : v; }
+    var unit = pct ? "% of " + m.name : u;
+    function fv(v) { return v === null ? "-" : fmt(v, 4) + (pct ? "%" : ""); }
+    // tiles
+    var J = SIM.jobs || {}, nj = 0;
+    Object.keys(J).forEach(function (k) { nj += J[k]; });
+    var ok = (J.done || 0) + (J.cached || 0), atoms = SIM.knobs.filter(function (k) { return k.atomic; }).length;
+    $("sm-tiles").innerHTML = tile(String(SIM.measures.length), "measures") +
+      tile(String(atoms), "atomic knobs (" + SIM.knobs.length + " in all)") +
+      tile("x" + SIM.factors.join(", x"), "factors") +
+      tile(ok + " / " + nj, "jobs with a result (" + SIM.runner + ")") +
+      (SIM.nfailed ? tile(String(SIM.nfailed), "jobs failed") : "") +
+      (nj - ok - (SIM.nfailed || 0) > 0 ? tile(String(nj - ok - (SIM.nfailed || 0)), "jobs without a result yet") : "");
+    // measures
+    $("sm-msub").textContent = SIM.file + "; work folder " + SIM.work;
+    var mh = ["measure", "deck", "measured"].concat(both ? ["Elmore arcs", "Elmore of the arcs"] : []).concat(["all R +10%", "all C +10%"]);
+    var allR = SIM.knobs.filter(function (k) { return k.kind === "all_r"; })[0], allC = SIM.knobs.filter(function (k) { return k.kind === "all_c"; })[0];
+    $("sm-mtab").innerHTML = tbl(mh, SIM.measures.map(function (x, i) {
+      function ch(k) {
+        if (!k) { return "-"; }
+        var s = simSlope(k, i, false), e = simSlope(k, i, true);
+        return (s === null ? "-" : fmt(s, 4)) + (both && e !== null ? " (Elmore " + fmt(e, 4) + ")" : "") + " " + x.unit;
+      }
+      return [x.name, x.deck, x.base === null ? "failed" : fmt(x.base, 5) + " " + x.unit]
+        .concat(both ? [x.arcs.map(function (a) { return a.net + " " + a.trans + " -> " + a.sink; }).join("; ") || "-",
+          x.elmore === null ? "-" : fmt(x.elmore, 4) + " " + x.unit] : [])
+        .concat([ch(allR), ch(allC)]);
+    }), { left: both ? 4 : 2 });
+    // rows of the view
+    var rows = simRows(view, mi);
+    rows.forEach(function (r) {
+      r.s = sc(r.sim); r.e = hasElm ? sc(r.elm) : null;
+      r.ratio = r.sim !== null && r.elm ? r.sim / r.elm : null;
+      if (view === "direct") { r.sp = r.sum === null || r.sum === undefined ? null : sc(r.sum); }
+    });
+    var key = SM.sortKey;
+    rows.sort(function (a, b) {
+      var va = key === "label" ? a.label : a[key === "sim" ? "s" : key === "elm" ? "e" : key], vb = key === "label" ? b.label : b[key === "sim" ? "s" : key === "elm" ? "e" : key];
+      if (key === "label") { return SM.sortDir * String(va).localeCompare(String(vb)); }
+      if (va === null || va === undefined) { return 1; }
+      if (vb === null || vb === undefined) { return -1; }
+      return SM.sortDir * (Math.abs(va) - Math.abs(vb));
+    });
+    $("sm-title").textContent = "Change of " + m.name + " for +10%: " + SM_VIEWS[view];
+    $("sm-sub").textContent = (view === "direct" ? "Each knob simulated as a whole; the table has the sum of its simulated parts next to it. " :
+      view === "atom" ? "Each knob simulated on its own. " : "Sums of the simulated layers / layer pairs (first order), grouped by the current merged layers and cap groups of the page (Groups tab). ") +
+      (both && hasElm ? "Blue: simulated, orange: Elmore of the arcs " + m.arcs.map(function (a) { return a.spec; }).join(", ") + "." : "") +
+      (both && !hasElm ? "No Elmore arc for this measure ([[measure]] arcs of the simulation file)." : "");
+    var top = rows.filter(function (r) { return (r.s !== null && Math.abs(r.s) > 0) || (r.e !== null && Math.abs(r.e) > 0); }).slice(0, 40);
+    if (top.length) {
+      var hov = top.map(function (r) {
+        return r.label + "<br>simulated " + fv(r.s) + (both && hasElm ? "<br>Elmore " + fv(r.e) : "") +
+          (r.parts.length > 1 ? "<br>" + r.parts.length + " parts" : "");
+      });
+      simBars("sm-plot", top.map(function (r) { return r.label; }), top.map(function (r) { return r.s; }),
+        both && hasElm ? top.map(function (r) { return r.e; }) : null, unit, ["simulated", "Elmore"], hov);
+    } else { $("sm-plot").style.height = ""; $("sm-plot").innerHTML = "<p class=\"note\">no simulated change</p>"; }
+    // scatter: atomic knobs
+    var showSc = both && hasElm;
+    $("sm-sc-card").style.display = showSc ? "" : "none";
+    if (showSc) {
+      var at = simRows("atom", mi).filter(function (r) { return r.sim !== null && r.elm !== null; });
+      var xs = at.map(function (r) { return sc(r.elm); });
+      var lo = Math.min.apply(null, xs.concat([0])), hi = Math.max.apply(null, xs.concat([0]));
+      $("sm-scatter").style.height = "380px";
+      var trs = [{ type: "scatter", mode: "lines", name: "simulated = Elmore", x: [lo, hi], y: [lo, hi],
+        line: { color: cssv("--axis"), dash: "dot", width: 1 }, hoverinfo: "skip" }];
+      [["r", "R of a layer", "--series-1"], ["c", "C of a layer pair", "--series-3"]].forEach(function (q) {
+        var sel = at.filter(function (r) { return r.kind === q[0]; });
+        if (!sel.length) { return; }
+        trs.push({ type: "scatter", mode: "markers", name: q[1], x: sel.map(function (r) { return sc(r.elm); }),
+          y: sel.map(function (r) { return sc(r.sim); }), text: sel.map(function (r) { return r.label; }),
+          marker: { size: 9, color: cssv(q[2]), line: { color: cssv("--surface-1"), width: 2 } },
+          hovertemplate: "%{text}<br>Elmore %{x:.4g}<br>simulated %{y:.4g}<extra></extra>" });
+      });
+      Plotly.newPlot("sm-scatter", trs, baseLayout({ showlegend: true, margin: { l: 70, r: 16, t: 34, b: 50 },
+        legend: { orientation: "h", x: 0, y: 1, yanchor: "bottom", font: { color: cssv("--text-secondary") } },
+        xaxis: { title: { text: "Elmore, " + unit } }, yaxis: { title: { text: "simulated, " + unit } } }), PCFG);
+    }
+    // table
+    var fs = SIM.factors, keys, head, body;
+    var showV = view === "atom" || view === "direct";
+    keys = ["label", "sim"].concat(view === "direct" ? ["sp"] : []).concat(both ? ["elm", "ratio"] : []).concat(view === "atom" || view === "direct" ? [] : ["n"]);
+    head = ["knob", "simulated"].concat(view === "direct" ? ["sum of its parts"] : []).concat(both ? ["Elmore", "simulated / Elmore"] : [])
+      .concat(view === "atom" || view === "direct" ? [] : ["parts"]);
+    if (showV) { head = head.concat(fs.map(function (f) { return "value x" + f; })); }
+    body = rows.map(function (r) {
+      var c = [r.label, fv(r.s)];
+      if (view === "direct") { c.push(fv(r.sp === undefined ? null : r.sp)); }
+      if (both) { c.push(fv(r.e), r.ratio === null ? "-" : fmt(r.ratio, 3)); }
+      if (!showV) { c.push(String(r.parts.length) + (r.miss ? " (" + r.miss + " failed)" : "")); }
+      if (showV && r.knob) { (r.knob.v[mi] || []).forEach(function (v) { c.push(simNum(v) === null ? "failed" : fmt(v, 5)); }); }
+      return c;
+    });
+    $("sm-table").innerHTML = tbl(head, body, { left: 1 });
+    $("sm-table").querySelectorAll("tbody tr").forEach(function (tr, j) { tr.title = rows[j].parts.join(", "); });
+    $("sm-table").querySelectorAll("th").forEach(function (th) {
+      th.addEventListener("click", function () {
+        var k = keys[+th.dataset.i];
+        if (!k) { return; }
+        if (SM.sortKey === k) { SM.sortDir = -SM.sortDir; } else { SM.sortKey = k; SM.sortDir = -1; }
+        renderSim();
+      });
+    });
+    // what-if files
+    $("sm-ver-card").style.display = SIM.verify.length ? "" : "none";
+    $("sm-ver").innerHTML = tbl(["what-if", "scaling", "measure", "simulated change", "sum of the simulated parts"].concat(both ? ["Elmore"] : []),
+      [].concat.apply([], SIM.verify.map(function (v) {
+        return SIM.measures.map(function (x, i) {
+          return [v.name, v.desc, x.name, fv(simNum(v.v[i]) === null ? null : sc(v.v[i])), fv(simNum(v.sim[i]) === null ? null : sc(v.sim[i]))]
+            .concat(both ? [fv(simNum(v.elm[i]) === null ? null : sc(v.elm[i]))] : []);
+        });
+      })), { left: 3 });
+    // jobs
+    var jr = Object.keys(J).sort().map(function (k) { return [k, String(J[k]), ""]; });
+    (SIM.failed || []).slice(0, 50).forEach(function (f) { jr.push(["failed", f.job, f.error]); });
+    $("sm-jobs").innerHTML = tbl(["state", "jobs", "error"], jr, { left: 3 });
+  }
+  // the What-if card: the measures under the factors of the page
+  function whatifSim(d, f) {
+    if (!SIM || DM.mode === "elmore") { return; }
+    if (W.ds !== (SIM.ds || 0)) { $("w-sim").innerHTML = "<p class=\"note\">The simulations are of dataset " + esc(simDs().label) + ".</p>"; return; }
+    var both = DM.mode === "both", out = [];
+    SIM.measures.forEach(function (m, mi) {
+      var v0 = simNum(m.base), dv = 0, used = 0, extr = 0, miss = 0;
+      SIM.knobs.forEach(function (k) {
+        if (!k.atomic) { return; }
+        var s = k.kind === "r" ? f.sR[d.rclasses.indexOf(k.name)] : f.fC(k.code);
+        if (s === undefined || Math.abs(s - 1) < 1e-12) { return; }
+        used++;
+        var vs = k.v[mi] || [];
+        if (!vs.some(function (v) { return simNum(v) !== null; })) { miss++; return; }
+        dv += simInterp(k.f, vs, v0, s);
+        if (s < Math.min.apply(null, k.f) - 1e-9 || s > Math.max.apply(null, k.f) + 1e-9) { extr++; }
+      });
+      var de = null;
+      if (m.arcs.length) {
+        de = 0;
+        m.arcs.forEach(function (a) { a.M.forEach(function (r) { de += (f.sR[r[0]] * f.fC(r[1]) - 1) * r[2]; }); });
+      }
+      out.push({ name: m.name, unit: m.unit, base: v0, dv: v0 === null ? null : dv, de: de, used: used, extr: extr, miss: miss });
+    });
+    W.sim = out;
+    function sp(v, b) { return v === null || !b ? "-" : (v >= 0 ? "+" : "") + (100 * v / b).toFixed(3) + "%"; }
+    $("w-sim").innerHTML = tbl(["measure", "measured", "predicted", "change", "change %"].concat(both ? ["Elmore change"] : []).concat(["knobs used"]),
+      out.map(function (r) {
+        return [r.name, r.base === null ? "failed" : fmt(r.base, 5) + " " + r.unit, r.base === null ? "-" : fmt(r.base + r.dv, 5) + " " + r.unit,
+          r.dv === null ? "-" : (r.dv >= 0 ? "+" : "") + fmt(r.dv, 4) + " " + r.unit, sp(r.dv, r.base)]
+          .concat(both ? [r.de === null ? "-" : (r.de >= 0 ? "+" : "") + fmt(r.de, 4) + " " + r.unit] : [])
+          .concat([r.used + (r.extr ? ", " + r.extr + " past the simulated factors" : "") + (r.miss ? ", " + r.miss + " without results" : "")]);
+      }), { left: 1 });
+  }
+  window.NLV_TEST.simRows = function (view, mi) { return simRows(view, mi || 0); };
+  window.NLV_TEST.simWhatif = function () { return W.sim; };
+  window.NLV_TEST.setDmode = function (v) { $("dmode").value = v; setDmode(v); };
 
   // ---------------------------------------------------------- help
   function renderHelp() {

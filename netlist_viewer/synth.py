@@ -993,6 +993,148 @@ def _write_groups(b, outdir, name):
         STACK, LAY, STRUCT_ID, DIEL = old
 
 
+# ---- simulation demo ---------------------------------------------------
+SIM_README = """\
+Demo inputs (netlist_viewer synth --kind sim): the groups cell with two
+testbenches for the simulation flow, run by the stand-in simulator
+fakesim (netlist_viewer fakesim; no SPICE needed).
+
+cell.sp + cell.pos + cell.cap   netlist, positions, structure (found next
+                                to the netlist)
+cell.toml                       settings: merged layers, cap groups
+tb_rise.sp                      deck: measures tpd_zn_rise, tpd_a1_rise
+tb_fall.sp                      deck: measure tpd_zn_fall; fails once on
+                                purpose (the retry)
+sim.toml                        simulation file: local runner, decks,
+                                commands, measures, Elmore arcs, verify
+sim_lsf.toml                    the same with bsub (queue, time limit)
+whatif_up.yaml                  a scaling simulated as a whole (verify)
+
+Run:
+  netlist_viewer analyze cell.sp -c cell.toml --sim sim.toml -o out
+
+What to look at:
+- header: Delay model (Elmore / simulation vs Elmore / simulation only)
+- Simulation tab: R by layer, Ctotal by layer, Ccoupling by coupling
+  group, ...: simulated next to Elmore; 'simulated as a whole' with the
+  sum of the parts; the what-if file; the jobs
+- What-if tab: 'Simulated measures' follows the % inputs
+- Groups tab: a new merged layer or cap group shows up in the
+  Simulation tab at once (sums of the simulated layers / pairs)
+- out/sim_knobs.csv, sim_verify.csv, sim_jobs.csv; the job folders in
+  nlv_sim/cell/ (deck, run.sh, sim.log, .mt0, result.json)
+
+fakesim: the 50 % time of the step response of the net's RC network
+(driver resistance rdrv, every capacitor to ground) plus t0, so its
+sensitivities differ from the Elmore ones like a real simulation.
+"""
+SIM_DECKS = {
+    "tb_rise.sp": """\
+* rise testbench (fakesim deck: .meas ... fakesim net= arc= sink=)
+.include 'cell.sp'
+.meas tran tpd_zn_rise fakesim net=ZN arc=rise sink=XMN3:g rdrv=300 t0=8p
+.meas tran tpd_a1_rise fakesim net=A1 arc=rise rdrv=500 t0=6p
+.end
+""",
+    "tb_fall.sp": """\
+* fall testbench (fakesim deck); fails once on purpose (retry)
+.include 'cell.sp'
+.option fakesim_fail_once
+.meas tran tpd_zn_fall fakesim net=ZN arc=fall sink=XMN3:g rdrv=200
++ t0=7p
+.end
+"""}
+SIM_TOML = """\
+# netlist_viewer simulation file (analyze --sim sim.toml)
+runner = "%(runner)s"%(queue)s
+time_limit = 2                 # minutes per job
+retries = 2
+jobs = 4                       # local: jobs at once
+work = "nlv_sim"
+factors = [0.8, 1.25]
+knobs = ["r_layers", "c_pairs", "groups", "all"]
+verify = ["whatif_up.yaml"]
+
+[[deck]]
+file = "tb_rise.sp"
+commands = '''
+%(cmd)s {deck}
+'''
+measures = ["tpd_zn_rise", "tpd_a1_rise"]
+
+[[deck]]
+file = "tb_fall.sp"
+commands = '''
+echo fall testbench
+%(cmd)s {deck}
+'''
+measures = ["tpd_zn_fall"]
+
+[[measure]]
+name = "tpd_zn_rise"
+arcs = ["ZN:rise:XMN3:g"]
+
+[[measure]]
+name = "tpd_a1_rise"
+arcs = ["A1:rise"]
+
+[[measure]]
+name = "tpd_zn_fall"
+arcs = ["ZN:fall:XMN3:g"]
+"""
+SIM_WHATIF = """\
+# simulated as a whole (verify): R of the metals +20%, C of group up +30%
+r:
+  a: 1.2
+g:
+  up: 1.3
+"""
+
+
+def fakesim_command():
+    """The shell command that runs fakesim with this interpreter."""
+    import shlex
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return "PYTHONPATH=%s %s -m netlist_viewer fakesim" % (
+        shlex.quote(root), shlex.quote(sys.executable))
+
+
+def make_sim(outdir):
+    """The groups cell as cell.sp / .pos / .cap with fakesim decks and
+    simulation files."""
+    if not os.path.isdir(outdir):
+        os.makedirs(outdir)
+    _write_groups(_groups_builder(), outdir, "cell")
+    os.remove(os.path.join(outdir, "cell.spf"))
+    os.remove(os.path.join(outdir, "cell_cfg.toml"))
+    os.rename(os.path.join(outdir, "cell.struct"),
+              os.path.join(outdir, "cell.cap"))
+    files = [os.path.join(outdir, "cell." + e)
+             for e in ("sp", "pos", "cap", "toml")]
+    with open(files[-1], "w") as f:
+        f.write(GROUPS_TOML.replace("groups demo (netlist_viewer synth "
+                                    "--kind groups)", "simulation demo"))
+    cmd = fakesim_command()
+    for nm, text in sorted(SIM_DECKS.items()):
+        with open(os.path.join(outdir, nm), "w") as f:
+            f.write(text)
+        files.append(os.path.join(outdir, nm))
+    for nm, runner, queue in (("sim.toml", "local", ""),
+                              ("sim_lsf.toml", "lsf",
+                               '\nqueue = "short"                # bsub -q')):
+        with open(os.path.join(outdir, nm), "w") as f:
+            f.write(SIM_TOML % {"runner": runner, "queue": queue,
+                                "cmd": cmd})
+        files.append(os.path.join(outdir, nm))
+    for nm, text in (("whatif_up.yaml", SIM_WHATIF),
+                     ("README.txt", SIM_README)):
+        with open(os.path.join(outdir, nm), "w") as f:
+            f.write(text)
+        files.append(os.path.join(outdir, nm))
+    return files
+
+
 # ---- comparison sets --------------------------------------------------
 def spf_variant(text, layers=None, r=None, c=None, xy=1.0, renumber=False,
                 nets=None):
@@ -1284,6 +1426,8 @@ def make(outdir, loads=3, seg=0.25, kind="cell"):
         return make_demo(outdir)
     if kind == "groups":
         return make_groups(outdir)
+    if kind == "sim":
+        return make_sim(outdir)
     if kind == "bus":
         b = build_bus(seg=seg)
         write(b, outdir, "bus")

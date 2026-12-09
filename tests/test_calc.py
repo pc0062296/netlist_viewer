@@ -446,7 +446,7 @@ class TestHelpDoc(unittest.TestCase):
             doc = f.read()
         # after a change of the Help tab: python -m netlist_viewer.helpdoc
         self.assertEqual(helpdoc.text(), doc)
-        self.assertEqual(len(re.findall(r"\n-+\n", doc)), 14)
+        self.assertEqual(len(re.findall(r"\n-+\n", doc)), 15)
         for k in HELP_PARAMS:
             self.assertIn("\n" + k + "\n", doc)
 

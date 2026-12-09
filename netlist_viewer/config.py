@@ -583,6 +583,10 @@ FILE_HEADER = """\
 #                                             one with the values in effect
 #   bin/netlist_viewer config --write FILE --defaults   ... with the defaults
 #
+# Simulations with scaled R / C (analyze --sim SIM.toml) have a file of
+# their own: decks, commands, measures, runner (local or bsub); see the
+# README, Simulations.
+#
 # TOML in short:
 #   text          key = "text"
 #   regex         key = '(?i)^vdd\\w*$'   single quotes keep backslashes as
