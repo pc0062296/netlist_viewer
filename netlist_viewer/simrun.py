@@ -1591,7 +1591,11 @@ def pair_rows(data, mi):
         return [None if v is None else v * g for v in k["ea"][mi]]
 
     def add(x, y, sign=1.0):
-        return None if x is None or y is None else x + sign * y
+        # a difference of equal sums is 0, not rounding noise
+        if x is None or y is None:
+            return None
+        v = x + sign * y
+        return 0.0 if abs(v) <= 1e-9 * max(abs(x), abs(y)) else v
     for p in data.get("pairs", []):
         kc = by.get(p["knobs"].get("pc"))
         ka = by.get(p["knobs"].get("pa"))

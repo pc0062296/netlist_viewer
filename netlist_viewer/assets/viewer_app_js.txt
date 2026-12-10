@@ -6476,7 +6476,12 @@
         return { pair: p, label: lab, what: what, sim: k ? simSlope(k, mi, false) : null, elm: k ? simSlope(k, mi, true) : null,
           ea: k && k.ea && k.ea[mi] ? k.ea[mi].map(function (v) { return simNum(v) === null ? null : v * D10; }) : null };
       }
-      function add(x, y, f) { return x === null || y === null ? null : f(x, y); }
+      // a difference of equal sums is 0, not rounding noise
+      function add(x, y, f) {
+        if (x === null || y === null) { return null; }
+        var v = f(x, y);
+        return Math.abs(v) <= 1e-9 * Math.max(Math.abs(x), Math.abs(y)) ? 0 : v;
+      }
       var rc = r("pair: " + p.nets[0] + " and " + p.nets[1] + " see it", kc, "pc");
       out.push(rc);
       if (ka && kb) {

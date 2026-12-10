@@ -588,6 +588,10 @@ class TestSimRun(unittest.TestCase):
         with io.open(os.path.join(out, "sim_pairs.csv")) as fh:
             rows = fh.read()
         self.assertIn("pair - sum of the sides", rows)
+        # Elmore (miller_factor 1): the interaction is exactly 0
+        for line in rows.splitlines():
+            if "pair - sum" in line:
+                self.assertEqual(line.split(",")[4], "0")
         self.assertIn("I:in:XMP0:g", rows)
         with io.open(os.path.join(out, "summary.txt")) as fh:
             self.assertIn("pair I-ZN gate: 2 capacitors", fh.read())
@@ -638,7 +642,7 @@ const { chromium } = require('playwright');
             self.assertAlmostEqual(rows[i][3], elm[i], places=9)
         self.assertAlmostEqual(rows[4][2], sim[0] - sim[1] - sim[2],
                                places=9)
-        self.assertAlmostEqual(rows[4][3], 0, places=9)
+        self.assertEqual(rows[4][3], 0)
         self.assertAlmostEqual(sum(rows[0][4]), elm[0], places=9)
 
     def test_page_js(self):
