@@ -832,6 +832,24 @@ class TestBusDemo(Tmp):
         for r in res.values():
             for a in r.arcs:
                 self.assertFalse(a.open.any())
+        # the Coupling tab: power nets are victims too (flagged, no delay);
+        # the coupling S5 -> VSS is VSS -> S5 seen from the other side
+        from netlist_viewer.viewer import coupling_table
+        ct = coupling_table(run, list(res.values()))
+        names, pwr = ct["names"], ct["power"]
+        self.assertTrue(pwr[names.index("VSS")])
+        self.assertFalse(pwr[names.index("S5")])
+
+        def cc(v, a):
+            iv, ia = names.index(v), names.index(a)
+            return sum(c for vn, an, c in zip(ct["vn"], ct["an"], ct["c"])
+                       if vn == iv and an == ia)
+        self.assertGreater(cc("VSS", "S5"), 0)
+        self.assertAlmostEqual(cc("VSS", "S5") / cc("S5", "VSS"), 1.0,
+                               places=4)
+        vss = names.index("VSS")
+        self.assertTrue(all(d is None for vn, d in zip(ct["vn"], ct["d"])
+                            if vn == vss))
 
 
 NAND2_SP = """\

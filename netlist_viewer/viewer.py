@@ -17,7 +17,7 @@ ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 MAX_SINKS_VIEW = 2000
 # settings shown with their values on the Help page
 HELP_PARAMS = ("miller_factor", "driver_res", "short_threshold", "max_sinks",
-               "view_sinks", "max_power_pins", "neck_factor",
+               "view_sinks", "input_sinks", "max_power_pins", "neck_factor",
                "neck_min_share", "single_via_share", "process_sigma_r",
                "process_sigma_c", "process_exact", "view_merge",
                "ground_z", "ground_layers", "path_vdd", "path_slew",
@@ -828,7 +828,8 @@ def pack_diff(diff):
 def coupling_table(run, victims):
     """Capacitance of every victim net summed per (victim layer,
     aggressor net, aggressor layer), ground as aggressor 'GND', with the
-    delay cost at the victim's slowest sink."""
+    delay cost at the victim's slowest sink (none for power nets; the page
+    shows power nets as victims on request)."""
     nl, layers = run["nl"], run["layers"]
     names = []
     nidx = {}
@@ -845,8 +846,10 @@ def coupling_table(run, victims):
     L = len(layers.names) + 2
     for nr in victims:
         ng = nr.graph
-        if ng.is_power or len(ng.cap_val) == 0:
+        if len(ng.cap_val) == 0:
             continue
+        if ng.is_power:
+            pw[nr.name] = True
         a = worst_arc(nr)
         w = a.details[a.worst].contrib_c if a is not None else None
         m = ng.cap_kind != 3
@@ -1094,6 +1097,8 @@ def build(runs, cfg, spec, structure=None, diff=None, title="",
         for r in byc[:cfg["matrix_nets"]]:
             if id(r) not in rep:
                 victims.append(r)
+        victims += [r for r in run["results"]
+                    if r.graph.is_power and id(r) not in rep]
         ds["coupling"] = coupling_table(run, victims)
         ds["paths"] = [_pack_signal_path(run, sp, evs) for sp in paths]
         ds["path_notes"] = pnotes

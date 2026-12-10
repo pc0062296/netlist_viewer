@@ -45,7 +45,8 @@
 <section id="t3d" class="tab on">
   <aside id="side">
     <div id="status" class="status"></div>
-    <details open id="d-focus"><summary>Focus<span class="sum" id="sum-focus"></span></summary>
+    <div class="btns side-all"><button id="side-open" class="mini" title="open every section of this panel">open all</button><button id="side-close" class="mini" title="close every section">close all</button></div>
+    <details id="d-focus"><summary>Focus<span class="sum" id="sum-focus"></span></summary>
       <label>Dataset <select id="sel-ds"></select></label>
       <div class="btns" id="sbs-row" style="display:none">
         <button id="sbs-open" title="two 3D views of this page next to each other, each with its own dataset, camera and panel">two 3D views side by side</button>
@@ -54,7 +55,7 @@
       <label>Arc <select id="sel-arc"></select></label>
       <label>Sink <select id="sel-sink"></select></label>
     </details>
-    <details open id="d-path"><summary>Signal path<span class="sum" id="sum-path">off</span></summary>
+    <details id="d-path"><summary>Signal path<span class="sum" id="sum-path">off</span></summary>
       <label>Input net <select id="sp-in"></select></label>
       <label>Output net <select id="sp-out"></select></label>
       <label>Output transition <select id="sp-tr"></select></label>
@@ -73,10 +74,10 @@
       <label class="cb"><input type="checkbox" id="sp-only"> only the main current path</label>
       <div id="sp-sum" class="pairsum"></div>
     </details>
-    <details open id="d-show"><summary>Show<span class="sum" id="sum-show"></span></summary>
+    <details id="d-show"><summary>Show<span class="sum" id="sum-show"></span></summary>
       <div class="chips" id="chips"></div>
     </details>
-    <details open id="d-nets"><summary>Nets<span class="sum" id="sum-nets"></span></summary>
+    <details id="d-nets"><summary>Nets<span class="sum" id="sum-nets"></span></summary>
       <input type="search" id="net-q" class="q" placeholder="filter by name (regex)">
       <div class="btns">
         <button id="n-focus" title="show only the focus net">focus only</button>
@@ -97,13 +98,13 @@
       </div>
       <div id="pair-sum" class="pairsum"></div>
     </details>
-    <details open id="d-layers"><summary>Layers<span class="sum" id="sum-lay"></span></summary>
+    <details id="d-layers"><summary>Layers<span class="sum" id="sum-lay"></span></summary>
       <div id="laytab"></div>
       <div class="hint">R resistors, C capacitors, S structure.  Click a layer
         name to see only that layer (again: all), a column head to switch
         the column.</div>
     </details>
-    <details open id="d-region"><summary>Region (um)<span class="sum" id="sum-reg"></span></summary>
+    <details id="d-region"><summary>Region (um)<span class="sum" id="sum-reg"></span></summary>
       <div id="region"></div>
       <div class="btns">
         <button id="reg-fit" title="range of the shown nets">shown nets</button>
@@ -113,7 +114,7 @@
         <input type="number" id="reg-r" value="1" step="any" min="0" class="num">
         <button id="reg-pick">apply</button></div>
     </details>
-    <details open id="d-colour"><summary>Colour<span class="sum" id="sum-col"></span></summary>
+    <details id="d-colour"><summary>Colour<span class="sum" id="sum-col"></span></summary>
       <label>Resistors by <select id="sel-metric"></select></label>
       <label>Capacitors by <select id="sel-cmetric">
         <option value="cdelay">delay cost (C x upstream R, ps)</option>
@@ -239,12 +240,35 @@
         <button id="v-iso">3D</button><button id="v-top">top</button>
         <button id="v-front">front</button><button id="v-side">side</button>
       </div>
+      <label class="cb"><input type="checkbox" id="leg-on" checked> legend box at the top left of the view</label>
+      <label>Legend size <span id="leg-s-v">100%</span>
+        <input type="range" id="leg-s" min="0.4" max="2" step="0.1" value="1"></label>
+      <div class="btns"><button id="leg-reset" class="mini">legend: default size and place</button></div>
+      <div class="hint">On the legend itself: - and + size, fold keeps only its head, x hides it (the button legend brings it back); drag the head to move it, a double click puts it back.</div>
+    </details>
+    <details id="d-speed"><summary>Rendering speed<span class="sum" id="sum-speed"></span></summary>
+      <label>Quality <select id="q-mode">
+        <option value="auto">auto (low without a GPU)</option>
+        <option value="full">full: screen resolution, smooth edges</option>
+        <option value="fast">fast: no edge smoothing</option>
+        <option value="low">low: half resolution</option>
+        <option value="lowest">lowest: quarter resolution</option>
+      </select></label>
+      <label class="cb"><input type="checkbox" id="q-move" checked> lower resolution while turning or zooming</label>
+      <label>Hover information <select id="q-hover">
+        <option value="on">on</option>
+        <option value="still">when the mouse stops</option>
+        <option value="off">off</option>
+      </select></label>
+      <div class="hint" id="q-gpu"></div>
+      <div class="hint">Without a GPU (a remote server, X forwarding) the browser draws WebGL on the CPU: every pixel costs time.  Half resolution draws a quarter of the pixels.  The setting is kept in this browser.</div>
     </details>
   </aside>
   <div id="view-wrap">
     <button id="side-toggle" title="hide / show the panel">&laquo;</button>
     <div id="view3d"></div>
-    <div id="legend"></div>
+    <div id="legend"><div id="leg-head" title="drag to move"><span class="lh">legend</span><button id="leg-small" class="mini" title="smaller">-</button><button id="leg-big" class="mini" title="larger">+</button><button id="leg-fold" class="mini" title="fold / unfold">fold</button><button id="leg-hide" class="mini" title="hide (the button legend brings it back)">x</button></div><div id="leg-body"></div></div>
+    <button id="leg-show" class="mini" style="display:none" title="show the legend">legend</button>
     <div id="hover" class="tip"></div>
     <div id="info"></div>
     <div id="msg"></div>
@@ -258,6 +282,7 @@
     <span class="hint">each view has its own camera and panel (&raquo; at the left edge opens it)</span>
     <div class="spacer"></div>
     <label class="cb"><input type="checkbox" id="sbs-sync"> same camera (rotate and zoom both)</label>
+    <label class="cb"><input type="checkbox" id="sbs-leg" checked> legends</label>
     <button id="sbs-close">close</button>
   </div>
   <div class="sbs-panes"><iframe id="sbs-a" title="left 3D view"></iframe><iframe id="sbs-b" title="right 3D view"></iframe></div>
@@ -308,6 +333,8 @@
     <label>Victim nets <input type="search" id="c-q" class="q" style="width:140px" placeholder="regex"></label>
     <label>Aggressor nets <input type="search" id="c-qa" class="q" style="width:140px" placeholder="regex"></label>
     <label class="cb"><input type="checkbox" id="c-gnd"> ground as aggressor</label>
+    <label class="cb" title="the capacitors of the signal nets to power nets (VDD, VSS ...: power_nets); they are part of Ccoupling and Ctotal of the signal nets"><input type="checkbox" id="c-pwa" checked> power nets as aggressors</label>
+    <label class="cb" title="the power nets themselves as victims (their capacitors; no delay cost); a capacitor between a signal and a power net then shows from both sides"><input type="checkbox" id="c-pwv"> power nets as victims</label>
     <label>Max rows / columns <input type="number" id="c-max" class="num" value="25" min="2"></label>
   </div>
   <div class="card"><div class="ctitle" id="c-title"></div><div class="csub" id="c-sub"></div>
@@ -329,15 +356,23 @@
   <div class="bar">
     <label>Dataset <select id="w-ds"></select></label>
     <label>All R % <input type="number" id="w-rall" class="num" value="0" step="1" min="-100"></label>
-    <label>All C % <input type="number" id="w-call" class="num" value="0" step="1" min="-100"></label>
+    <label title="Ctotal of every layer">All C % <input type="number" id="w-call" class="num" value="0" step="1" min="-100"></label>
+    <label title="every capacitor to another net (signal or power)">All Ccoupling % <input type="number" id="w-ccall" class="num" value="0" step="1" min="-100"></label>
+    <label title="every capacitor to ground">All Cground % <input type="number" id="w-cgall" class="num" value="0" step="1" min="-100"></label>
     <button id="w-reset">reset all to 0%</button>
     <label>Nets <input type="search" id="w-q" class="q" style="width:140px" placeholder="regex"></label>
+    <label title="a row per net (its slowest embedded sink) or a row per sink">Rows <select id="w-rows">
+      <option value="slowest">slowest sink of every net</option>
+      <option value="input">input nets: every sink</option>
+      <option value="all">every embedded sink</option>
+    </select></label>
   </div>
   <div class="wgrid">
     <div class="card wl"><div class="ctitle">Layer scaling <a href="#" class="qm" data-h="whatif">?</a></div>
-      <div class="csub">% change of every layer's resistance (R) and capacitance (C); +10 = x1.10.
-        Merged layers (Groups tab) are one row.  A capacitor between two layers takes the mean of
-        both C changes; a cap group scales the capacitors of its layer pairs on top.</div>
+      <div class="csub">% change of the knobs of the Compare tab; +10 = x1.10.  Merged layers (Groups tab)
+        are one row.  R: resistance of the layer.  Ctotal: every capacitor of the layer (between two layers
+        the mean of both changes).  Cground: its capacitors to ground.  Ccoupling (below): the capacitors to
+        other nets by coupling group (cap group, else the layer pair).  The factors multiply.</div>
       <div id="w-layers"></div>
       <div class="ctitle" style="margin-top:12px">Make it a netlist</div>
       <div class="csub">Save the scaling and run the scale command: it writes a copy of the
@@ -356,7 +391,7 @@
         <div id="w-sim" class="tblwrap"></div></div>
       <div id="w-tiles" class="tiles elm-part"></div>
       <div class="card elm-part"><div class="ctitle">Delay change per net</div>
-        <div class="csub">Slowest sink of each net's slowest arc; red: slower, blue: faster.</div>
+        <div class="csub">The rows of the table (Rows: slowest sink of every net, or every sink); red: slower, blue: faster.</div>
         <div id="w-plot" class="plot"></div></div>
       <div class="card elm-part"><div class="ctitle">All nets (click a header to sort, a row for its sinks)</div>
         <div id="w-table" class="tblwrap"></div></div>
@@ -376,6 +411,7 @@
     <label>Scope <select id="s-scope">
       <option value="net">one net</option>
       <option value="all">all nets (slowest sink of each)</option>
+      <option value="alls">all nets, input nets: every sink on its own</option>
     </select></label>
     <label>Net <select id="s-net"></select></label>
     <label>Arc <select id="s-arc"></select></label>
@@ -461,10 +497,16 @@
     <label>Scope <select id="cm-scope">
       <option value="all">all nets found in every netlist</option>
       <option value="net">one net</option>
+      <option value="pair">Ccoupling: chosen nets to chosen nets</option>
     </select></label>
-    <label>Net <select id="cm-net"></select></label>
-    <label>Arc <select id="cm-arc"></select></label>
-    <label>Values <select id="cm-norm">
+    <label id="cm-net-l">Net <select id="cm-net"></select></label>
+    <label id="cm-vq-l" style="display:none" title="regular expression of the victim nets (common names); empty: every net">Victim nets <input type="search" id="cm-vq" class="q" style="width:130px" placeholder="regex"></label>
+    <label id="cm-aq-l" style="display:none" title="regular expression of the aggressor nets (common names); empty: every net">Aggressor nets <input type="search" id="cm-aq" class="q" style="width:130px" placeholder="regex"></label>
+    <label class="cb" id="cm-pwa-l" style="display:none" title="capacitors to power nets (VDD, VSS ...: power_nets) count as Ccoupling of the victims"><input type="checkbox" id="cm-pwa" checked> power nets as aggressors</label>
+    <label class="cb" title="the power nets themselves (VDD, VSS ...: power_nets) as nets: in the sums over the nets, the net list and as victims.  Off: only signal nets; their capacitors to power nets are always in their Ccoupling and Ctotal (row: Ccoupling to power nets)"><input type="checkbox" id="cm-pw"> power nets as nets</label>
+    <label id="cm-arc-l">Arc <select id="cm-arc"></select></label>
+    <label id="cm-sink-l" style="display:none" title="input nets: any gate instead of the slowest one of the base">Sink <select id="cm-sink"></select></label>
+    <label id="cm-norm-l">Values <select id="cm-norm">
       <option value="abs">absolute</option>
       <option value="share">% of the netlist's own total</option>
       <option value="perum">capacitance per um of wire</option>
@@ -633,20 +675,31 @@ change at +sigma (linear)           = 100% x elasticity x sigma</pre>
     <li>C is exact (T is linear in every capacitance).  R is exact on trees, first order on meshes; process_exact recomputes the delay with the R of the largest R knobs scaled by +sigma ("exact").</li>
     <li>sigma: process_sigma per layer, merged layer or cap group, else process_sigma_r / process_sigma_c.</li>
     <li>Reff depends on R only (elasticity = Reff contribution / Reff); Ctot on C only (share of Ctot).</li>
+    <li>Scope "all nets": the slowest sink of every net.  "all nets, input nets: every sink on its
+      own": an input net (arc "in", port to the gates) gives one row per gate, because its gates
+      belong to different cells and the slowest one says nothing about the others.</li>
   </ul></div>
 
   <div class="card" id="h-whatif"><div class="ctitle">10. What-if</div>
   <pre>R factor of a resistor class = R% of its (merged) layer x all R
-C factor of a capacitor      = C% of its layer            (other end ground or unknown)
-                             = mean of the two layers' C%  (between two layers)
-                               x C% of its cap group x all C
+C factor of a capacitor      = Ctotal% of its layer            (other end ground or unknown)
+                             = mean of the two layers' Ctotal%  (between two layers)
+                   ground:     x Cground% of its own layer x all Cground
+                   otherwise:  x Ccoupling% of its coupling group x all Ccoupling
+                               (coupling group: the cap group of the pair, else the pair A &lt;-&gt; B)
+                               x all C
 new T    = sum over classes r and layer pairs p of  sR[r] x sC[p] x M[r, p]
          = T + sum of (sR[r] x sC[p] - 1) x M[r, p]   (the form used: 0% gives exactly T)
 new Reff = Reff + sum over classes r of (sR[r] - 1) x Reff contribution of r
 new Ctot = Ctot + sum over layer pairs p of (sC[p] - 1) x C of pair p</pre>
-  <p>Exact for C changes and for trees; first order for the R part on meshes.  "Make it a netlist"
-  writes these factors (and the groups of the page) to a file for the scale command, which
-  writes a netlist with the scaled values; --verify recomputes it and compares.</p></div>
+  <p>The knobs are those of the Compare tab (R of layers, Ctotal of layers, Cground of layers, Ccoupling
+  of coupling groups); the factors multiply, so +10% Ctotal and +10% Cground of one layer make its ground
+  capacitors 1.21 x.  The tooltips and the el. column give the elasticity of the summed Elmore delay (the
+  slowest embedded sink of every net with the split): % change per +1% of the knob.
+  Exact for C changes and for trees; first order for the R part on meshes.  "Make it a netlist"
+  writes these factors (r, c, cg, cc, all_r, all_c, all_cc, all_cg and the groups of the page) to a file
+  for the scale command, which writes a netlist with the scaled values; --verify recomputes it and
+  compares.</p></div>
 
   <div class="card" id="h-groups"><div class="ctitle">11. Merged layers and cap groups</div>
   <ul>
@@ -668,6 +721,15 @@ new Ctot = Ctot + sum over layer pairs p of (sC[p] - 1) x C of pair p</pre>
     <li>Per-element data (contributions, Reff, the split M) is computed for the slowest max_sinks sinks per arc; the page embeds view_sinks sinks per arc; the What-if and the Sensitivity use those.</li>
     <li>The coupling page shows the delay cost at the victim's slowest sink.</li>
     <li>The 3D view joins resistors in series (view_merge) for drawing; their values are summed.</li>
+    <li>Input nets (arc "in") keep input_sinks sinks (at least view_sinks), so every gate can be
+      shown on its own.</li>
+    <li>Power nets are never victims; the coupling of a signal net to them is in its Ctotal and
+      Ccoupling (shown as Ccoupling to power nets).  The Coupling and Compare tabs can leave it out
+      or list the power nets.</li>
+    <li>The 3D view on a machine without a GPU (a server: WebGL in software) is slow: the Rendering
+      speed panel lowers the resolution (fast / low / lowest), lowers it only while turning, or
+      turns the hover off.  "auto" picks "low" when no GPU is found.  The legend can be made
+      smaller, folded, moved (drag its head) or hidden.</li>
   </ul></div>
 
   <div class="card" id="h-compare"><div class="ctitle">13. Comparing netlists</div>
@@ -696,7 +758,20 @@ new Ctot = Ctot + sum over layer pairs p of (sC[p] - 1) x C of pair p</pre>
   sensitivity (the same split / T).</p>
   <ul>
     <li><b>Same arc in every netlist</b>: the arc (transition) and the sink are those of the base's
-      slowest sink; "Elmore delay, own slowest sink" is each netlist's own maximum.</li>
+      slowest sink; "Elmore delay, own slowest sink" is each netlist's own maximum.  For an input
+      net (arc "in", port to the gates) the Sink box picks one sink (gate) instead of the slowest:
+      every gate has its own T, Reff and delay split (input_sinks of them per net).</li>
+    <li><b>Power nets</b> (VDD, VSS ...) are not victims: their capacitance is the coupling of the
+      signal nets to them.  A signal net's Ctotal and Ccoupling include its coupling to power nets
+      (the row "Ccoupling to power nets").  "power nets as nets" lists them in the net box (their
+      own Ctotal, Cground and coupling, no delay); "power nets as aggressors" off leaves the
+      coupling to power nets out of the chosen-nets scope.</li>
+    <li><b>Ccoupling: chosen nets to chosen nets</b>: victims and aggressors are regular expressions
+      for the net names (empty: all).  The coupling of every victim to every aggressor is summed,
+      by coupling group, by aggressor and by victim.  A capacitor between two nets that are both
+      victims and aggressors counts half from each side (once in all), so "all to all" is the
+      coupling inside the matched nets.  The values are capacitance (no Miller factor), not
+      delay.</li>
     <li><b>Columns</b>: the base, then for every other netlist its value, the difference
       (other - base) and the relative difference (other - base) / |base|.</li>
     <li><b>All nets</b>: the nets found in every netlist; capacitance, R sums, counts and lengths

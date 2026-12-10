@@ -64,7 +64,11 @@ class TestCompare(unittest.TestCase):
                                                       renumber=True))
         r = _run(["compare", self.v1, p, "--name", "a,b"])
         cmp = r["cmp"]
-        self.assertEqual(len(cmp["matched"]), len(cmp["names"]))
+        # every signal net matched; the power nets are records too
+        pw = [c for j, c in enumerate(cmp["names"])
+              if cmp["recs"][0][j].get("pw")]
+        self.assertTrue(pw)
+        self.assertEqual(len(cmp["matched"]) + len(pw), len(cmp["names"]))
         self.assertTrue(cmp["matched"])
         for t, s, k, kind, vals in compare.tables(cmp):
             self.assertAlmostEqual(vals[0] or 0.0, vals[1] or 0.0, places=9,
@@ -72,6 +76,8 @@ class TestCompare(unittest.TestCase):
         G = cmp["groupings"]
         rcl = [x["rc"].names for x in cmp["runs"]]
         for j, c in enumerate(cmp["names"]):
+            if cmp["recs"][0][j].get("pw"):
+                continue
             at = compare.attribution(cmp["recs"][0][j], G[0], rcl[0],
                                      cmp["recs"][1][j], G[1], rcl[1])
             self.assertIsNotNone(at)
@@ -96,6 +102,8 @@ class TestCompare(unittest.TestCase):
         checked = 0
         for j, c in enumerate(cmp["names"]):
             ra, rb = cmp["recs"][0][j], cmp["recs"][1][j]
+            if ra.get("pw"):
+                continue
             at = compare.attribution(ra, G[0], rcl[0], rb, G[1], rcl[1])
             self.assertIsNotNone(at)
             d = at["TB"] - at["TA"]
@@ -129,7 +137,11 @@ class TestCompare(unittest.TestCase):
                                           "compare_version.toml")])
         cmp, cdata = r["cmp"], r["cdata"]
         self.assertEqual(r["labels"], ["v1", "v2", "v3"])
-        self.assertEqual(len(cmp["matched"]), len(cmp["names"]))
+        # every signal net matched; the power nets are records too
+        pw = [c for j, c in enumerate(cmp["names"])
+              if cmp["recs"][0][j].get("pw")]
+        self.assertTrue(pw)
+        self.assertEqual(len(cmp["matched"]) + len(pw), len(cmp["names"]))
         # one layer list (the union) for all netlists, the base first
         names = [x["layers"].names for x in cmp["runs"]]
         self.assertEqual(names[0], names[1])
@@ -158,6 +170,43 @@ class TestCompare(unittest.TestCase):
                             if a == "cap" and b == s)
                 self.assertLess(abs(parts - tab[("cap", "total", t)][i]),
                                 1e-5 * ct, s)
+        # coupling by aggressor net (the Compare scope "chosen nets to
+        # chosen nets"): adds up to the coupling of the net, the coupling
+        # to power nets to c[2]; a capacitor between two nets is in both
+        # records with the same value
+        an, apw = cdata["anames"], cdata["apower"]
+        self.assertEqual(sorted(a for a, p in zip(an, apw) if p),
+                         ["VDD", "VSS"])
+        for i in range(3):
+            byp = {}
+            for j, c in enumerate(cmp["names"]):
+                rec = cmp["recs"][i][j]
+                self.assertIn("ag", rec, c)
+                tot = rec["c"][1] + rec["c"][2]
+                self.assertLess(abs(sum(e[2] for e in rec["ag"]) - tot),
+                                1e-5 * tot + 1e-12, c)
+                if not rec.get("pw"):
+                    pws = sum(e[2] for e in rec["ag"] if apw[e[0]])
+                    self.assertLess(abs(pws - rec["c"][2]), 1e-5 * tot +
+                                    1e-12, c)
+                for e in rec["ag"]:
+                    k = (c, an[e[0]])
+                    byp[k] = byp.get(k, 0.0) + e[2]
+            for (a, b), v in byp.items():
+                self.assertLess(abs(byp.get((b, a), 0.0) - v), 1e-5 * v,
+                                (a, b))
+        # input nets: every kept gate with its own split, the slowest first
+        for c in ("I", "IA"):
+            j = cmp["names"].index(c)
+            e = [a for a in cmp["recs"][0][j]["a"] if a["t"] == "in"][0]
+            ks = e["ks"]
+            self.assertEqual(len(ks), 2)
+            self.assertNotEqual(ks[0]["s"], ks[1]["s"])
+            self.assertGreaterEqual(ks[0]["T"], ks[1]["T"])
+            self.assertEqual(ks[0]["T"], e["T"])
+            for k in ks:
+                self.assertAlmostEqual(sum(x[2] for x in k["M"]) / k["T"],
+                                       1.0, places=4)
         # ties of the slowest sink: every netlist takes the base's sink
         j = cmp["names"].index("I")
         sinks = [compare.pick_arc(cmp["recs"][i][j],
@@ -172,8 +221,13 @@ class TestCompare(unittest.TestCase):
         r = _run(["compare", os.path.join(self.d, "process",
                                           "compare_process.toml")])
         cmp = r["cmp"]
-        self.assertEqual(len(cmp["matched"]), len(cmp["names"]))
-        self.assertTrue(all(o.endswith("_n2") for o in cmp["own"][1] if o))
+        # every signal net matched; the power nets are records too
+        pw = [c for j, c in enumerate(cmp["names"])
+              if cmp["recs"][0][j].get("pw")]
+        self.assertTrue(pw)
+        self.assertEqual(len(cmp["matched"]) + len(pw), len(cmp["names"]))
+        self.assertTrue(all(o.endswith("_n2") for o, c in zip(
+            cmp["own"][1], cmp["names"]) if o and c not in pw))
         tab = dict(((t, s, k), v) for t, s, k, _, v in compare.tables(cmp))
         # merged onto the names of the base: the rows meet
         for k in ("a", "poly", "nsd", "psd"):

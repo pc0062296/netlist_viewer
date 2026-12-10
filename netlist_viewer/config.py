@@ -135,6 +135,11 @@ SETTINGS = [
     ("view_sinks", 4,
      "3D view: per arc, the per-element data of this many sinks (the "
      "slowest) is embedded"),
+    ("input_sinks", 64,
+     "input nets (port to gates, arc 'in'): the per-element data and the "
+     "delay split of this many sinks (the slowest) are kept and embedded, "
+     "so that every gate can be looked at on its own (Sensitivity, "
+     "What-if, Compare); at least view_sinks"),
     ("report_nets", 50,
      "report page: charts are embedded for this many nets (the slowest "
      "signal nets plus the nets of the 3D view); the portfolio table "

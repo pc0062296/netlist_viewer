@@ -578,7 +578,8 @@ def cmd_scale(args):
     args.pos, args.structure, fmt = _inputs(args.netlist, args.pos,
                                             args.structure, args.format)
     args.format = fmt
-    sc = scale.load_scaling(args.whatif, args.r, args.c, args.g)
+    sc = scale.load_scaling(args.whatif, args.r, args.c, args.g,
+                            args.cc, args.cg)
     nl = _read(args.netlist, cfg, args.pos, fmt)
     st, notes = _load_structure(args.structure, cfg, [nl])
     layers = Layers([nl], cfg, st)
@@ -1133,8 +1134,8 @@ def _parser():
                        "--verify recomputes it and compares")
     p.add_argument("netlist")
     p.add_argument("-w", "--whatif", help="scaling file exported by the "
-                   "What-if page (YAML: r:, c:, g:, all_r:, all_c:, "
-                   "layer_merge:, cap_groups:)")
+                   "What-if page (YAML: r:, c:, cg:, cc:, g:, all_r:, "
+                   "all_c:, all_cc:, all_cg:, layer_merge:, cap_groups:)")
     p.add_argument("--r", action="append", metavar="LAYER=FACTOR",
                    help="resistance factor of a resistor class or merged "
                    "layer (repeat)")
@@ -1143,6 +1144,12 @@ def _parser():
                    "(repeat)")
     p.add_argument("--g", action="append", metavar="GROUP=FACTOR",
                    help="capacitance factor of a cap group (repeat)")
+    p.add_argument("--cg", action="append", metavar="LAYER=FACTOR",
+                   help="Cground factor of a layer or merged layer: its "
+                   "capacitors to ground (repeat)")
+    p.add_argument("--cc", action="append", metavar="GROUP=FACTOR",
+                   help="Ccoupling factor of a coupling group: a cap group "
+                   "or a pair 'A <-> B' outside the groups (repeat)")
     p.add_argument("--pos")
     p.add_argument("--format", choices=("spice", "spf"))
     p.add_argument("-s", "--structure", help="structure file (via layer "

@@ -9,18 +9,28 @@ The rules are the ones of the What-if page:
   resistor   x r[class] x r[merged layer of the class] x all_r
              (class = layer or via layer name)
   capacitor  to ground (or a ground layer / ground_z node), or the other
-             layer unknown:   x c[layer]
+             layer unknown:   x c[layer]        (Ctotal of the layer)
              two layers:      x (c[layer1] + c[layer2]) / 2
-             then             x g[cap group of the layer pair] x all_c
-  c[layer] = c[layer name] x c[merged layer name]
+             then             x g[cap group of the layer pair]
+             ground:          x cg[own layer] x all_cg     (Cground)
+             else:            x cc[coupling group] x all_cc (Ccoupling)
+             and              x all_c
+  c[layer] = c[layer name] x c[merged layer name], cg the same; the
+  coupling group of a pair is its cap group, else 'A <-> B' (merged
+  names, the lower layer first, as the page shows it)
 
 Scaling file (YAML, exported by the What-if page):
 
   r: {M2: 0.7, VIA1: 1.2, a: 1.1}     # layers or merged layers
-  c: {M2: 1.3}
-  g: {cf: 1.2}                         # cap groups
+  c: {M2: 1.3}                         # Ctotal of layers
+  cg: {M1: 0.9}                        # Cground of layers
+  cc: {cf: 1.2, 'M1 <-> M2': 1.1}     # Ccoupling of coupling groups (a
+                                       # pair in either order)
+  g: {cf: 1.2}                         # cap groups (every pair of it)
   all_r: 1.0
   all_c: 1.0
+  all_cc: 1.0
+  all_cg: 1.0
   layer_merge: {a: ['a\\d+']}        # the groups of the page (optional;
   cap_groups: {cf: ['a_poly <-> nsd']} # else those of the settings)
 """
@@ -33,6 +43,7 @@ import numpy as np
 import yaml
 
 from .netlist import _NUM_RE
+from .groups import swap_pair
 
 _TOK = re.compile(r"\S+")
 
@@ -41,21 +52,34 @@ class ScaleError(Exception):
     pass
 
 
-def load_scaling(path=None, r_args=(), c_args=(), g_args=()):
-    """{'r': {name_lower: f}, 'c': {...}, 'g': {...}, 'all_r': f,
-    'all_c': f, 'merge': table or None, 'cap': table or None}."""
-    sc = {"r": {}, "c": {}, "g": {}, "all_r": 1.0, "all_c": 1.0,
-          "merge": None, "cap": None}
+TABLES = ("r", "c", "g", "cc", "cg")
+GLOBALS = ("all_r", "all_c", "all_cc", "all_cg")
+
+
+def empty_scaling():
+    """A scaling that changes nothing."""
+    sc = dict((k, {}) for k in TABLES)
+    sc.update((k, 1.0) for k in GLOBALS)
+    sc["merge"] = sc["cap"] = None
+    return sc
+
+
+def load_scaling(path=None, r_args=(), c_args=(), g_args=(), cc_args=(),
+                 cg_args=()):
+    """{'r': {name_lower: f}, 'c', 'g', 'cc', 'cg': the same, 'all_r',
+    'all_c', 'all_cc', 'all_cg': f, 'merge': table or None, 'cap': table
+    or None}."""
+    sc = empty_scaling()
     if path:
         with open(path) as fh:
             data = yaml.safe_load(fh) or {}
         if not isinstance(data, dict):
-            raise ScaleError("%s: expected a mapping (r:, c:, g:, all_r:, "
-                             "all_c:)" % path)
-        for key in ("r", "c", "g"):
+            raise ScaleError("%s: expected a mapping (r:, c:, cg:, cc:, g:, "
+                             "all_r:, all_c:, all_cc:, all_cg:)" % path)
+        for key in TABLES:
             for k, v in (data.get(key) or {}).items():
                 sc[key][str(k).lower()] = float(v)
-        for key in ("all_r", "all_c"):
+        for key in GLOBALS:
             if data.get(key) is not None:
                 sc[key] = float(data[key])
         for key, dst in (("layer_merge", "merge"), ("cap_groups", "cap")):
@@ -63,7 +87,8 @@ def load_scaling(path=None, r_args=(), c_args=(), g_args=()):
                 if not isinstance(data[key], dict):
                     raise ScaleError("%s: %s must be a mapping" % (path, key))
                 sc[dst] = data[key]
-    for key, args in (("r", r_args), ("c", c_args), ("g", g_args)):
+    for key, args in (("r", r_args), ("c", c_args), ("g", g_args),
+                      ("cc", cc_args), ("cg", cg_args)):
         for a in args or ():
             if "=" not in a:
                 raise ScaleError("--%s needs NAME=FACTOR, got %r" % (key, a))
@@ -74,14 +99,15 @@ def load_scaling(path=None, r_args=(), c_args=(), g_args=()):
 
 def describe(sc):
     parts = []
-    for key, lab in (("r", "R"), ("c", "C"), ("g", "C group")):
+    for key, lab in (("r", "R"), ("c", "Ctotal"), ("cg", "Cground"),
+                     ("cc", "Ccoupling"), ("g", "C group")):
         if sc.get(key):
             parts.append(lab + " " + ", ".join(
                 "%s x%g" % kv for kv in sorted(sc[key].items())))
-    if sc["all_r"] != 1.0:
-        parts.append("all R x%g" % sc["all_r"])
-    if sc["all_c"] != 1.0:
-        parts.append("all C x%g" % sc["all_c"])
+    for key, lab in (("all_r", "all R"), ("all_c", "all C"),
+                     ("all_cc", "all Ccoupling"), ("all_cg", "all Cground")):
+        if sc.get(key, 1.0) != 1.0:
+            parts.append("%s x%g" % (lab, sc[key]))
     return "; ".join(parts) or "no change"
 
 
@@ -135,9 +161,16 @@ def factors(nl, rc, layers, sc, grouping=None, cfg=None):
         fc = np.zeros(0)
     names = set(n.lower() for n in layers.names) | set(
         m.lower() for m in grouping.members) | set(["?"])
+    labels = set(g.lower() for g, _ in grouping.groups)
+    for c in (uc if len(codes) else []):
+        if grouping.decode(c)[1] != -2:
+            lab = grouping.pair_label(c).lower()
+            labels.add(lab)
+            labels.add(swap_pair(lab))
     unused = []
     for key, pool in (("r", set(n.lower() for n in rc.names) | set(
             m.lower() for m in grouping.members)), ("c", names),
+            ("cg", names), ("cc", labels),
             ("g", set(g.lower() for g, _ in grouping.groups))):
         for k in sc.get(key, {}):
             if k not in pool:

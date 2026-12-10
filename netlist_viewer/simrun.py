@@ -366,8 +366,7 @@ class Knob(object):
         elif k == "cn":
             fc[(ctx.c_net_a == self.net) | (ctx.c_net_b == self.net)] = s
         else:                              # rm, cm, g: the What-if rules
-            sc = {"r": {}, "c": {}, "g": {}, "all_r": 1.0, "all_c": 1.0,
-                  "merge": None, "cap": None}
+            sc = scale_mod.empty_scaling()
             sc[{"rm": "r", "cm": "c", "g": "g"}[k]][self.sc_key] = s
             fr, fc, _ = scale_mod.factors(ctx.nl, ctx.rc, ctx.layers, sc,
                                           ctx.grouping)

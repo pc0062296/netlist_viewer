@@ -538,6 +538,179 @@
     var soloTheme = /[#&]theme=(light|dark)/.exec(location.hash);
     if (soloTheme) { document.documentElement.setAttribute("data-theme", soloTheme[1]); $("theme-sel").value = soloTheme[1]; }
   }
+  // ---------------------------------------------------------- rendering speed
+  // Without a GPU the browser draws WebGL on the CPU (SwiftShader,
+  // llvmpipe): the time goes with the pixels.  Quality sets the pixel
+  // ratio and edge smoothing (a new renderer when that changes), lower
+  // still while the camera moves; hover picking can wait for the mouse to
+  // stop or be off.  Kept in localStorage; the 3D views side by side get
+  // it in their address.
+  var QUAL = { full: { pr: 0, aa: true }, fast: { pr: 1, aa: false },
+    low: { pr: 0.5, aa: false }, lowest: { pr: 0.25, aa: false } };
+  var Q = { mode: "auto", move: null, hover: "on", soft: false, gpu: "",
+    drag: false, low: false, timer: null, htimer: null, aa: null };
+  function store(k, v) { try { window.localStorage.setItem(k, v); } catch (e) { /* none */ } }
+  function stored(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
+  function gpuName() {
+    try {
+      var c = document.createElement("canvas"), gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+      if (!gl) { return ""; }
+      var ext = gl.getExtension("WEBGL_debug_renderer_info");
+      var s = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || "");
+      var lose = gl.getExtension("WEBGL_lose_context");
+      if (lose) { lose.loseContext(); }
+      return s;
+    } catch (e) { return ""; }
+  }
+  (function () {
+    var v = null;
+    try { v = JSON.parse(stored("nlv_quality") || "null"); } catch (e) { v = null; }
+    if (v) {
+      if (QUAL[v.mode] || v.mode === "auto") { Q.mode = v.mode; }
+      if (typeof v.move === "boolean") { Q.move = v.move; }
+      if (/^(on|still|off)$/.test(v.hover || "")) { Q.hover = v.hover; }
+    }
+    var h = location.hash || "", m;
+    if ((m = /[#&]q=(\w+)/.exec(h)) && (QUAL[m[1]] || m[1] === "auto")) { Q.mode = m[1]; }
+    if ((m = /[#&]qm=([01])/.exec(h))) { Q.move = m[1] === "1"; }
+    if ((m = /[#&]qh=(on|still|off)/.exec(h))) { Q.hover = m[1]; }
+    Q.gpu = gpuName();
+    Q.soft = /swiftshader|llvmpipe|softpipe|software|basic render|offscreen/i.test(Q.gpu);
+    if (Q.move === null) { Q.move = Q.soft; }
+  })();
+  function qMode() { return Q.mode === "auto" ? (Q.soft ? "low" : "full") : Q.mode; }
+  function basePR() { return QUAL[qMode()].pr || window.devicePixelRatio || 1; }
+  function curPR() { return Q.low ? Math.max(0.2, 0.5 * basePR()) : basePR(); }
+  function qSave() { store("nlv_quality", JSON.stringify({ mode: Q.mode, move: Q.move, hover: Q.hover })); }
+  function qHash() { return "&q=" + Q.mode + "&qm=" + (Q.move ? 1 : 0) + "&qh=" + Q.hover; }
+  function makeRenderer() {
+    var el = $("view3d"), old = renderer, aa = QUAL[qMode()].aa;
+    renderer = new T3.WebGLRenderer({ antialias: aa });
+    Q.aa = aa;
+    renderer.setPixelRatio(curPR());
+    renderer.localClippingEnabled = true;
+    if (old) {
+      el.replaceChild(renderer.domElement, old.domElement);
+      try { old.forceContextLoss(); } catch (e) { /* gone */ }
+      old.dispose();
+    } else {
+      el.appendChild(renderer.domElement);
+    }
+  }
+  function setPR() {
+    if (!renderer) { return; }
+    var p = curPR();
+    if (Math.abs(renderer.getPixelRatio() - p) > 1e-9) { renderer.setPixelRatio(p); render(); }
+  }
+  function qApply() {
+    if (!renderer) { return; }
+    if (QUAL[qMode()].aa !== Q.aa) { makeRenderer(); resize(); }
+    else { setPR(); }
+    qUI();
+  }
+  // controls start / end: lower resolution while turning or zooming, back
+  // 0.25 s after the last move (a wheel turn sends start and end at once)
+  function qStart() {
+    Q.drag = true;
+    $("hover").style.display = "none";
+    if (Q.timer) { clearTimeout(Q.timer); Q.timer = null; }
+    if (Q.move && !Q.low) { Q.low = true; setPR(); }
+  }
+  function qEnd() {
+    if (Q.timer) { clearTimeout(Q.timer); }
+    Q.timer = setTimeout(function () {
+      Q.timer = null;
+      Q.drag = false;
+      if (Q.low) { Q.low = false; setPR(); }
+    }, 250);
+  }
+  function qUI() {
+    $("q-mode").value = Q.mode;
+    $("q-move").checked = !!Q.move;
+    $("q-hover").value = Q.hover;
+    $("q-gpu").textContent = "WebGL drawn by: " + (Q.gpu || "unknown") + (Q.soft ? " - software, no GPU" : "") +
+      ".  Now: " + qMode() + ", pixel ratio " + fmt(basePR(), 3) + (QUAL[qMode()].aa ? ", smooth edges" : "") + ".";
+    $("sum-speed").textContent = qMode() + (Q.soft ? ", no GPU" : "");
+  }
+  function setupQuality() {
+    $("q-mode").addEventListener("change", function () { Q.mode = this.value; qSave(); qApply(); });
+    $("q-move").addEventListener("change", function () { Q.move = this.checked; qSave(); qUI(); });
+    $("q-hover").addEventListener("change", function () {
+      Q.hover = this.value; qSave();
+      if (Q.hover === "off") { $("hover").style.display = "none"; }
+    });
+    controls.addEventListener("start", qStart);
+    controls.addEventListener("end", qEnd);
+    qUI();
+  }
+
+  // ---------------------------------------------------------- legend box
+  // hide / fold / size (scale) kept in localStorage, the place for the page
+  // only; drag by its head, a double click puts it back
+  var LEG = { hide: false, fold: false, s: SOLO ? 0.8 : 1, x: null, y: null };
+  (function () {
+    var v = null;
+    try { v = JSON.parse(stored(SOLO ? "nlv_legend_sbs" : "nlv_legend") || "null"); } catch (e) { v = null; }
+    if (v) {
+      LEG.hide = !!v.hide; LEG.fold = !!v.fold;
+      if (v.s >= 0.4 && v.s <= 2) { LEG.s = v.s; }
+    }
+  })();
+  function LEGSBS() {
+    try { return JSON.parse(stored("nlv_legend_sbs") || "null") || {}; } catch (e) { return {}; }
+  }
+  function legSave() {
+    store(SOLO ? "nlv_legend_sbs" : "nlv_legend", JSON.stringify({ hide: LEG.hide, fold: LEG.fold, s: LEG.s }));
+  }
+  function legApply() {
+    var el = $("legend"), empty = !$("leg-body").innerHTML;
+    el.style.display = LEG.hide || empty ? "none" : "";
+    $("leg-show").style.display = LEG.hide && !empty ? "" : "none";
+    el.classList.toggle("folded", LEG.fold);
+    $("leg-fold").textContent = LEG.fold ? "open" : "fold";
+    el.style.transform = Math.abs(LEG.s - 1) > 1e-6 ? "scale(" + LEG.s + ")" : "";
+    el.style.left = LEG.x === null ? "" : LEG.x + "px";
+    el.style.top = LEG.y === null ? "" : LEG.y + "px";
+    if ($("leg-on")) {
+      $("leg-on").checked = !LEG.hide;
+      $("leg-s").value = LEG.s;
+      $("leg-s-v").textContent = Math.round(100 * LEG.s) + "%";
+    }
+  }
+  function setupLegend() {
+    function size(f) { LEG.s = Math.max(0.4, Math.min(2, Math.round(10 * (LEG.s + f)) / 10)); legSave(); legApply(); }
+    $("leg-small").addEventListener("click", function () { size(-0.1); });
+    $("leg-big").addEventListener("click", function () { size(0.1); });
+    $("leg-fold").addEventListener("click", function () { LEG.fold = !LEG.fold; legSave(); legApply(); });
+    $("leg-hide").addEventListener("click", function () { LEG.hide = true; legSave(); legApply(); });
+    $("leg-show").addEventListener("click", function () { LEG.hide = false; legSave(); legApply(); });
+    if ($("leg-on")) {
+      $("leg-on").addEventListener("change", function () { LEG.hide = !this.checked; legSave(); legApply(); });
+      $("leg-s").addEventListener("input", function () { LEG.s = +this.value; legSave(); legApply(); });
+      $("leg-reset").addEventListener("click", function () {
+        LEG.hide = false; LEG.fold = false; LEG.s = SOLO ? 0.8 : 1; LEG.x = null; LEG.y = null; legSave(); legApply();
+      });
+    }
+    var head = $("leg-head"), drag = null;
+    head.addEventListener("pointerdown", function (ev) {
+      if (ev.target.tagName === "BUTTON") { return; }
+      var el = $("legend"), w = $("view-wrap").getBoundingClientRect(), r = el.getBoundingClientRect();
+      drag = { dx: ev.clientX - r.left, dy: ev.clientY - r.top, w: w };
+      head.setPointerCapture(ev.pointerId);
+      ev.preventDefault();
+    });
+    head.addEventListener("pointermove", function (ev) {
+      if (!drag) { return; }
+      var el = $("legend"), w = drag.w;
+      LEG.x = Math.max(0, Math.min(w.width - 40, ev.clientX - w.left - drag.dx));
+      LEG.y = Math.max(0, Math.min(w.height - 20, ev.clientY - w.top - drag.dy));
+      el.style.left = LEG.x + "px"; el.style.top = LEG.y + "px";
+    });
+    head.addEventListener("pointerup", function () { drag = null; });
+    head.addEventListener("dblclick", function () { LEG.x = null; LEG.y = null; legApply(); });
+    legApply();
+  }
+
   var renderer, scene, camera, controls, root, boxGeo;
   var stGroup = null, stLayers = [];
   // the structures of the page (a comparison: each netlist its own);
@@ -559,15 +732,14 @@
     labCanvas = document.createElement("canvas");
     labCanvas.id = "labels";
     $("view-wrap").insertBefore(labCanvas, $("legend"));
-    renderer = new T3.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(window.devicePixelRatio || 1);
-    renderer.localClippingEnabled = true;
-    el.appendChild(renderer.domElement);
+    makeRenderer();
     scene = new T3.Scene();
     scene.background = new T3.Color(cssv("--surface-1"));
     camera = new T3.PerspectiveCamera(40, 1, 0.001, 1e6);
     camera.up.set(0, 0, 1);
-    controls = new T3.OrbitControls(camera, renderer.domElement);
+    // controls and pointer events on the box, not the canvas: the canvas
+    // is replaced when the quality changes edge smoothing
+    controls = new T3.OrbitControls(camera, el);
     controls.addEventListener("change", render);
     scene.add(new T3.AmbientLight(0xffffff, 1.6));
     var dl = new T3.DirectionalLight(0xffffff, 1.6);
@@ -581,12 +753,13 @@
     boxGeo = new T3.BoxGeometry(1, 1, 1);
     for (var i = 0; i < 6; i++) { planes.push(new T3.Plane(new T3.Vector3(), 1e9)); }
     window.addEventListener("resize", resize);
-    renderer.domElement.addEventListener("pointermove", onMove);
-    renderer.domElement.addEventListener("pointerleave", function () {
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerleave", function () {
+      if (Q.htimer) { clearTimeout(Q.htimer); Q.htimer = null; }
       $("hover").style.display = "none";
     });
-    renderer.domElement.addEventListener("pointerdown", function (ev) { downAt = [ev.clientX, ev.clientY]; });
-    renderer.domElement.addEventListener("click", onClick);
+    el.addEventListener("pointerdown", function (ev) { downAt = [ev.clientX, ev.clientY]; });
+    el.addEventListener("click", onClick);
     resize();
   }
   function resize() {
@@ -1331,6 +1504,13 @@
     $("v-top").addEventListener("click", function () { fitView("top"); });
     $("v-front").addEventListener("click", function () { fitView("front"); });
     $("v-side").addEventListener("click", function () { fitView("side"); });
+    function sideAll(open) {
+      Array.prototype.forEach.call(document.querySelectorAll("aside#side details"), function (d) {
+        if (d.style.display !== "none") { d.open = open; }
+      });
+    }
+    $("side-open").addEventListener("click", function () { sideAll(true); });
+    $("side-close").addEventListener("click", function () { sideAll(false); });
     $("side-toggle").addEventListener("click", function () {
       var s = $("side");
       s.classList.toggle("hidden");
@@ -2715,7 +2895,8 @@
   function curFocusReady() { return !!(DATA.datasets[S.ds] && nets3d().length); }
   function drawLabels() {
     if (!labCanvas) { return; }
-    var el = $("view3d"), w = el.clientWidth, h = el.clientHeight, dpr = window.devicePixelRatio || 1;
+    var el = $("view3d"), w = el.clientWidth, h = el.clientHeight,
+      dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, basePR()));
     if (labCanvas.width !== Math.round(w * dpr) || labCanvas.height !== Math.round(h * dpr)) {
       labCanvas.width = Math.round(w * dpr); labCanvas.height = Math.round(h * dpr);
       labCanvas.style.width = w + "px"; labCanvas.style.height = h + "px";
@@ -2798,7 +2979,7 @@
   }
   function legend() {
     var h = "", L = S.leg;
-    if (!L) { $("legend").innerHTML = ""; return; }
+    if (!L) { $("leg-body").innerHTML = ""; legApply(); return; }
     if (S.show.r) {
       h += "<div class=\"lt\">R: " + esc(L.label) + (L.unit && L.unit !== "flag" ? " (" + esc(L.unit) + ")" : "") + "</div>";
       if (L.m === "layercol") { h += layerSwatches(); }
@@ -2835,7 +3016,8 @@
         "\"></i>device regions" : S.dev.col === "dev" ? "<i style=\"background:linear-gradient(90deg," + (isDark() ? DEV_PAL_D : DEV_PAL_L).slice(0, 4).join(",") +
         ")\"></i>device regions (a colour per device)" : "device regions grey by layer") : "") + "</div>";
     }
-    $("legend").innerHTML = h;
+    $("leg-body").innerHTML = h;
+    legApply();
   }
   function status() {
     var objs = shownObjs(), nr = 0, ncc = 0, ncg = 0, nst = 0;
@@ -2859,8 +3041,8 @@
   // far ones when zoomed in and prefers the one nearest the camera.
   var _pv = new T3.Matrix4(), _pm = new T3.Matrix4();
   function pointHit(mx, my, r) {
-    var pr = renderer.getPixelRatio ? renderer.getPixelRatio() : 1;
-    var rad = Math.max(6, 0.5 * S.nodeSize / pr + 3), best = null;
+    // point sizes are CSS pixels (three.js multiplies by the pixel ratio)
+    var rad = Math.max(6, 0.5 * S.nodeSize + 3), best = null;
     _pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     function scan(obj, a, stride, off, n, bonus) {
       var w = obj.matrixWorld.elements, m = _pm.multiplyMatrices(_pv, obj.matrixWorld).elements;
@@ -3132,7 +3314,17 @@
   }
   function onMove(ev) {
     lastEv = ev;
-    if (moveReq) { return; }
+    if (Q.hover === "off" || Q.drag || (ev.buttons & 7)) { $("hover").style.display = "none"; return; }
+    if (Q.hover === "still") {
+      $("hover").style.display = "none";
+      if (Q.htimer) { clearTimeout(Q.htimer); }
+      Q.htimer = setTimeout(function () { Q.htimer = null; hoverNow(); }, 250);
+      return;
+    }
+    hoverNow();
+  }
+  function hoverNow() {
+    if (moveReq || !lastEv) { return; }
     moveReq = true;
     requestAnimationFrame(function () {
       moveReq = false;
@@ -3186,7 +3378,7 @@
   // to the other
   function sbsUrl(k) {
     var th = document.documentElement.getAttribute("data-theme");
-    return location.href.split("#")[0] + "#solo3d=" + k + (th ? "&theme=" + th : "");
+    return location.href.split("#")[0] + "#solo3d=" + k + (th ? "&theme=" + th : "") + qHash();
   }
   function sbsPost(fr, msg) {
     try { fr.contentWindow.postMessage(msg, "*"); } catch (e) { /* closed */ }
@@ -3195,6 +3387,7 @@
     var n = DATA.datasets.length, base = DATA.compare ? DATA.compare.base || 0 : 0;
     var b = S.ds !== base ? S.ds : (base + 1) % n;
     $("sbs-sync").checked = false;
+    $("sbs-leg").checked = !LEGSBS().hide;
     fillDs($("sbs-da")); fillDs($("sbs-db"));
     $("sbs-da").value = base; $("sbs-db").value = b;
     $("sbs-a").src = sbsUrl(base);
@@ -3231,6 +3424,10 @@
     $("sbs-sync").addEventListener("change", function () {
       if (this.checked) { sbsPost($("sbs-a"), { nv3d: "pushcam" }); }
     });
+    $("sbs-leg").addEventListener("change", function () {
+      var m = { nv3d: "leg", on: this.checked };
+      sbsPost($("sbs-a"), m); sbsPost($("sbs-b"), m);
+    });
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape") { return; }
       if (SOLO && window.parent !== window) { window.parent.postMessage({ nv3d: "close" }, "*"); }
@@ -3242,6 +3439,7 @@
       if (SOLO) {
         if (e.source !== window.parent) { return; }
         if (m.nv3d === "cam") { camSet(m); } else if (m.nv3d === "pushcam") { camSend(); }
+        else if (m.nv3d === "leg") { LEG.hide = !m.on; legSave(); legApply(); }
         else if (m.nv3d === "ds" && m.k >= 0 && m.k < DATA.datasets.length && m.k !== S.ds) {
           $("sel-ds").value = m.k; $("sel-ds").dispatchEvent(new Event("change"));
         }
@@ -3666,7 +3864,7 @@
     fillDs($("c-ds"));
     opt($("c-rows"), CDIMS, "vn");
     opt($("c-cols"), CDIMS, "an");
-    ["c-ds", "c-rows", "c-cols", "c-val", "c-norm", "c-gnd", "c-max", "c-pform"].forEach(function (id) {
+    ["c-ds", "c-rows", "c-cols", "c-val", "c-norm", "c-gnd", "c-pwa", "c-pwv", "c-max", "c-pform"].forEach(function (id) {
       $(id).addEventListener("change", renderCoupling);
     });
     $("c-q").addEventListener("input", renderCoupling);
@@ -3678,7 +3876,7 @@
     var T = DATA.datasets[+$("c-ds").value].coupling;
     if (!T || !T.c.length) { $("c-plot").innerHTML = "<p class=\"note\">no coupling data</p>"; return; }
     var rd = $("c-rows").value, cd = $("c-cols").value, vk = $("c-val").value, nm = $("c-norm").value;
-    var gnd = $("c-gnd").checked, mx = Math.max(2, +$("c-max").value || 25), rx = null;
+    var gnd = $("c-gnd").checked, pwa = $("c-pwa").checked, pwv = $("c-pwv").checked, mx = Math.max(2, +$("c-max").value || 25), rx = null;
     try { rx = $("c-q").value ? new RegExp($("c-q").value, "i") : null; } catch (e) { rx = null; }
     var rxa = null;
     try { rxa = $("c-qa").value ? new RegExp($("c-qa").value, "i") : null; } catch (e) { rxa = null; }
@@ -3699,6 +3897,8 @@
     var cells = {}, rowTot = {}, colTot = {}, all = 0, recs = [], vicTot = {};
     for (var k = 0; k < T.c.length; k++) {
       if (!gnd && T.an[k] === gi) { continue; }
+      if (!pwa && T.an[k] !== gi && T.power[T.an[k]]) { continue; }
+      if (!pwv && T.power[T.vn[k]]) { continue; }
       if (rx && !rx.test(T.names[T.vn[k]])) { continue; }
       if (rxa && !rxa.test(T.names[T.an[k]])) { continue; }
       var val = vk === "d" ? (T.d[k] || 0) : (T.c[k] || 0);
@@ -3762,7 +3962,10 @@
     $("c-sub").textContent = (nm === "row" ? "Each row adds up to 100%: which columns make up that row. " :
       nm === "col" ? "Each column adds up to 100%. " : nm === "all" ? "All cells add up to 100%. " : "") +
       "Delay cost = coupling capacitance x upstream resistance at the victim's slowest sink (Miller factor " +
-      DATA.meta.miller_factor + "); " + (gnd ? "ground included." : "coupling only.");
+      DATA.meta.miller_factor + ").  Counted: victims = signal nets" + (pwv ? " and power nets (no delay cost)" : "") +
+      "; their capacitors to " + ["other signal nets"].concat(pwa ? ["power nets"] : []).concat(gnd ? ["ground"] : []).join(", ") +
+      (pwa ? "" : " (power nets left out: their share of Ccoupling / Ctotal is missing)") +
+      (pwv ? "; a capacitor between a signal and a power net shows once from each side." : ".");
     var hgt = Math.max(320, 24 * rows.length + 140);
     $("c-plot").style.height = hgt + "px";
     Plotly.newPlot("c-plot", [{ type: "heatmap", x: cols, y: rows, z: Z, text: H, hoverongaps: false,
@@ -3804,7 +4007,13 @@
   //                           x g[its cap group] x all C
   //   new Elmore = sum sR[class] sC[pair] M[class, pair]
   // Inputs are % changes; W keeps the factors (1.1 = +10%).
-  var W = { init: false, ds: 0, r: {}, c: {}, g: {}, sortKey: "dT", sortDir: -1, net: null, flash: null };
+  // What-if knobs (the ones of the Compare tab): r R of layers, c Ctotal
+  // of layers (half rule), cg Cground of layers, cc Ccoupling of coupling
+  // groups (the cap group of a pair, else the pair); all R / C / Ccoupling
+  // / Cground in the bar
+  var W = { init: false, ds: 0, r: {}, c: {}, cg: {}, cc: {}, sortKey: "dT", sortDir: -1, net: null, flash: null };
+  var W_ALL = ["w-rall", "w-call", "w-ccall", "w-cgall"];
+  function wTable(kind) { return kind === "r" ? W.r : kind === "c" ? W.c : kind === "cg" ? W.cg : W.cc; }
   function pctOf(f) { return Math.round((f - 1) * 1e6) / 1e4; }
   function facOf(s) {
     var v = parseFloat(s);
@@ -3813,7 +4022,7 @@
   function initWhatif() {
     fillDs($("w-ds"));
     $("w-ds").addEventListener("change", function () { W.ds = +this.value; W.net = null; renderWhatif(); });
-    ["w-rall", "w-call"].forEach(function (id) {
+    W_ALL.forEach(function (id) {
       $(id).addEventListener("input", function () {
         var f = facOf(this.value);
         this.classList.toggle("bad", f === null);
@@ -3822,9 +4031,12 @@
       });
     });
     $("w-q").addEventListener("input", computeWhatif);
+    $("w-rows").addEventListener("change", computeWhatif);
     $("w-save").addEventListener("click", function () { download("whatif_scaling.yaml", whatifYaml()); });
     $("w-reset").addEventListener("click", function () {
-      W.r = {}; W.c = {}; W.g = {}; $("w-rall").value = 0; $("w-call").value = 0; renderWhatif();
+      W.r = {}; W.c = {}; W.cg = {}; W.cc = {};
+      W_ALL.forEach(function (id) { $(id).value = 0; $(id).classList.remove("chg"); });
+      renderWhatif();
     });
     W.init = true;
   }
@@ -3853,12 +4065,17 @@
     var i = layerIndex[nm];
     return i === undefined ? null : DATA.layers[i].zb;
   }
-  // rows: merged layers with R and / or C, then the cap groups (C)
+  // rows: merged layers with R, Ctotal and / or Cground, then the
+  // coupling groups (Ccoupling: the cap group of a layer pair, else the
+  // pair 'A <-> B')
   function whatifRows() {
     var d = DATA.datasets[W.ds], G = grp(d), rows = [], seen = {};
     function row(name) {
       var k = wkey(name);
-      if (!seen[k]) { seen[k] = { key: k, name: name, zb: null, hasR: false, hasC: false, members: [], kind: "layer" }; rows.push(seen[k]); }
+      if (!seen[k]) {
+        seen[k] = { key: k, name: name, zb: null, hasR: false, hasC: false, hasG: false, members: [], kind: "layer" };
+        rows.push(seen[k]);
+      }
       return seen[k];
     }
     d.rclasses.forEach(function (nm) {
@@ -3866,10 +4083,15 @@
       r.hasR = true;
       if (r.members.indexOf(nm) < 0) { r.members.push(nm); }
     });
+    var cc = {}, ccl = [];
     dsCodes(d).forEach(function (code) {
       var o = gOwn(G, code), t = gOth(G, code);
       row(G.disp[o]).hasC = true;
       if (t < G.L) { row(G.disp[t]).hasC = true; }
+      if (t === G.L + 1) { row(G.disp[o]).hasG = true; return; }
+      var lab = pairLabel(G, code), k = wkey(lab), pk = pairKey(G, code);
+      if (!cc[k]) { cc[k] = { key: k, name: lab, kind: "cc", group: !!pairGroup(G, code), members: [] }; ccl.push(cc[k]); }
+      if (cc[k].members.indexOf(pk) < 0) { cc[k].members.push(pk); }
     });
     rows.forEach(function (r) {
       (G.members[r.name] || [r.name]).forEach(function (m) {
@@ -3879,44 +4101,75 @@
       });
     });
     rows.sort(function (a, b) { return (b.zb === null ? -1e9 : b.zb) - (a.zb === null ? -1e9 : a.zb); });
-    var used = {};
-    dsCodes(d).forEach(function (code) { var g = pairGroup(G, code); if (g) { used[g] = 1; } });
-    G.groups.forEach(function (g) {
-      if (used[g.name]) { rows.push({ key: wkey(g.name), name: g.name, zb: null, hasR: false, hasC: true, members: [], kind: "group" }); }
+    ccl.sort(function (a, b) { return (b.group - a.group) || a.name.localeCompare(b.name); });
+    return rows.concat(ccl);
+  }
+  // delay parts of every knob: the slowest embedded sink of every net with
+  // the split; {T: summed delay, n: nets, p: {"kind|key": ps}}
+  function whatifParts(d) {
+    var G = grp(d), out = { T: 0, n: 0, p: {} };
+    function add(k, v) { out.p[k] = (out.p[k] || 0) + v; }
+    d.nets.forEach(function (n) {
+      var best = null;
+      (n.arcs || []).forEach(function (a) { a.details.forEach(function (dp) { if (dp.M && (!best || dp.T > best.T)) { best = dp; } }); });
+      if (!best) { return; }
+      out.T += best.T; out.n++;
+      best.M.forEach(function (m) {
+        var o = gOwn(G, m[1]), t = gOth(G, m[1]), v = m[2];
+        add("r|" + wkey(dispOf(G, d.rclasses[m[0]])), v);
+        if (t >= G.L || G.disp[t] === G.disp[o]) { add("c|" + wkey(G.disp[o]), v); }
+        else { add("c|" + wkey(G.disp[o]), 0.5 * v); add("c|" + wkey(G.disp[t]), 0.5 * v); }
+        if (t === G.L + 1) { add("cg|" + wkey(G.disp[o]), v); }
+        else { add("cc|" + wkey(pairLabel(G, m[1])), v); }
+      });
     });
-    return rows;
+    return out;
   }
   function renderWhatif() {
     if (!W.init) { initWhatif(); }
-    var rows = whatifRows(), d = DATA.datasets[W.ds], G = grp(d);
-    var h = "<table class=\"wt\"><thead><tr><th class=\"l\">layer</th><th>R %</th><th>C %</th><th>z</th></tr></thead><tbody>";
-    var grpHead = false;
+    var rows = whatifRows(), d = DATA.datasets[W.ds], G = grp(d), P = whatifParts(d);
+    var KN = { r: "R", c: "Ctotal", cg: "Cground", cc: "Ccoupling" };
+    function el(kind, key) { return P.T > 0 ? (P.p[kind + "|" + key] || 0) / P.T : null; }
+    function inp(r, kind, has) {
+      if (!has) { return "<td></td>"; }
+      var v = wTable(kind)[r.key], e = el(kind, r.key);
+      v = v === undefined ? 1 : v;
+      return "<td><input type=\"number\" class=\"num" + (v !== 1 ? " chg" : "") + "\" step=\"1\" min=\"-100\" value=\"" + pctOf(v) +
+        "\" data-k=\"" + esc(r.key) + "\" data-kind=\"" + kind + "\" title=\"% change of " + KN[kind] + " of " + esc(r.name) +
+        (e !== null ? "; elasticity of the summed delay " + fmt(e, 3) + " (% per +1%)" : "") + "\"></td>";
+    }
+    var h = "<table class=\"wt\"><thead><tr><th class=\"l\">layer</th><th title=\"resistance of the layer\">R %</th>" +
+      "<th title=\"every capacitor of the layer: to ground and the other end unknown whole, between two layers the mean of both\">Ctotal %</th>" +
+      "<th title=\"the capacitors of the layer to ground (on top of Ctotal)\">Cground %</th><th>z</th></tr></thead><tbody>";
+    var ccHead = false;
     rows.forEach(function (r) {
-      if (r.kind === "group" && !grpHead) {
-        grpHead = true;
-        h += "<tr><th class=\"l\" colspan=\"4\" style=\"padding-top:8px\">cap groups (C of their layer pairs)</th></tr>";
+      if (r.kind === "cc") {
+        if (!ccHead) {
+          ccHead = true;
+          h += "</tbody></table><div class=\"ghead sp\">Ccoupling of coupling groups</div>" +
+            "<div class=\"hint\">The capacitors to other nets by coupling group: the cap group of the layer pair (Groups tab), else the pair.  " +
+            "On top of Ctotal; el.: elasticity of the summed delay (% per +1%).</div>" +
+            "<table class=\"wt\"><thead><tr><th class=\"l\">coupling group</th><th>el.</th><th>Ccoupling %</th></tr></thead><tbody>";
+        }
+        var e = el("cc", r.key);
+        h += "<tr><td class=\"l\" title=\"" + esc(r.members.join("; ")) + "\">" + esc(r.name) +
+          (r.group ? " <span class=\"tg\">(" + r.members.length + ")</span>" : "") + "</td><td>" + (e === null ? "" : fmt(e, 3)) + "</td>" +
+          inp(r, "cc", true) + "</tr>";
+        return;
       }
-      function inp(kind, has) {
-        if (!has) { return "<td></td>"; }
-        var v = (kind === "r" ? W.r : kind === "c" ? W.c : W.g)[r.key];
-        v = v === undefined ? 1 : v;
-        return "<td><input type=\"number\" class=\"num" + (v !== 1 ? " chg" : "") + "\" step=\"1\" min=\"-100\" value=\"" + pctOf(v) +
-          "\" data-k=\"" + esc(r.key) + "\" data-kind=\"" + kind + "\" title=\"% change of " + (kind === "r" ? "R" : "C") + " of " + esc(r.name) + "\"></td>";
-      }
-      var tip = r.kind === "group" ? G.groups.filter(function (g) { return g.name === r.name; }).map(function () {
-        return grpRules(DATA.datasets[W.ds]).cap.filter(function (c) { return c[0] === r.name; })[0][1].join("; ");
-      })[0] : (G.members[r.name] ? "merged: " + G.members[r.name].join(", ") : "");
-      h += "<tr><td class=\"l\" title=\"" + esc(tip || r.name) + "\">" + esc(r.name) + (G.members[r.name] ? " <span class=\"tg\">(" + G.members[r.name].length + ")</span>" : "") + "</td>" +
-        (r.kind === "group" ? "<td></td>" + inp("g", true) : inp("r", r.hasR) + inp("c", r.hasC)) +
+      h += "<tr><td class=\"l\" title=\"" + esc(G.members[r.name] ? "merged: " + G.members[r.name].join(", ") : r.name) + "\">" + esc(r.name) +
+        (G.members[r.name] ? " <span class=\"tg\">(" + G.members[r.name].length + ")</span>" : "") + "</td>" +
+        inp(r, "r", r.hasR) + inp(r, "c", r.hasC) + inp(r, "cg", r.hasG) +
         "<td class=\"z\">" + (r.zb === null ? "" : fmt(r.zb, 3)) + "</td></tr>";
     });
-    $("w-layers").innerHTML = h + "</tbody></table>";
+    $("w-layers").innerHTML = h + "</tbody></table>" +
+      (P.n ? "<div class=\"hint\">Elasticities (tooltips, el.): the slowest sink of " + P.n + " nets, delay summed.</div>" : "");
     $("w-layers").querySelectorAll("input").forEach(function (inp) {
       inp.addEventListener("input", function () {
         var f = facOf(inp.value);
         inp.classList.toggle("bad", f === null);
         if (f === null) { return; }
-        (inp.dataset.kind === "r" ? W.r : inp.dataset.kind === "c" ? W.c : W.g)[inp.dataset.k] = f;
+        wTable(inp.dataset.kind)[inp.dataset.k] = f;
         inp.classList.toggle("chg", f !== 1);
         computeWhatif();
       });
@@ -3932,18 +4185,22 @@
     }
     computeWhatif();
   }
+  // the factor of a resistor class and of a layer pair (scale.py and
+  // groups.py c_factor do the same): Ctotal of the layers (half rule) x
+  // (ground: Cground of the own layer x all Cground, else Ccoupling of the
+  // coupling group x all Ccoupling) x all C
+  function whatifAll(id) { var v = facOf($(id).value); return v === null ? 1 : v; }
   function whatifFactors(d) {
-    var G = grp(d), rall = facOf($("w-rall").value), call = facOf($("w-call").value);
-    rall = rall === null ? 1 : rall; call = call === null ? 1 : call;
-    var sR = d.rclasses.map(function (nm) { var v = W.r[wkey(dispOf(G, nm))]; return (v === undefined ? 1 : v) * rall; });
+    var G = grp(d), rall = whatifAll("w-rall"), call = whatifAll("w-call"), ccall = whatifAll("w-ccall"), cgall = whatifAll("w-cgall");
+    function get(o, k) { var v = o[wkey(k)]; return v === undefined ? 1 : v; }
+    var sR = d.rclasses.map(function (nm) { return get(W.r, dispOf(G, nm)) * rall; });
     var cache = {};
-    function fl(i) { var v = W.c[wkey(G.disp[i])]; return v === undefined ? 1 : v; }
+    function fl(i) { return get(W.c, G.disp[i]); }
     function fC(code) {
       if (cache[code] !== undefined) { return cache[code]; }
       var o = gOwn(G, code), t = gOth(G, code);
       var f = t >= G.L ? fl(o) : 0.5 * (fl(o) + fl(t));
-      var g = pairGroup(G, code);
-      if (g && W.g[wkey(g)] !== undefined) { f *= W.g[wkey(g)]; }
+      f *= t === G.L + 1 ? get(W.cg, G.disp[o]) * cgall : get(W.cc, pairLabel(G, code)) * ccall;
       cache[code] = f * call;
       return cache[code];
     }
@@ -3955,17 +4212,19 @@
     function block(obj, kind) {
       var keys = rows.filter(function (r) {
         var v = obj[r.key];
-        return (kind === "g" ? r.kind === "group" : r.kind === "layer" && (kind === "r" ? r.hasR : r.hasC)) && v !== undefined && v !== 1;
+        return (kind === "cc" ? r.kind === "cc" : r.kind === "layer" && (kind === "r" ? r.hasR : kind === "c" ? r.hasC : r.hasG)) &&
+          v !== undefined && v !== 1;
       });
       return keys.length ? keys.map(function (r) { return "  " + q(r.name) + ": " + obj[r.key]; }).join("\n") : "  {}";
     }
-    var rall = facOf($("w-rall").value), call = facOf($("w-call").value);
     var y = "# netlist_viewer what-if scaling (" + d.file.split("/").pop() + ")\n" +
-      "# factors: 1.1 = +10%.  r / c: layers or merged layers; g: cap groups\n" +
+      "# factors: 1.1 = +10%.  r / c / cg: layers or merged layers; cc: coupling groups\n" +
       "# resistance factor per resistor class (layer / via layer)\nr:\n" + block(W.r, "r") + "\n" +
-      "# capacitance factor per layer (between two layers: mean of both)\nc:\n" + block(W.c, "c") + "\n" +
-      "# capacitance factor per cap group (times the layer factors)\ng:\n" + block(W.g, "g") + "\n" +
-      "all_r: " + (rall === null ? 1 : rall) + "\nall_c: " + (call === null ? 1 : call) + "\n" +
+      "# Ctotal factor per layer (between two layers: mean of both)\nc:\n" + block(W.c, "c") + "\n" +
+      "# Cground factor per layer (its capacitors to ground, times c)\ncg:\n" + block(W.cg, "cg") + "\n" +
+      "# Ccoupling factor per coupling group (cap group, else 'A <-> B'; times c)\ncc:\n" + block(W.cc, "cc") + "\n" +
+      "all_r: " + whatifAll("w-rall") + "\nall_c: " + whatifAll("w-call") + "\n" +
+      "all_cc: " + whatifAll("w-ccall") + "\nall_cg: " + whatifAll("w-cgall") + "\n" +
       "# the layer groups of the page (the scale command uses them)\nlayer_merge:\n" +
       (grpRules(d).merge.length ? grpRules(d).merge.map(function (m) { return "  " + q(m[0]) + ": [" + m[1].map(q).join(", ") + "]"; }).join("\n") : "  {}") +
       "\ncap_groups:\n" +
@@ -4008,6 +4267,20 @@
   // groups, the sensitivities and the pie totals of dataset 0)
   window.NLV_TEST = {
     whatif: function () { return W.res; },
+    // the What-if factors for w = {r, c, cg, cc: {lower-case name: f},
+    // all_r, all_c, all_cc, all_cg}: per resistor class and per pair code
+    // of the dataset (with its coupling group)
+    wiFactors: function (w, dsi) {
+      if (!W.init) { initWhatif(); }
+      var keep = [W.ds, W.r, W.c, W.cg, W.cc], vals = W_ALL.map(function (id) { return $(id).value; });
+      W.ds = dsi || 0; W.r = w.r || {}; W.c = w.c || {}; W.cg = w.cg || {}; W.cc = w.cc || {};
+      [w.all_r, w.all_c, w.all_cc, w.all_cg].forEach(function (v, i) { $(W_ALL[i]).value = pctOf(v || 1); });
+      var d = DATA.datasets[W.ds], G = grp(d), f = whatifFactors(d), out = { sR: f.sR, fC: {}, label: {} };
+      dsCodes(d).forEach(function (c) { out.fC[c] = f.fC(c); out.label[c] = pairLabel(G, c); });
+      W.ds = keep[0]; W.r = keep[1]; W.c = keep[2]; W.cg = keep[3]; W.cc = keep[4];
+      W_ALL.forEach(function (id, i) { $(id).value = vals[i]; });
+      return out;
+    },
     // the index tables and the delay attribution of the Compare tab
     cmpTables: function (scope, net, sel, how) {
       var C = DATA.compare, j = net === undefined || net === null ? -1 : C.nets.indexOf(net);
@@ -4026,10 +4299,20 @@
       var V = { C: C, base: C.base, order: order, scope: scope || "all", j: net ? C.nets.indexOf(net) : -1 };
       CP.wi = cmpWiNew();
       ["key", "layer", "gnd", "r"].forEach(function (k) { Object.keys(w[k] || {}).forEach(function (x) { CP.wi[k]["#" + x] = w[k][x]; }); });
-      CP.wi.allR = w.allR || 1; CP.wi.allC = w.allC || 1; CP.wi.to = w.to === undefined ? -1 : w.to;
+      CP.wi.allR = w.allR || 1; CP.wi.allC = w.allC || 1; CP.wi.allCc = w.allCc || 1; CP.wi.allCg = w.allCg || 1;
+      CP.wi.to = w.to === undefined ? -1 : w.to;
       var out = cmpSensData(V).map(function (s, q) { return [s.T, cmpWiT(s, q), s.n]; });
       CP.wi = keep;
       return out;
+    },
+    // Ccoupling between chosen nets: per netlist [total, {group: C}]
+    cmpPair: function (vq, aq, pw, pwa) {
+      var keep = [CP.vq, CP.aq, CP.pw, CP.pwa];
+      CP.vq = vq || ""; CP.aq = aq || ""; CP.pw = !!pw; CP.pwa = pwa !== false;
+      var P = cmpPairData();
+      CP.vq = keep[0]; CP.aq = keep[1]; CP.pw = keep[2]; CP.pwa = keep[3];
+      if (P.bad) { return { bad: true }; }
+      return { victims: P.vict.length, noag: P.noag.length, per: P.per.map(function (o) { return [o.tot, o.grp, o.ag, o.vic]; }) };
     },
     cmpAttrib: function (net, other) {
       var C = DATA.compare, j = C.nets.indexOf(net);
@@ -4069,22 +4352,29 @@
     var d = DATA.datasets[W.ds], f = whatifFactors(d);
     var rx = null;
     try { rx = $("w-q").value ? new RegExp($("w-q").value, "i") : null; } catch (e) { rx = null; }
-    var rows = [];
+    var rows = [], rmode = $("w-rows").value;
     W.res = {};
     d.nets.forEach(function (n) {
       if (rx && !rx.test(n.name)) { return; }
       var w = whatifNet(n, d, f);
       W.res[n.name] = w;
-      var best = null;
+      // a row per net (its slowest embedded sink) or per sink (input nets
+      // or every net)
+      var best = null, pick;
       w.sinks.forEach(function (s) { if (!best || s.T > best.T) { best = s; } });
-      var row = { net: n.name, arc: best ? best.arc : (w.power ? "power" : ""), sink: best ? best.sink : (w.power ? w.power.pin : ""),
-        T: best ? best.T : null, T2: best ? best.T2 : null,
-        R: best ? best.R : (w.power ? w.power.R : null), R2: best ? best.R2 : (w.power ? w.power.R2 : null),
-        C: w.C, C2: w.C2 };
-      row.dT = row.T ? 100 * (row.T2 - row.T) / row.T : null;
-      row.dR = row.R ? 100 * (row.R2 - row.R) / row.R : null;
-      row.dC = row.C ? 100 * (row.C2 - row.C) / row.C : null;
-      rows.push(row);
+      if (w.sinks.length > 1 && (rmode === "all" || (rmode === "input" && isInputNet(n)))) {
+        pick = w.sinks.slice().sort(function (p, q) { return q.T - p.T; });
+      } else { pick = [best]; }
+      pick.forEach(function (best) {
+        var row = { net: n.name, arc: best ? best.arc : (w.power ? "power" : ""), sink: best ? best.sink : (w.power ? w.power.pin : ""),
+          T: best ? best.T : null, T2: best ? best.T2 : null,
+          R: best ? best.R : (w.power ? w.power.R : null), R2: best ? best.R2 : (w.power ? w.power.R2 : null),
+          C: w.C, C2: w.C2, label: pick.length > 1 ? n.name + " " + (best ? best.sink : "") : n.name };
+        row.dT = row.T ? 100 * (row.T2 - row.T) / row.T : null;
+        row.dR = row.R ? 100 * (row.R2 - row.R) / row.R : null;
+        row.dC = row.C ? 100 * (row.C2 - row.C) / row.C : null;
+        rows.push(row);
+      });
     });
     var sig = rows.filter(function (r) { return r.dT !== null; });
     var dts = sig.map(function (r) { return r.dT; }).sort(function (a, b) { return a - b; });
@@ -4092,17 +4382,20 @@
     var slow = sig.slice().sort(function (a, b) { return b.dT - a.dT; })[0];
     var fast = sig.slice().sort(function (a, b) { return a.dT - b.dT; })[0];
     function sp(v) { return v === null || v === undefined ? "-" : (v >= 0 ? "+" : "") + v.toFixed(Math.abs(v) < 1 ? 3 : 2) + "%"; }
-    $("w-tiles").innerHTML = tile(String(sig.length), "signal nets") + tile(sp(med), "median delay change") +
-      (slow ? tile(sp(slow.dT), "largest: " + slow.net) : "") + (fast ? tile(sp(fast.dT), "smallest: " + fast.net) : "") +
-      tile(String(sig.filter(function (r) { return Math.abs(r.dT) >= 1; }).length), "nets changing >= 1%");
+    var what = rmode === "slowest" ? "nets" : "rows";
+    $("w-tiles").innerHTML = tile(String(sig.length), rmode === "slowest" ? "signal nets" : "rows (net and sink)") + tile(sp(med), "median delay change") +
+      (slow ? tile(sp(slow.dT), "largest: " + slow.label) : "") + (fast ? tile(sp(fast.dT), "smallest: " + fast.label) : "") +
+      tile(String(sig.filter(function (r) { return Math.abs(r.dT) >= 1; }).length), what + " changing >= 1%");
     var top = sig.filter(function (r) { return Math.abs(r.dT) > 1e-6; })
       .sort(function (a, b) { return Math.abs(b.dT) - Math.abs(a.dT); }).slice(0, 30);
     var red = isDark() ? "#eb6263" : "#ec4647", blue = cssv("--series-1");
     if (top.length) {
-      hbar("w-plot", top.map(function (r) { return r.net; }), top.map(function (r) { return r.dT; }), "% delay change",
+      // a note of an earlier run stays next to the plot otherwise
+      if ($("w-plot").querySelector("p.note")) { $("w-plot").innerHTML = ""; }
+      hbar("w-plot", top.map(function (r) { return r.label; }), top.map(function (r) { return r.dT; }), "% delay change",
         top.map(function (r) { return r.net + " " + r.arc + " -> " + r.sink + ": " + fmt(r.T, 4) + " -> " + fmt(r.T2, 4) + " ps (" + sp(r.dT) + ")"; }),
         top.map(function (r) { return r.dT >= 0 ? red : blue; }));
-    } else { $("w-plot").innerHTML = "<p class=\"note\">no change (all factors 0%)</p>"; }
+    } else { Plotly.purge($("w-plot")); $("w-plot").innerHTML = "<p class=\"note\">no change (all factors 0%)</p>"; }
     var keys = ["net", "arc", "sink", "T", "T2", "dT", "R", "R2", "dR", "C", "C2", "dC"];
     rows.sort(function (a, b) {
       var va = a[W.sortKey], vb = b[W.sortKey];
@@ -4221,6 +4514,8 @@
     }
     return d._snNets;
   }
+  // an input net: one arc 'in' (port to gates)
+  function isInputNet(n) { return (n.arcs || []).length === 1 && n.arcs[0].trans === "in"; }
   function slowestArcIdx(n) {
     var best = 0, bt = -1;
     (n.arcs || []).forEach(function (a, i) { var s = a.sinks[a.worst]; if (s && a.details.length && s.T > bt) { bt = s.T; best = i; } });
@@ -4263,6 +4558,9 @@
   function renderSens() {
     if (!SN.init) { initSens(); }
     var d = DATA.datasets[SN.ds], idx = $("s-idx").value, mode = $("s-mode").value, scope = $("s-scope").value, kf = $("s-knobs").value;
+    // alls: as all, but every embedded sink of an input net on its own
+    var each = scope === "alls";
+    if (each) { scope = "all"; }
     ["s-net", "s-arc", "s-sink"].forEach(function (id) { $(id).parentNode.style.display = scope === "net" ? "" : "none"; });
     var rows = [], title = "", sub = "", allNets = 0;
     function keep(r) { return kf === "all" || (kf === "group" ? r.kind === "group" : r.kind === "layer"); }
@@ -4277,17 +4575,21 @@
         tile(String(rows.length), "knobs");
       title = (mode === "el" ? "Elasticity" : "Change at +/- sigma") + " of " + SIDX[idx][0] + ": " + n.name + (idx === "C" ? "" : " " + a.trans + " -> " + (dp ? dp.name : "-"));
     } else {
-      var agg = {}, order = [];
+      var agg = {}, order = [], nIn = 0;
       snNets().forEach(function (n) {
-        var ai = slowestArcIdx(n), a2 = n.arcs[ai], dp2 = a2 && a2.details[0];
-        var rs = sensOne(d, n, a2, dp2, idx).rows.filter(keep);
-        if (!rs.length) { return; }
-        allNets++;
-        rs.forEach(function (r, i) {
-          var k = knobLabel(r);
-          if (!agg[k]) { agg[k] = { knob: r.knob, kind: r.kind, what: r.what, sigma: r.sigma, es: [], top: 0, members: r.members }; order.push(k); }
-          agg[k].es.push(r.e);
-          if (i === 0) { agg[k].top++; }
+        var ai = slowestArcIdx(n), a2 = n.arcs[ai];
+        var dps = a2 ? (each && isInputNet(n) ? a2.details : a2.details.slice(0, 1)) : [];
+        if (dps.length > 1) { nIn++; }
+        dps.forEach(function (dp2) {
+          var rs = sensOne(d, n, a2, dp2, idx).rows.filter(keep);
+          if (!rs.length) { return; }
+          allNets++;
+          rs.forEach(function (r, i) {
+            var k = knobLabel(r);
+            if (!agg[k]) { agg[k] = { knob: r.knob, kind: r.kind, what: r.what, sigma: r.sigma, es: [], top: 0, members: r.members }; order.push(k); }
+            agg[k].es.push(r.e);
+            if (i === 0) { agg[k].top++; }
+          });
         });
       });
       rows = order.map(function (k) {
@@ -4297,10 +4599,12 @@
           lin: 100 * med * g.sigma, linmax: 100 * mx * g.sigma, exact: null, members: g.members };
       });
       rows.sort(function (p, q) { return Math.abs(q.lin) - Math.abs(p.lin); });
-      $("s-tiles").innerHTML = tile(String(allNets), "nets (slowest sink of the slowest arc)") +
+      $("s-tiles").innerHTML = tile(String(allNets), each ? "entries: the slowest sink of every net, every sink of " + nIn + " input nets" :
+        "nets (slowest sink of the slowest arc)") +
         (rows[0] ? tile(knobLabel(rows[0]), "largest median at +/- sigma") : "") +
         (rows.length ? tile(knobLabel(rows.slice().sort(function (p, q) { return q.top - p.top; })[0]), "most often the largest") : "");
-      title = (mode === "el" ? "Elasticity" : "Change at +/- sigma") + " of " + SIDX[idx][0] + ": median and largest over " + allNets + " nets";
+      title = (mode === "el" ? "Elasticity" : "Change at +/- sigma") + " of " + SIDX[idx][0] + ": median and largest over " + allNets +
+        (each ? " entries (input nets: every sink)" : " nets");
     }
     sub = mode === "el" ? "% change of " + SIDX[idx][0] + " for +1% of the R or C of the layer (merged layers as one, cap groups: C of their layer pairs). " :
       "Linear change for -sigma / +sigma of process_sigma (per layer or group; defaults r " + fmt(sigmaOf("", "r"), 3) + ", c " + fmt(sigmaOf("", "c"), 3) + "). ";
@@ -4363,7 +4667,7 @@
       if (!r || idx === "C" && r.what === "R") { return; }
       if (!W.init) { initWhatif(); }
       W.ds = SN.ds; $("w-ds").value = SN.ds;
-      W.flash = { k: wkey(r.knob), kind: r.kind === "group" ? "g" : r.what === "R" ? "r" : "c" };
+      W.flash = { k: wkey(r.knob), kind: r.kind === "group" ? "cc" : r.what === "R" ? "r" : "c" };
       showTab("twhat");
     });
   }
@@ -4607,7 +4911,8 @@
   // aggregate, tables, attribution) with the merged layers and cap groups
   // of every dataset as set on the Groups tab.
   var CP = { init: false, base: 0, scope: "all", net: -1, sel: "slowest", how: "auto", norm: "abs", rows: 0, vs: -1, vsec: "",
-    pieBy: "layer", capBy: "layer", ch: { cap: false, res: false, del: true }, knob: "key", sy: "el", wi: cmpWiNew(), relch: false, open: {} };
+    pieBy: "layer", capBy: "layer", ch: { cap: false, res: false, del: true }, knob: "key", sy: "el", wi: cmpWiNew(), relch: false, open: {},
+    vq: "", aq: "", pw: false, pwa: true, sink: "" };
   var CMP_TABLES = [["delay", "Delay", "ps"], ["cap", "Capacitance", "fF"], ["res", "Resistance", ""],
     ["tdel", "Delay by layer (split of the Elmore delay)", "ps"],
     ["sens", "Sensitivity (elasticity of the Elmore delay: % per +1%)", ""], ["net", "Net size", ""]];
@@ -4638,11 +4943,27 @@
   CRows.prototype.get = function (t, s, k) { var e = this.v[JSON.stringify([t, s, k])]; return e ? e[1] : null; };
   // the arc of a record: the base's slowest transition (ref), else the
   // slowest (ties: the first transition by name), or the transition sel
-  function cmpPick(rec, sel, ref) {
+  // the arc of a record (cmpPick0); one net with a chosen sink (input
+  // nets, CP.sink): that sink's values and split instead (rec arc ks)
+  function cmpPick(rec, sel, ref) { return cmpSinkOf(cmpPick0(rec, sel, ref)); }
+  function cmpSinkOf(a) {
+    if (!a || !CP.sink || CP.scope !== "net" || !a.ks) { return a; }
+    for (var q = 0; q < a.ks.length; q++) {
+      if (a.ks[q].s === CP.sink) {
+        var k = a.ks[q], o = {};
+        Object.keys(a).forEach(function (x) { o[x] = a[x]; });
+        o.T = k.T; o.d2m = k.d2m; o.reff = k.reff; o.R = k.R; o.M = k.M; o.s = k.s;
+        delete o.w;
+        return o;
+      }
+    }
+    return a;
+  }
+  function cmpPick0(rec, sel, ref) {
     if (!rec) { return null; }
     var arcs = rec.a || [], i;
     if (sel === "slowest" && ref && ref !== rec) {
-      var b = cmpPick(ref, sel, null);
+      var b = cmpPick0(ref, sel, null);
       if (b) { for (i = 0; i < arcs.length; i++) { if (arcs[i].t === b.t) { return arcs[i]; } } }
     }
     if (sel === "slowest") {
@@ -4756,15 +5077,18 @@
     });
     return out;
   }
+  // the nets found in every netlist: signal nets, with CP.pw also the
+  // power nets (records flagged pw)
   function cmpMatched() {
-    var C = DATA.compare;
-    if (!C._matched) {
-      C._matched = C.nets.map(function (c, j) { return j; }).filter(function (j) {
-        return C.recs.every(function (r) { return r[j]; });
+    var C = DATA.compare, k = CP.pw ? "_matchedPw" : "_matched";
+    if (!C[k]) {
+      C[k] = C.nets.map(function (c, j) { return j; }).filter(function (j) {
+        return C.recs.every(function (r) { return r[j]; }) && (CP.pw || !C.recs.some(function (r) { return r[j].pw; }));
       });
     }
-    return C._matched;
+    return C[k];
   }
+  function cmpIsPower(j) { return DATA.compare.recs.some(function (r) { return r[j] && r[j].pw; }); }
   // rows per dataset: scope "net" (index j of DATA.compare.nets) or "all"
   function cmpPer(scope, j, sel, how, base) {
     var C = DATA.compare, n = C.labels.length, R = C.recs, per = [];
@@ -4929,8 +5253,19 @@
     opt($("cm-arc"), [["slowest", "slowest (the base's)"]].concat(Object.keys(tr).sort().map(function (t) { return [t, t]; })), "slowest");
     $("cm-base").addEventListener("change", function () { CP.base = +this.value; CP.vs = -1; fillCmpNets(); renderCompare(); });
     $("cm-scope").addEventListener("change", function () { CP.scope = this.value; renderCompare(); });
-    $("cm-net").addEventListener("change", function () { CP.net = +this.value; CP.scope = "net"; $("cm-scope").value = "net"; renderCompare(); });
-    $("cm-arc").addEventListener("change", function () { CP.sel = this.value; fillCmpNets(); renderCompare(); });
+    $("cm-pw").addEventListener("change", function () { CP.pw = this.checked; fillCmpNets(); renderCompare(); });
+    $("cm-pwa").addEventListener("change", function () { CP.pwa = this.checked; renderCompare(); });
+    ["cm-vq", "cm-aq"].forEach(function (id) {
+      var t = null;
+      $(id).addEventListener("input", function () {
+        var el = this;
+        clearTimeout(t);
+        t = setTimeout(function () { CP[id === "cm-vq" ? "vq" : "aq"] = el.value; renderCompare(); }, 250);
+      });
+    });
+    $("cm-net").addEventListener("change", function () { CP.net = +this.value; CP.scope = "net"; CP.sink = ""; $("cm-scope").value = "net"; renderCompare(); });
+    $("cm-arc").addEventListener("change", function () { CP.sel = this.value; CP.sink = ""; fillCmpNets(); renderCompare(); });
+    $("cm-sink").addEventListener("change", function () { CP.sink = this.value; renderCompare(); });
     $("cm-norm").addEventListener("change", function () { CP.norm = this.value; renderCompare(); });
     fillCmpNets();
     CP.init = true;
@@ -4951,8 +5286,10 @@
     m.forEach(function (j) { inM[j] = 1; });
     var list = m.map(function (j) { return [j, cmpNetChange(j)]; });
     list.sort(function (x, y) { return Math.abs(y[1] || 0) - Math.abs(x[1] || 0); });
-    var items = list.map(function (x) { return [x[0], C.nets[x[0]] + "  [" + (x[1] === null ? "-" : fmtRel(x[1]) + "%") + "]"]; });
-    C.nets.forEach(function (c, j) { if (!inM[j]) { items.push([j, c + "  (not in every netlist)"]); } });
+    var items = list.map(function (x) {
+      return [x[0], C.nets[x[0]] + (cmpIsPower(x[0]) ? "  [power]" : "  [" + (x[1] === null ? "-" : fmtRel(x[1]) + "%") + "]")];
+    });
+    C.nets.forEach(function (c, j) { if (!inM[j] && (CP.pw || !cmpIsPower(j))) { items.push([j, c + "  (not in every netlist)"]); } });
     if (CP.net < 0 && items.length) { CP.net = +items[0][0]; }
     opt($("cm-net"), items, CP.net);
   }
@@ -4964,7 +5301,7 @@
     ["median", "median"], ["max", "max"]];
   var CMP_KNOBS = [["key", "Ccoupling of coupling groups"], ["layer", "Ctotal of layers (half rule)"], ["gnd", "Cground of layers"], ["r", "R of layers"]];
   var CMP_KNOB_OF = { key: "Ccoupling of ", layer: "Ctotal of ", gnd: "Cground of ", r: "R of " };
-  function cmpWiNew() { return { key: {}, layer: {}, gnd: {}, r: {}, allR: 1, allC: 1, to: -1 }; }
+  function cmpWiNew() { return { key: {}, layer: {}, gnd: {}, r: {}, allR: 1, allC: 1, allCc: 1, allCg: 1, to: -1 }; }
   function cmpSelHtml(id, items, v) {
     return "<select id=\"" + id + "\">" + items.map(function (it) {
       return "<option value=\"" + esc(it[0]) + "\"" + (String(it[0]) === String(v) ? " selected" : "") + ">" + esc(it[1]) + "</option>";
@@ -4990,6 +5327,13 @@
     if (CP.vs < 0 || CP.vs === base) { CP.vs = others[0]; }
     var scope = CP.scope, j = CP.net;
     if (scope === "net" && j < 0) { scope = "all"; }
+    var pair = scope === "pair";
+    $("cm-net-l").style.display = pair ? "none" : "";
+    $("cm-arc-l").style.display = pair ? "none" : "";
+    $("cm-norm-l").style.display = pair ? "none" : "";
+    ["cm-vq-l", "cm-aq-l", "cm-pwa-l"].forEach(function (id) { $(id).style.display = pair ? "" : "none"; });
+    if (pair) { $("cm-sink-l").style.display = "none"; cmpPairRender(base, others, order); return; }
+    cmpFillSinks(scope, j, base);
     var TB = cmpTables(scope, j, CP.sel, CP.how, base);
     var V = { C: C, base: base, others: others, order: order, scope: scope, j: j, TB: TB,
       rows: cmpNormalize(TB.rows, TB.per, CP.norm) };
@@ -5054,6 +5398,114 @@
       });
       if (el.open) { el.dataset.done = "1"; cmpDetail(V, k); }
     });
+  }
+  // the sink select of one net: input arcs (ks) list every kept gate
+  function cmpFillSinks(scope, j, base) {
+    var C = DATA.compare, a = scope === "net" && j >= 0 ? cmpPick0(C.recs[base][j], CP.sel, null) : null;
+    if (!a || !a.ks || a.ks.length < 2) { CP.sink = ""; $("cm-sink-l").style.display = "none"; return; }
+    var items = [["", "slowest of the base (" + a.s + ")"]].concat(a.ks.map(function (k) {
+      var every = C.recs.every(function (rr) {
+        var b = cmpPick0(rr[j], CP.sel, C.recs[base][j]);
+        return b && (b.ks || []).some(function (x) { return x.s === k.s; });
+      });
+      return [k.s, k.s + "  (" + fmt(k.T, 4) + " ps)" + (every ? "" : "  not in every netlist")];
+    }));
+    if (!items.some(function (x) { return x[0] === CP.sink; })) { CP.sink = ""; }
+    opt($("cm-sink"), items, CP.sink);
+    $("cm-sink-l").style.display = "";
+  }
+  // ---- Ccoupling between chosen nets (scope "pair")
+  // Victims: the nets found in every netlist (power nets with "power nets
+  // as nets") whose common name matches the victim regex; their capacitors
+  // to the aggressor nets (common names) matching the aggressor regex,
+  // from the records' per-aggressor data (rec.ag: [aggressor, pair code,
+  // C fF], no Miller factor).  A capacitor between two victims that are
+  // also aggressors is seen from both of them: half from each, so it
+  // counts once.  Per netlist: total, by coupling group (its own groups),
+  // by aggressor net and by victim net.
+  function cmpRx(t) { try { return t ? new RegExp(t, "i") : null; } catch (e) { return undefined; } }
+  function cmpPairData() {
+    var C = DATA.compare, vq = cmpRx(CP.vq), aq = cmpRx(CP.aq);
+    if (vq === undefined || aq === undefined) { return { bad: true }; }
+    var vict = cmpMatched().filter(function (j) { return !vq || vq.test(C.nets[j]); });
+    var vset = {};
+    vict.forEach(function (j) { vset[C.nets[j]] = j; });
+    var noag = vict.filter(function (j) { return C.recs.some(function (r) { return !r[j].ag; }); });
+    var aggrs = {}, apw = {};
+    C.anames.forEach(function (a, k) { if (C.apower[k]) { apw[a] = 1; } });
+    function counted(an) { return (!aq || aq.test(an)) && (CP.pwa || !apw[an]); }
+    var per = C.labels.map(function (l, i) {
+      var G = grp(DATA.datasets[i]), o = { tot: 0, grp: {}, ag: {}, vic: {} };
+      vict.forEach(function (j) {
+        var r = C.recs[i][j];
+        (r.ag || []).forEach(function (e) {
+          var an = C.anames[e[0]];
+          if (!counted(an)) { return; }
+          // both directions counted: half from each side
+          var vj = vset[an];
+          var w = vj !== undefined && C.recs[i][vj].ag && counted(C.nets[j]) ? 0.5 : 1;
+          var v = e[2] * w;
+          var g = pairLabel(G, e[1]);
+          o.tot += v;
+          o.grp[g] = (o.grp[g] || 0) + v;
+          o.ag[an] = (o.ag[an] || 0) + v;
+          o.vic[C.nets[j]] = (o.vic[C.nets[j]] || 0) + v;
+          aggrs[an] = 1;
+        });
+      });
+      return o;
+    });
+    return { vict: vict, noag: noag, per: per, naggr: Object.keys(aggrs).length };
+  }
+  function cmpPairRender(base, others, order) {
+    var C = DATA.compare, P = cmpPairData(), n = C.labels.length;
+    var V = { C: C, base: base, others: others, order: order, scope: "pair" };
+    if (P.bad) {
+      $("cm-tiles").innerHTML = "";
+      $("cm-body").innerHTML = "<p class=\"note\">The victim or aggressor regex is not valid.</p>";
+      return;
+    }
+    function vals(f) { var out = []; for (var i = 0; i < n; i++) { out.push(f(P.per[i])); } return out; }
+    function top(key, k) {
+      var keys = {};
+      P.per.forEach(function (o) { Object.keys(o[key]).forEach(function (x) { keys[x] = 1; }); });
+      var ks = Object.keys(keys);
+      ks.sort(function (a, b) { return (P.per[base][key][b] || 0) - (P.per[base][key][a] || 0) || a.localeCompare(b); });
+      return ks.slice(0, k);
+    }
+    var rows = [["pair", "", "Ccoupling between the nets", "ext", vals(function (o) { return o.tot; }), "fF"]];
+    var groups = top("grp", 60), ag = top("ag", 30), vic = top("vic", 30);
+    groups.forEach(function (g) { rows.push(["pair", "by coupling group (fF)", g, "ext", vals(function (o) { return o.grp[g] === undefined ? null : o.grp[g]; }), "fF"]); });
+    ag.forEach(function (a) { rows.push(["pair", "by aggressor net (fF)", a, "ext", vals(function (o) { return o.ag[a] === undefined ? null : o.ag[a]; }), "fF"]); });
+    vic.forEach(function (a) { rows.push(["pair", "by victim net (fF)", a, "ext", vals(function (o) { return o.vic[a] === undefined ? null : o.vic[a]; }), "fF"]); });
+    var h = tile(P.vict.length + " victim nets", "to " + P.naggr + " aggressor nets" +
+      (CP.pwa ? " (power nets counted)" : " (power nets left out)"));
+    order.forEach(function (i) {
+      var t = P.per[i].tot, b = P.per[base].tot;
+      h += "<div class=\"tile\"><div class=\"v\"><i class=\"dot\" style=\"background:" + cmpCol(i) + "\"></i>" + esc(C.labels[i]) +
+        (i === base ? " <small>base</small>" : " <small>vs " + esc(C.labels[base]) + "</small>") + "</div><div class=\"k\">" +
+        esc(i === base ? "Ccoupling " + fmt(t, 4) + " fF" : "Ccoupling " + fmtRel(cmpRel(b, t)) + "%") + "</div></div>";
+    });
+    $("cm-tiles").innerHTML = h;
+    var sub = "Counted: the capacitors of the victim nets (" + (CP.vq ? "regex " + CP.vq : "every net") + ", " +
+      (CP.pw ? "signal and power nets" : "signal nets") + " found in every netlist) to the aggressor nets (" +
+      (CP.aq ? "regex " + CP.aq : "every net") + (CP.pwa ? ", power nets included" : ", power nets left out") +
+      "), without the Miller factor.  A capacitor between two nets that are both victims counts once (half from each side).  " +
+      "Coupling group: the cap group of the layer pair in that netlist, else the pair.";
+    if (P.noag.length) {
+      sub += "  " + P.noag.length + " victim nets have no per-aggressor data (past compare_detail_nets) and are left out: " +
+        P.noag.slice(0, 5).map(function (j) { return C.nets[j]; }).join(", ") + (P.noag.length > 5 ? " ..." : "") + ".";
+    }
+    $("cm-body").innerHTML = "<div class=\"card\"><div class=\"ctitle\">Ccoupling: chosen nets to chosen nets " + qm("compare") + "</div>" +
+      "<div class=\"csub\">" + esc(sub) + "</div>" + cmpLegend(V) + "<div id=\"cm-pair-plot\" class=\"plot\"></div>" +
+      "<div class=\"tblwrap free\">" + (P.per[base].tot || rows.length > 1 ? cmpTableHtml(rows, base, others) : "<p class=\"note\">no capacitor between these nets</p>") +
+      "</div></div>";
+    var cats = groups.slice(0, 12);
+    if (cats.length) {
+      cmpBars("cm-pair-plot", V, cats, cats.map(function (g) {
+        var o = {}; order.forEach(function (i) { o[i] = P.per[i].grp[g] || 0; }); return o;
+      }), "Ccoupling (fF)", "fF", 300);
+    } else { $("cm-pair-plot").style.display = "none"; }
   }
   // one tile per netlist: the base with its values, the others relative
   function cmpTiles(V) {
@@ -5150,7 +5602,10 @@
   }
   function cmpCapSub(V) {
     var byNet = CP.capBy === "net" && V.scope === "all";
-    return (V.scope === "all" ? "Sum over the nets.  " : "") + (byNet ? "Ctotal by net: the largest nets of the base.  " :
+    return (V.scope === "all" ? "Sum over the " + (CP.pw ? "signal and power nets (power nets as nets: a capacitor between " +
+      "a signal and a power net is in both).  " : "signal nets (power nets as nets: off).  ") : "") +
+      "Ctotal = Cground + Ccoupling to signal nets + Ccoupling to power nets (VDD, VSS ...).  " +
+      (byNet ? "Ctotal by net: the largest nets of the base.  " :
       "Ctotal by layer: merged layers (layer groups), a capacitor between two layers half to each.  ") +
       "Ccoupling: the capacitors to other nets (signal and power), by coupling group (cap groups; a layer pair in no group stays a pair).  " +
       "The largest of the base first, the rest summed in other.";
@@ -5315,7 +5770,7 @@
     if (w.to >= 0 && w.to !== i) { return 1; }
     var f = function (o, k) { var v = o["#" + k]; return v === undefined ? 1 : v; };
     var fl = p[3] ? 0.5 * (f(w.layer, p[2]) + f(w.layer, p[3])) : f(w.layer, p[2]);
-    return f(w.r, p[0]) * w.allR * (p[4] ? f(w.gnd, p[2]) : f(w.key, p[1])) * fl * w.allC;
+    return f(w.r, p[0]) * w.allR * (p[4] ? f(w.gnd, p[2]) * w.allCg : f(w.key, p[1]) * w.allCc) * fl * w.allC;
   }
   function cmpWiT(S, i) {
     var t = S.T;
@@ -5361,13 +5816,15 @@
       "<div class=\"ctl\"><label>What-if for " + cmpSelHtml("cm-wi-to", [[-1, "every netlist"]].concat(V.order.map(function (i) { return [i, "only " + C.labels[i]]; })), w.to) +
       "</label><label>all R % <input type=\"number\" class=\"num\" id=\"cm-wi-ar\" step=\"1\" min=\"-100\" value=\"" + pctOf(w.allR) + "\"></label>" +
       "<label>all C % <input type=\"number\" class=\"num\" id=\"cm-wi-ac\" step=\"1\" min=\"-100\" value=\"" + pctOf(w.allC) + "\"></label>" +
+      "<label>all Ccoupling % <input type=\"number\" class=\"num\" id=\"cm-wi-acc\" step=\"1\" min=\"-100\" value=\"" + pctOf(w.allCc) + "\"></label>" +
+      "<label>all Cground % <input type=\"number\" class=\"num\" id=\"cm-wi-acg\" step=\"1\" min=\"-100\" value=\"" + pctOf(w.allCg) + "\"></label>" +
       "<button class=\"mini\" id=\"cm-wi-reset\">reset</button></div>" +
       "<div id=\"cm-wi-in\" class=\"tblwrap\" style=\"max-height:250px\"></div>" +
       "<div><div class=\"ghead sp\">Result</div><div id=\"cm-wi-res\" class=\"tblwrap\"></div></div><div class=\"hint\" id=\"cm-wi-act\"></div></div></div>";
     $("cm-knob").addEventListener("change", function () { CP.knob = this.value; cmpSensChart(V); cmpWiInputs(V); });
     $("cm-sy").addEventListener("change", function () { CP.sy = this.value; cmpSensChart(V); });
     $("cm-wi-to").addEventListener("change", function () { CP.wi.to = +this.value; cmpWiChanged(V); });
-    [["cm-wi-ar", "allR"], ["cm-wi-ac", "allC"]].forEach(function (x) {
+    [["cm-wi-ar", "allR"], ["cm-wi-ac", "allC"], ["cm-wi-acc", "allCc"], ["cm-wi-acg", "allCg"]].forEach(function (x) {
       $(x[0]).addEventListener("input", function () {
         var f = facOf(this.value);
         this.classList.toggle("bad", f === null);
@@ -6274,6 +6731,8 @@
   try {
     if (SOLO) { $("side").classList.add("hidden"); $("side-toggle").innerHTML = "&raquo;"; }
     initThree();
+    setupQuality();
+    setupLegend();
     if (SOLO) { controls.addEventListener("change", camSend); }
     useStructure();
     buildRegionUI();

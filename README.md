@@ -340,6 +340,21 @@ pin_map = ['X(\w+)  \1']   # the same for instance:pin of the sinks
   same cap group names in every netlist's settings.
 * **Same arc**: the arc and the sink of the base's slowest sink are used
   in every netlist ("Elmore delay, own slowest sink" is each one's own).
+* **Input nets** (arc "in", port to the gates): the Sink box of one net
+  picks any gate instead of the slowest; every gate has its own T, Reff
+  and delay split (`input_sinks` per net, default 64).
+* **Power nets** (VDD, VSS ...) are not victims: their capacitance is the
+  coupling of the signal nets to them, which is in the signal nets'
+  Ctotal and Ccoupling (the row "Ccoupling to power nets").  "power nets
+  as nets" lists them in the net box (own Ctotal / Cground / coupling, no
+  delay).
+* **Ccoupling: chosen nets to chosen nets** (Scope): victim and aggressor
+  nets as regular expressions (empty: all), the coupling of every victim
+  to every aggressor summed, by coupling group, by aggressor and by
+  victim, for every netlist.  A capacitor between two nets that are both
+  victims and aggressors counts half from each side (once in all);
+  "power nets as aggressors" off leaves the coupling to power nets out.
+  Capacitance without the Miller factor.
 * **Structure file**: optional per netlist (`structure =`, or the .cap
   file next to the netlist); each netlist is drawn in 3D with its own
   structure (a file used by several netlists is embedded once).  Without
@@ -609,8 +624,32 @@ note).
 
 ## The 3D view
 
-The side panel has collapsible sections; each header shows its current
+The side panel has collapsible sections, all closed when the page opens
+("open all" / "close all" above them); each header shows its current
 state.
+
+**Without a GPU** (a server: WebGL runs on the CPU, e.g. SwiftShader or
+llvmpipe) the 3D view is slow, the rest of the page is not.  Rendering
+speed (side panel):
+
+* quality `auto` (default: `full` with a GPU, `low` without), `full`
+  (screen resolution, antialiasing), `fast` (1 pixel per CSS pixel, no
+  antialiasing), `low` (half), `lowest` (a quarter: 16 times fewer pixels
+  than full on a 2x screen);
+* "lower resolution while turning or zooming" (on without a GPU): a
+  quarter while the mouse moves the view, back after 250 ms;
+* hover `on`, `when the mouse stops` (250 ms) or `off` (click still
+  works).
+
+The choice is kept in the browser (localStorage) and passed to the two
+views side by side; `#q=low&qm=1&qh=still` in the URL sets it too.  The
+page draws only on a change (no continuous loop).
+
+**Legend** (top left): `-` / `+` size, fold (header only), `x` hides it
+(the button "legend" brings it back), drag the header to move it, double
+click resets.  The View section has the same switches and the size; the
+two views side by side have their own setting ("legends" in their bar,
+smaller by default).
 
 | section | what it does |
 |---|---|
@@ -731,20 +770,28 @@ density, a device line for its stage, share and charge.
   type), value (delay cost or capacitance), and normalisation (% of the
   row, of the column, of the total, or absolute), ground optional, with
   the largest couplings as a table; victim and aggressor nets can be
-  filtered by name.
+  filtered by name.  "power nets as aggressors" (on) counts the
+  capacitors to VDD / VSS ..., which are part of every signal net's
+  Ctotal and Ccoupling; "power nets as victims" adds their rows (no delay
+  cost).  The text above the matrix says what is counted.
 * Net report and coupling: pie charts (or two rings: merged layers /
   groups inside, their layers / pairs outside) of the total capacitance
   by layer and of the capacitance by layer pair or cap group; the
   coupling matrix also has the dimension "layer pair / cap group".
-* What-if: a change in % for the resistance and the capacitance of every
-  layer, merged layer and cap group (plus all-R / all-C); the page
-  recomputes at once the Elmore delay, Reff and Ctot of every embedded
-  net and sink, with the change per net as a chart and a sortable table.
+* What-if: a change in % per layer or merged layer for R, Ctotal and
+  Cground, per coupling group (cap group, else layer pair) for
+  Ccoupling, plus all R / all C / all Ccoupling / all Cground (the knobs
+  of the Compare tab's sensitivity); the page recomputes at once the
+  Elmore delay, Reff and Ctot of every embedded net and sink, with the
+  change per net as a chart and a sortable table.  Rows: the slowest
+  sink of every net, or every sink of the input nets, or every embedded
+  sink.  The el. column and the tooltips give each knob's elasticity.
 * Sensitivity: the elasticity (or the change at +/- sigma) of the Elmore
   delay, Reff or Ctot to the R and C of every layer, merged layer and cap
   group, as bars, for one sink of a net or over all nets (median and
-  largest, at the slowest sink of each net).  Click a bar for the What-if
-  of that knob.
+  largest, at the slowest sink of each net; or "input nets: every sink on
+  its own", since the gates of an input net belong to different cells).
+  Click a bar for the What-if of that knob.
 * Groups: the editors of the four tables above, the result (members,
   pairs of every group with their capacitance, pairs in no group) and the
   check messages.
@@ -765,7 +812,16 @@ turns them into a real netlist:
 ```
 bin/netlist_viewer scale design.sp -w whatif_scaling.yaml -s design.struct -o scaled --verify
 bin/netlist_viewer scale design.sp --r M2=0.7 --r VIA1=1.5 --c M2=1.3 --g cf=1.2 -o scaled
+bin/netlist_viewer scale design.sp --cg poly=0.8 --cc cf=1.4 --cc "M1 <-> M2=1.2" -o scaled
 ```
+
+The file keys (and options): `r` (`--r`) R per layer or merged layer,
+`c` (`--c`) Ctotal per layer, `cg` (`--cg`) Cground per layer (its
+capacitors to ground), `cc` (`--cc`) Ccoupling per coupling group (a cap
+group name, else the pair `A <-> B` of merged layer names), `g` (`--g`)
+every capacitor of a cap group, and `all_r`, `all_c`, `all_cc`, `all_cg`.
+They multiply: `c: {M1: 1.1}` and `cg: {M1: 1.1}` make the ground
+capacitors of M1 1.21 x.  A key that matches nothing is reported.
 
 `scale` writes `scaled/design_scaled.sp` (and the .pos) in the same format
 as the input: only the values of the R and C lines change (DSPF: also the
@@ -792,7 +848,10 @@ p alone (own layer, other layer or ground).  The factors:
 sR[r] = r[class] x r[merged layer of the class] x all_r
 sC[p] = c[own layer]                          (other end ground or no layer)
       = (c[own layer] + c[other layer]) / 2   (two layers)
-        x g[cap group of the pair] x all_c,   c[layer] = c[name] x c[merged name]
+        x g[cap group of the pair]
+        x cg[own layer] x all_cg              (capacitor to ground)
+        x cc[coupling group of p] x all_cc    (else)
+        x all_c,                     c[layer] = c[name] x c[merged name]
 T' = T + sum (sR[r] sC[p] - 1) M[r, p]
 Reff' = Reff + sum (sR[r] - 1) Reff[r]     Ctot' = Ctot + sum (sC[p] - 1) Ctot[p]
 ```
@@ -1078,6 +1137,11 @@ time limit, cache), an LSF runner against a stand-in bsub / bjobs / bkill
 (submit, collect, adopt queued jobs, run limit), Elmore of all R = all C
 = T, groups = the sum of their parts, and the Simulation tab and the
 What-if card in a browser (skipped without node and playwright).
+`tests/test_page.py` (also skipped without node and playwright) checks
+the page in a browser: the What-if factor of every layer pair against
+`groups.py` (the scale command), the Compare scope "chosen nets to chosen
+nets" and the power nets switches against the records, the input nets
+sink by sink, and the 3D panel, legend and rendering speed.
 
 ## Licenses of embedded libraries
 

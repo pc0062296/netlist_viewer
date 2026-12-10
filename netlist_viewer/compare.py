@@ -58,10 +58,11 @@ from collections import OrderedDict
 import numpy as np
 
 from .analysis import cap_pairs
-from .rcnet import CAP_SELF
+from .rcnet import CAP_GND, CAP_POW, CAP_SELF
 
 PS, FF = 1e12, 1e15
 MAX_SINKS = 100
+MAX_AGGR = 4000          # (aggressor, layer pair) entries kept per net
 
 # (metrics key, row label, kind): ext rows add up over nets, int rows are
 # averaged
@@ -172,9 +173,11 @@ def net_record(run, nr, cfg, detail, pin=None, prefer=None):
     um, count]]; m (NET_ROWS); a: per arc the slowest sink: T, d2m, reff,
     load, ns (sinks), s (sink), R [[class, Reff part]], M [[class, pair
     code, ps]] (detail only, else None), sk [[sink, T ps, Reff]], w [own
-    slowest sink, T ps] when the sink s is another one.  prefer: transition
-    -> sink name of the base; that sink is taken where it is one of the
-    kept sinks (max_sinks), so that every netlist splits the same arc."""
+    slowest sink, T ps] when the sink s is another one; ks (input arcs
+    'in', detail only): every kept sink {s, T, d2m, reff, R, M}.
+    prefer: transition -> sink name of the base; that sink is taken where
+    it is one of the kept sinks (max_sinks), so that every netlist splits
+    the same arc."""
     ng = nr.graph
     rc = run["rc"]
     L = len(run["layers"].names)
@@ -227,6 +230,27 @@ def net_record(run, nr, cfg, detail, pin=None, prefer=None):
                       for ri, gi in zip(r, g)]
         else:
             e["M"] = None
+        # input nets: every kept gate with its own split (the page can
+        # compare any of them instead of the slowest)
+        if detail and a.trans == "in" and hasattr(a, "pairs"):
+            ks = []
+            for j in a.detail_order:
+                dj = a.details.get(j)
+                Mj = getattr(dj, "M", None) if dj is not None else None
+                if Mj is None or a.open[j]:
+                    continue
+                r, g = np.nonzero(Mj)
+                cj = a.cls_reff.get(j)
+                ks.append({"s": pin(a.sink_names[j]), "T": _num(a.T[j] * PS),
+                           "d2m": _num(a.d2m[j] * PS),
+                           "reff": _num(a.reff[j]),
+                           "R": [] if cj is None else
+                           [[int(c), _num(v)] for c, v in enumerate(cj)
+                            if v != 0],
+                           "M": [[int(ri), int(a.pairs[gi]),
+                                  _num(Mj[ri, gi] * PS, 7)]
+                                 for ri, gi in zip(r, g)]})
+            e["ks"] = ks
         order = np.argsort(-np.nan_to_num(a.T, nan=-1.0))
         sk = []
         for j in order:
@@ -242,6 +266,40 @@ def net_record(run, nr, cfg, detail, pin=None, prefer=None):
         arcs.append(e)
     rec["a"] = arcs
     return rec
+
+
+def aggr_pairs(ng, nl, L, nf, anames, aidx, apw):
+    """[[aggressor, pair code, C fF]] of a net: its capacitors to other
+    nets (signal or power) by aggressor net and layer pair (codes of
+    cap_pairs), without the Miller factor, the largest MAX_AGGR.  The
+    aggressor is an index of anames (common names after the net rules
+    nf), new names are added; apw[index]: a power net."""
+    m = (ng.cap_kind != CAP_SELF) & (ng.cap_kind != CAP_GND) & \
+        (ng.cap_aggr >= 0)
+    if not m.any():
+        return []
+    B = (L + 2) * (L + 2)
+    key = ng.cap_aggr[m].astype(np.int64) * B + cap_pairs(ng, L)[m]
+    u, inv = np.unique(key, return_inverse=True)
+    cv = np.bincount(inv, weights=ng.cap_val[m], minlength=len(u))
+    pw = np.bincount(inv, weights=(ng.cap_kind[m] == CAP_POW),
+                     minlength=len(u)) > 0
+    order = np.argsort(-cv)[:MAX_AGGR]
+    out = []
+    for q in order:
+        if cv[q] == 0:
+            continue
+        a, code = divmod(int(u[q]), B)
+        nm = nl.nets[a]
+        c = nf(nm) if nf else nm
+        i = aidx.get(c)
+        if i is None:
+            i = aidx[c] = len(anames)
+            anames.append(c)
+            apw.append(False)
+        apw[i] = apw[i] or bool(pw[q])
+        out.append([i, int(code), _num(cv[q] * FF, 6)])
+    return out
 
 
 def pick_arc(rec, sel="slowest", ref=None):
@@ -514,7 +572,7 @@ def match(runs, maps):
         d = OrderedDict()
         seen = {}
         for nr in run["results"]:
-            if not nr.metrics:
+            if not nr.metrics and not nr.graph.is_power:
                 continue
             c = nf(nr.name) if nf else nr.name
             if c in d:
@@ -546,10 +604,16 @@ def build(runs, labels, base, mode, cfgs, net_maps, pin_maps,
     rest = [c for c in allnames if c not in per[base]]
     rest.sort(key=lambda c: -tmax(c))
     names = inb + rest
-    matched = [c for c in names if all(c in p for p in per)]
+    # power nets (power_nets) are records too, flagged pw; the tables and
+    # CSV totals are of the signal nets (matched)
+    pwr = set(c for c in names if any(
+        c in p and p[c].graph.is_power for p in per))
+    matched = [c for c in names if all(c in p for p in per) and
+               c not in pwr]
     rank = sorted(names, key=lambda c: -tmax(c))
     det = set(rank if not detail_nets or detail_nets <= 0
-              else rank[:int(detail_nets)])
+              else rank[:int(detail_nets)]) | pwr
+    anames, aidx, apw = [], {}, []
     recs, own = [None] * n, [None] * n
     for i in [base] + [j for j in range(n) if j != base]:
         run = runs[i]
@@ -563,7 +627,14 @@ def build(runs, labels, base, mode, cfgs, net_maps, pin_maps,
                 continue
             rb = recs[base][x] if i != base else None
             pref = dict((a["t"], a["s"]) for a in rb["a"]) if rb else None
-            rr.append(net_record(run, nr, cfgs[i], c in det, pf, pref))
+            rec = net_record(run, nr, cfgs[i], c in det, pf, pref)
+            if nr.graph.is_power:
+                rec["pw"] = 1
+            if c in det:
+                rec["ag"] = aggr_pairs(nr.graph, run["nl"],
+                                       len(run["layers"].names),
+                                       net_maps[i], anames, aidx, apw)
+            rr.append(rec)
             oo.append(nr.name)
         recs[i] = rr
         own[i] = oo
@@ -578,6 +649,8 @@ def build(runs, labels, base, mode, cfgs, net_maps, pin_maps,
             "extra": [[c for c in names if c in per[i] and
                        c not in per[base]][:200] for i in range(n)],
             "dups": [[i, c, o] for i, c, o in dups],
+            "power": sorted(pwr), "anames": anames,
+            "apower": [bool(p or a in pwr) for a, p in zip(anames, apw)],
             "settings": settings_diff(cfgs),
             "checks": consistency(runs, cfgs, labels)}
     return data, {"names": names, "matched": matched, "recs": recs,

@@ -211,6 +211,9 @@ def analyze_arc(ng, arc, cfg, ncls, keep_detail, nlayers=None):
     res.cls_reff = {}
     res.details = {}
     env = np.zeros(len(ng.e_r))
+    # input nets: every gate on its own (input_sinks)
+    if arc.trans == "in":
+        keep_detail = max(keep_detail, int(cfg.get("input_sinks", 0) or 0))
     keep = set(int(k) for k in order[:max(1, keep_detail)])
     block = 64
     for s0 in range(0, len(det), block):

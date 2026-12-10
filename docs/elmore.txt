@@ -144,23 +144,36 @@ carries current against the charging current); the sums stay exact.
     process_sigma_r / process_sigma_c.
   - Reff depends on R only (elasticity = Reff contribution / Reff); Ctot on
     C only (share of Ctot).
+  - Scope "all nets": the slowest sink of every net. "all nets, input nets:
+    every sink on its own": an input net (arc "in", port to the gates) gives
+    one row per gate, because its gates belong to different cells and the
+    slowest one says nothing about the others.
 
 10. What-if
 -----------
 
     R factor of a resistor class = R% of its (merged) layer x all R
-    C factor of a capacitor      = C% of its layer            (other end ground or unknown)
-                                 = mean of the two layers' C%  (between two layers)
-                                   x C% of its cap group x all C
+    C factor of a capacitor      = Ctotal% of its layer            (other end ground or unknown)
+                                 = mean of the two layers' Ctotal%  (between two layers)
+                       ground:     x Cground% of its own layer x all Cground
+                       otherwise:  x Ccoupling% of its coupling group x all Ccoupling
+                                   (coupling group: the cap group of the pair, else the pair A <-> B)
+                                   x all C
     new T    = sum over classes r and layer pairs p of  sR[r] x sC[p] x M[r, p]
              = T + sum of (sR[r] x sC[p] - 1) x M[r, p]   (the form used: 0% gives exactly T)
     new Reff = Reff + sum over classes r of (sR[r] - 1) x Reff contribution of r
     new Ctot = Ctot + sum over layer pairs p of (sC[p] - 1) x C of pair p
 
-Exact for C changes and for trees; first order for the R part on meshes.
-"Make it a netlist" writes these factors (and the groups of the page) to a
-file for the scale command, which writes a netlist with the scaled values;
---verify recomputes it and compares.
+The knobs are those of the Compare tab (R of layers, Ctotal of layers,
+Cground of layers, Ccoupling of coupling groups); the factors multiply, so
++10% Ctotal and +10% Cground of one layer make its ground capacitors 1.21 x.
+The tooltips and the el. column give the elasticity of the summed Elmore
+delay (the slowest embedded sink of every net with the split): % change per
++1% of the knob. Exact for C changes and for trees; first order for the R
+part on meshes. "Make it a netlist" writes these factors (r, c, cg, cc,
+all_r, all_c, all_cc, all_cg and the groups of the page) to a file for the
+scale command, which writes a netlist with the scaled values; --verify
+recomputes it and compares.
 
 11. Merged layers and cap groups
 --------------------------------
@@ -209,6 +222,16 @@ file for the scale command, which writes a netlist with the scaled values;
   - The coupling page shows the delay cost at the victim's slowest sink.
   - The 3D view joins resistors in series (view_merge) for drawing; their
     values are summed.
+  - Input nets (arc "in") keep input_sinks sinks (at least view_sinks), so
+    every gate can be shown on its own.
+  - Power nets are never victims; the coupling of a signal net to them is in
+    its Ctotal and Ccoupling (shown as Ccoupling to power nets). The
+    Coupling and Compare tabs can leave it out or list the power nets.
+  - The 3D view on a machine without a GPU (a server: WebGL in software) is
+    slow: the Rendering speed panel lowers the resolution (fast / low /
+    lowest), lowers it only while turning, or turns the hover off. "auto"
+    picks "low" when no GPU is found. The legend can be made smaller,
+    folded, moved (drag its head) or hidden.
 
 13. Comparing netlists
 ----------------------
@@ -245,7 +268,22 @@ split / T).
 
   - Same arc in every netlist: the arc (transition) and the sink are those
     of the base's slowest sink; "Elmore delay, own slowest sink" is each
-    netlist's own maximum.
+    netlist's own maximum. For an input net (arc "in", port to the gates)
+    the Sink box picks one sink (gate) instead of the slowest: every gate
+    has its own T, Reff and delay split (input_sinks of them per net).
+  - Power nets (VDD, VSS ...) are not victims: their capacitance is the
+    coupling of the signal nets to them. A signal net's Ctotal and Ccoupling
+    include its coupling to power nets (the row "Ccoupling to power nets").
+    "power nets as nets" lists them in the net box (their own Ctotal,
+    Cground and coupling, no delay); "power nets as aggressors" off leaves
+    the coupling to power nets out of the chosen-nets scope.
+  - Ccoupling: chosen nets to chosen nets: victims and aggressors are
+    regular expressions for the net names (empty: all). The coupling of
+    every victim to every aggressor is summed, by coupling group, by
+    aggressor and by victim. A capacitor between two nets that are both
+    victims and aggressors counts half from each side (once in all), so "all
+    to all" is the coupling inside the matched nets. The values are
+    capacitance (no Miller factor), not delay.
   - Columns: the base, then for every other netlist its value, the
     difference (other - base) and the relative difference (other - base) /
     |base|.
@@ -359,6 +397,11 @@ max_sinks
 view_sinks
     3D view: per arc, the per-element data of this many sinks (the slowest)
     is embedded
+input_sinks
+    input nets (port to gates, arc 'in'): the per-element data and the delay
+    split of this many sinks (the slowest) are kept and embedded, so that
+    every gate can be looked at on its own (Sensitivity, What-if, Compare);
+    at least view_sinks
 max_power_pins
     power nets: effective resistance is computed for at most this many
     device pins (a random subset beyond)

@@ -121,6 +121,21 @@ def check(cfg):
     return errs
 
 
+def swap_pair(label):
+    """'A <-> B' -> 'B <-> A' (other text unchanged)."""
+    a, sep, b = label.partition(" <-> ")
+    return b + sep + a if sep else label
+
+
+def cc_factor(cc, label):
+    """Ccoupling factor of a coupling group from the table cc (lower
+    case keys); a pair 'A <-> B' also as 'B <-> A'."""
+    k = label.lower()
+    if k in cc:
+        return cc[k]
+    return cc.get(swap_pair(k), 1.0)
+
+
 class Grouping(object):
     """The merged layers and the cap groups for a list of layer names."""
 
@@ -295,18 +310,25 @@ class Grouping(object):
             self._idx = dict((n.lower(), i) for i, n in enumerate(self.names))
         return self._idx.get(name.lower())
 
-    def _lc(self, li, sc):
+    def _lc(self, li, sc, key="c"):
+        t = sc.get(key) or {}
         if li < 0:
-            return sc["c"].get(UNKNOWN, 1.0)
-        f = sc["c"].get(self.names[li].lower(), 1.0)
+            return t.get(UNKNOWN, 1.0)
+        f = t.get(self.names[li].lower(), 1.0)
         if self.disp[li].lower() != self.names[li].lower():
-            f *= sc["c"].get(self.disp[li].lower(), 1.0)
+            f *= t.get(self.disp[li].lower(), 1.0)
         return f
 
     def c_factor(self, own, oth, sc):
-        """Capacitance factor of a layer pair: own layer for ground and
-        unknown other ends, else the mean of both layers; times the
-        factor of its cap group and all_c."""
+        """Capacitance factor of a layer pair (the What-if rules):
+
+          Ctotal of the layers (c): own layer for ground and unknown
+            other ends, else the mean of both layers
+          x the cap group of the pair (g)
+          x ground: Cground of the own layer (cg) x all_cg
+            else:   Ccoupling of the coupling group (cc, by pair_label:
+                    the cap group, else 'A <-> B') x all_cc
+          x all_c"""
         if oth == -2 or oth == -1:
             f = self._lc(own, sc)
         else:
@@ -314,6 +336,13 @@ class Grouping(object):
         g = self.pair_groups(own, oth)
         if g:
             f *= sc.get("g", {}).get(g[0].lower(), 1.0)
+        if oth == -2:
+            f *= self._lc(own, sc, "cg") * sc.get("all_cg", 1.0)
+        else:
+            cc = sc.get("cc")
+            if cc:
+                f *= cc_factor(cc, self.pair_label(self.code(own, oth)))
+            f *= sc.get("all_cc", 1.0)
         return f * sc["all_c"]
 
     def code_factors(self, codes, sc):

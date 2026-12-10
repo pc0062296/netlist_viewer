@@ -56,7 +56,7 @@ OPTIONS = {
     "diff": VIEW_OPTIONS,
     "compare": VIEW_OPTIONS + (("no_3d", False),),
     "scale": (("whatif", ""), ("r", []), ("c", []), ("g", []),
-              ("verify", False)),
+              ("cc", []), ("cg", []), ("verify", False)),
 }
 NONE = "none"
 

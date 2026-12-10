@@ -198,6 +198,18 @@ class TestGroupRules(unittest.TestCase):
                                0.5 * (1.5 + 0.5) * 1.2 * 1.1)
         self.assertAlmostEqual(g.r_factor("b_poly", sc), 2.0)
         self.assertAlmostEqual(g.r_factor("CO", sc), 1.0)
+        # Cground of the own layer for ground, else Ccoupling of the
+        # coupling group (cap group, else the pair 'A <-> B')
+        sc = {"r": {}, "c": {"poly": 1.5}, "g": {}, "cg": {"poly": 0.8},
+              "cc": {"cf": 1.3, "a1 <-> a2": 2.0}, "all_r": 1.0,
+              "all_c": 1.0, "all_cc": 1.1, "all_cg": 0.9}
+        self.assertAlmostEqual(g.c_factor(ix["a_poly"], -2, sc),
+                               1.5 * 0.8 * 0.9)
+        self.assertAlmostEqual(g.c_factor(ix["nsd"], ix["a_poly"], sc),
+                               0.5 * (1.0 + 1.5) * 1.3 * 1.1)
+        self.assertAlmostEqual(g.c_factor(ix["a2"], ix["a1"], sc), 2.0 * 1.1)
+        self.assertAlmostEqual(g.c_factor(ix["a1"], -1, sc), 1.1)
+        self.assertAlmostEqual(g.c_factor(ix["CO"], -2, sc), 0.9)
         self.assertEqual(GND, "GND")
 
 
@@ -247,7 +259,17 @@ def _lf(layer, merge, c):
     return f
 
 
-def _cf(own, oth, merge, caps, sc):
+def _pkey(own, oth, names, merge):
+    """'A <-> B': merged names, the one of the lower layer index first."""
+    pos = {}
+    for n in list(names) + [None]:
+        pos.setdefault(_merged(n, merge) if n else "?", len(pos))
+    a = _merged(own, merge) if own else "?"
+    b = _merged(oth, merge) if oth else "?"
+    return "%s <-> %s" % ((a, b) if pos[a] <= pos[b] else (b, a))
+
+
+def _cf(own, oth, merge, caps, sc, names=()):
     if oth in ("GND", None):
         f = _lf(own, merge, sc["c"])
     else:
@@ -255,6 +277,18 @@ def _cf(own, oth, merge, caps, sc):
     g = _group(own, oth, merge, caps)
     if g is not None:
         f *= sc["g"].get(g.lower(), 1.0)
+    if oth == "GND":
+        f *= _lf(own, merge, sc.get("cg", {})) * sc.get("all_cg", 1.0)
+    else:
+        if sc.get("cc"):
+            lab = (g if g is not None else
+                   _pkey(own, oth, names, merge)).lower()
+            v = sc["cc"].get(lab)
+            if v is None and " <-> " in lab:     # a pair in either order
+                a, b = lab.split(" <-> ")
+                v = sc["cc"].get(b + " <-> " + a)
+            f *= 1.0 if v is None else v
+        f *= sc.get("all_cc", 1.0)
     return f * sc["all_c"]
 
 
@@ -284,6 +318,15 @@ def _rules(names, rnd):
                     for k in rnd.sample(keys, 3)),
           "g": dict((g.lower(), rnd.choice([0.6, 1.4])) for g in caps),
           "all_r": rnd.choice([1.0, 1.1]), "all_c": rnd.choice([1.0, 0.9])}
+    sc["cg"] = dict((k.lower(), rnd.choice([0.7, 1.3]))
+                    for k in rnd.sample(keys, 2))
+    # pair keys in the order of the shuffled names: either order counts
+    pk = [_pkey(rnd.choice(names), rnd.choice(names), names, merge)
+          for _ in range(6)]
+    sc["cc"] = dict((k.lower(), rnd.choice([0.6, 1.5]))
+                    for k in rnd.sample(list(caps), 1) + pk)
+    sc["all_cc"] = rnd.choice([1.0, 1.05])
+    sc["all_cg"] = rnd.choice([1.0, 0.95])
     return merge, caps, sc
 
 
@@ -309,7 +352,7 @@ class TestGroupPrediction(Tmp):
                 oth = ["GND" if k == CAP_GND else
                        (names[i] if i >= 0 else None)
                        for k, i in zip(ng.cap_kind, ng.cap_loth)]
-                fC = np.array([_cf(o, t, merge, caps, sc)
+                fC = np.array([_cf(o, t, merge, caps, sc, names)
                                for o, t in zip(own, oth)])
                 c = np.bincount(ng.cap_node, minlength=ng.n,
                                 weights=ng.cap_weight(mf) * ng.cap_val * fC)
@@ -436,6 +479,30 @@ class TestGroupFiles(Tmp):
                 self.assertAlmostEqual(float(f[ip]) / float(f[ie]), 1.0,
                                        places=6)
         self.assertGreater(n, 4)
+        # Cground / Ccoupling knobs from the command line (--cg, --cc)
+        y2 = os.path.join(self.d, "w2.yaml")
+        with io.open(y2, "w") as f:
+            f.write("all_cc: 1.05\nall_cg: 0.98\n"
+                    "layer_merge: {a: ['a\\d+'], poly: ['(a|b)_poly']}\n"
+                    "cap_groups: {cf: ['a_poly|b_poly <-> nsd|psd']}\n")
+        sc2 = os.path.join(self.d, "sc2")
+        self.assertEqual(main(["scale", spf, "-w", y2, "--cg", "poly=0.8",
+                               "--cc", "cf=1.4", "--cc", "a <-> poly=1.2",
+                               "-o", sc2, "--verify"]), 0)
+        cfg = config.load(cf)
+        n0 = read_netlist(spf, cfg)
+        n1 = read_netlist(os.path.join(sc2, "groups_scaled.spf"), cfg)
+        f = n1.c_val / n0.c_val
+        self.assertGreater(f.max(), 1.4)
+        self.assertLess(f.min(), 0.8)
+        lines = io.open(os.path.join(sc2, "verify.csv")).read().splitlines()
+        hdr = lines[0].split(",")
+        ip, ie = hdr.index("predicted_ps"), hdr.index("exact_ps")
+        for line in lines[1:]:
+            f = line.split(",")
+            if f[0] in ("A1", "Z0", "Z1", "Z2", "I") and float(f[ie]) > 0:
+                self.assertAlmostEqual(float(f[ip]) / float(f[ie]), 1.0,
+                                       places=6)
 
 
 class TestHelpDoc(unittest.TestCase):
