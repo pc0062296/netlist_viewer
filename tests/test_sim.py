@@ -191,11 +191,110 @@ class TestSimParts(unittest.TestCase):
                  'measures = ["c"]\n', "same file name"),
                 (good + '[[measure]]\nname = "zz"\n', "in no deck"),
                 (good + '[[measure]]\nname = "a"\nunit = "parsec"\n',
-                 "unit")):
+                 "unit"),
+                (good + '[[pair]]\nnets = ["I"]\n', "nets ="),
+                (good + '[[pair]]\nnets = ["I", "ZN"]\nlayers = ["a"]\n',
+                 "layers ="),
+                (good + '[[pair]]\nnets = ["I", "ZN"]\nside = true\n',
+                 "unknown key"),
+                (good + '[[pair]]\nnets = ["I", "ZN"]\nsides = 1\n',
+                 "sides ="),
+                (good + '[[pair]]\nnets = ["(", "ZN"]\n', "regular"),
+                (good + '[[pair]]\nnets = ["I", "ZN"]\n[[pair]]\n'
+                 'nets = ["I", "ZN"]\n', "second pair")):
             p = _write(os.path.join(self.d, "bad.toml"), text)
             with self.assertRaises(SimError) as cm:
                 simrun.read_spec(p)
             self.assertIn(msg, str(cm.exception), text)
+
+    def test_pair_selection_and_netlists(self):
+        """[[pair]]: the capacitors between the nets (layers by end),
+        the factors of the sides, the capacitors added to ground (SPICE
+        and DSPF), the errors."""
+        from netlist_viewer import config
+        from netlist_viewer.layers import Layers, ResClasses
+        from netlist_viewer.netlist import read_netlist
+        from netlist_viewer.scale import rewrite
+        d = os.path.join(self.d, "pairs")
+        _quiet(synth.make, d, 3, 0.25, "groups")
+        cfg = config.load(os.path.join(d, "groups.toml"))
+        for name, fmt in (("groups.spf", "spf"), ("groups.sp", "spice")):
+            src = os.path.join(d, name)
+            nl = read_netlist(src, cfg)
+            layers = Layers([nl], cfg)
+            rc = ResClasses(nl, layers)
+            ctx = simrun.Ctx(nl, rc, layers, cfg, fmt)
+
+            def knobs(pairs):
+                return _quiet(simrun.make_knobs, {
+                    "knobs": [], "nets": [], "pairs": pairs}, ctx)[0]
+            pr = {"name": "p", "nets": ["I", "ZN"],
+                  "layers": ["poly", "nsd|psd"], "sides": True}
+            ks = knobs([pr])
+            self.assertEqual([k.kind for k in ks], ["pc", "pa", "pb"])
+            sel = ks[0].pair
+            nn = nl.node_net
+            ii, zz = nl.net_id["I"], nl.net_id["ZN"]
+            self.assertGreater(len(sel.caps), 0)
+            for j, k in enumerate(sel.caps):
+                ends = set([nn[nl.c_a[k]], nn[nl.c_b[k]]])
+                self.assertEqual(ends, set([ii, zz]))
+                self.assertEqual(nn[sel.node_a[j]], ii)
+                self.assertEqual(nn[sel.node_b[j]], zz)
+            # every capacitor between I and ZN without the layers
+            allp = knobs([dict(pr, layers=None)])[0].pair
+            between = [k for k in range(len(nl.c_val)) if nl.c_b[k] >= 0
+                       and set([nn[nl.c_a[k]], nn[nl.c_b[k]]]) ==
+                       set([ii, zz])]
+            self.assertEqual(sorted(allp.caps), between)
+            self.assertLess(len(sel.caps), len(between))
+            # the sides add capacitance only
+            self.assertEqual(ks[1].factor_list([0.8, 1.25]), [1.2, 1.25])
+            self.assertEqual(ks[0].factor_list([0.8, 1.25]), [0.8, 1.25])
+            fr, fc = ks[0].factors(1.25, ctx)
+            self.assertEqual(sorted(simrun.np.flatnonzero(fc != 1)),
+                             sorted(sel.caps))
+            fr, fc = ks[1].factors(1.25, ctx)
+            self.assertTrue((fc == 1).all() and (fr == 1).all())
+            ex = ks[1].extra(1.25, ctx)
+            self.assertEqual(len(ex), len(sel.caps))
+            out = os.path.join(d, "side_" + name)
+            rewrite(src, out, nl, fr, fc, "test", fmt, extra=ex)
+            nb = read_netlist(out, cfg)
+            self.assertEqual(len(nb.c_val), len(nl.c_val) + len(ex))
+            # the node capacitance grows on the I end only, by 0.25 C
+            ca = simrun.np.bincount(nl.c_a, weights=nl.c_val,
+                                    minlength=len(nl.node_names))
+            for k, node, v in ex:
+                nm = nl.node_names[node]
+                self.assertEqual(nn[node], ii)
+                self.assertAlmostEqual(v, 0.25 * nl.c_val[k], places=25)
+                j = nb.node_id[nm]
+                gnd = (nb.c_a == j) & (nb.c_b < 0)
+                self.assertGreater(nb.c_val[gnd].sum(), 0)
+            self.assertGreater(ca.sum(), 0)
+            # DSPF: the *|NET total of I follows (by the ratio of the
+            # capacitance of the net, as for scaled values)
+            if fmt == "spf":
+                mi = (nn[nl.c_a] == ii) | ((nl.c_b >= 0) & (nn[
+                    simrun.np.maximum(nl.c_b, 0)] == ii))
+                old = nl.c_val[mi].sum()
+                self.assertAlmostEqual(
+                    nb.spf_net_cap["I"] / nl.spf_net_cap["I"],
+                    (old + sum(v for _, _, v in ex)) / old, places=5)
+                self.assertAlmostEqual(nb.spf_net_cap["ZN"],
+                                       nl.spf_net_cap["ZN"], places=21)
+            # errors
+            for bad, msg in (
+                    (dict(pr, nets=["nope", "ZN"]), "matches no net"),
+                    (dict(pr, layers=["nsd", "poly"]), "no capacitor"),
+                    (dict(pr, nets=["I|ZN", "ZN"]), "in A and in B")):
+                with self.assertRaises(SimError) as cm:
+                    knobs([bad])
+                self.assertIn(msg, str(cm.exception))
+            # the same nets in A and B: the pair alone is fine
+            self.assertEqual(len(knobs([dict(pr, nets=["I|ZN", "I|ZN"],
+                                             sides=False)])), 1)
 
     def test_interp_slope(self):
         # linear in the factor: exact
@@ -453,6 +552,94 @@ class TestSimRun(unittest.TestCase):
         finally:
             for k in ("FAKELSF_DIR", "FAKELSF_SPM", "FAKELSF_HOLD"):
                 os.environ.pop(k, None)
+
+    def test_pair_knob(self):
+        """The demo's net pair: one measure from the input port I over
+        the ZN net; the Elmore change split by the arcs; the sides add
+        up to the pair without the Miller effect (fakesim mf=1) and to
+        half of it with it (mf=2)."""
+        out = os.path.join(self.d, "out_pair")
+        log = self._analyze(os.path.join(self.demo, "sim_pair.toml"), out)
+        self.assertIn("pair I-ZN gate: 2 capacitors", log)
+        sim = self._page(out)["sim"]
+        self.assertEqual(sim["jobs"], {"done": 7})
+        p = sim["pairs"][0]
+        self.assertEqual((p["n"], p["a"], p["b"]), (2, ["I"], ["ZN"]))
+        by = dict((k["id"], k) for k in sim["knobs"])
+        kc, ka, kb = [by[p["knobs"][x]] for x in ("pc", "pa", "pb")]
+        self.assertEqual(ka["f"], [1.2, 1.25])
+        for mi in range(2):
+            # Elmore (miller_factor 1): pair = I side + ZN side, each side
+            # only in the arc of its net
+            self.assertAlmostEqual(kc["elm"][mi], ka["elm"][mi] +
+                                   kb["elm"][mi], places=12)
+            self.assertAlmostEqual(sum(kc["ea"][mi]), kc["elm"][mi],
+                                   places=12)
+            self.assertEqual(ka["ea"][mi][1], 0)
+            self.assertEqual(kb["ea"][mi][0], 0)
+            self.assertGreater(ka["ea"][mi][0], 0)
+            self.assertGreater(kb["ea"][mi][1], 0)
+            # simulated: the sides tell the nets apart
+            self.assertGreater(ka["slope"][mi], 0)
+            self.assertGreater(kb["slope"][mi], 0)
+        sides = [ka["slope"][mi] + kb["slope"][mi] for mi in range(2)]
+        self.assertAlmostEqual(kc["slope"][1] / sides[1], 1.0, delta=0.01)
+        self.assertAlmostEqual(kc["slope"][0] / sides[0], 2.0, delta=0.05)
+        with io.open(os.path.join(out, "sim_pairs.csv")) as fh:
+            rows = fh.read()
+        self.assertIn("pair - sum of the sides", rows)
+        self.assertIn("I:in:XMP0:g", rows)
+        with io.open(os.path.join(out, "summary.txt")) as fh:
+            self.assertIn("pair I-ZN gate: 2 capacitors", fh.read())
+        self._pair_page(out, kc, ka, kb)
+
+    def _pair_page(self, out, kc, ka, kb):
+        """The Net pairs card in a browser (when node and playwright
+        are there): the rows of the page = the slopes of Python."""
+        import subprocess
+        try:
+            subprocess.run(["node", "-e", "require('playwright')"],
+                           check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, cwd=self.d)
+        except (OSError, subprocess.CalledProcessError):
+            return
+        js = os.path.join(self.d, "pair.js")
+        _write(js, r'''
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage();
+  const errs = [];
+  p.on('pageerror', e => errs.push(e.message));
+  await p.goto('file://' + process.argv[2]);
+  await p.click('#tabs button[data-tab=tsim]');
+  const r = {rows: await p.evaluate(() => window.NLV_TEST.simPairs(0)),
+             card: await p.isVisible('#sm-pair-card'),
+             text: await p.textContent('#sm-pair'), errs: errs};
+  console.log(JSON.stringify(r));
+  await b.close();
+})();
+''')
+        r = subprocess.run(["node", js, os.path.join(out, "index.html")],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(res["errs"], [])
+        self.assertTrue(res["card"])
+        self.assertIn("I-ZN gate", res["text"])
+        rows = res["rows"]
+        self.assertEqual([x[1] for x in rows],
+                         ["pc", "pa", "pb", "sum", "int"])
+        sim = [0.1 * k["slope"][0] for k in (kc, ka, kb)]
+        elm = [0.1 * k["elm"][0] for k in (kc, ka, kb)]
+        for i in range(3):
+            self.assertAlmostEqual(rows[i][2], sim[i], places=9)
+            self.assertAlmostEqual(rows[i][3], elm[i], places=9)
+        self.assertAlmostEqual(rows[4][2], sim[0] - sim[1] - sim[2],
+                               places=9)
+        self.assertAlmostEqual(rows[4][3], 0, places=9)
+        self.assertAlmostEqual(sum(rows[0][4]), elm[0], places=9)
 
     def test_page_js(self):
         """The Simulation tab and the What-if card in a browser (when

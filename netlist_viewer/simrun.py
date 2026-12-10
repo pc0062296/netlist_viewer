@@ -32,6 +32,12 @@ The simulation file (TOML, paths relative to it):
     arcs = ["ZN:rise"]             # NET:ARC[:SINK], ARC rise / fall / in /
     unit = "ps"                    # slowest; several are added up
 
+    [[pair]]                       # optional: the coupling of two nets
+    name = "ZN-I gate"             # (default: the net patterns)
+    nets = ["I", "ZN"]             # net A, net B (regular expressions)
+    layers = ["poly", "nsd|psd"]   # optional: layer on A's end, on B's
+    sides = true                   # also each side alone (to ground)
+
 Knobs (scaled one at a time, every one at every factor):
 
     r_layers   R of one resistor class (layer or via layer)
@@ -40,6 +46,20 @@ Knobs (scaled one at a time, every one at every factor):
                What-if rules), from the settings
     all        all R, all C
     nets       R of one net, C touching one net (the nets given in nets)
+
+Net pairs ([[pair]], always simulated): the capacitors between the nets
+of A and the nets of B (layers: the layer of the end on A, the layer of
+the end on B; a layer matches by its name or its merged name):
+
+    pair       those capacitors scaled (both nets see the change)
+    pair A     only net A sees it: (f - 1) C to ground at the A end
+    pair B     only net B sees it: (f - 1) C to ground at the B end
+
+The sides add capacitance only (factors 1 + |f - 1|).  With one measure
+over both nets (input port to output port), the sides tell which net's
+part of the coupling the change comes from, and pair - (A + B) is what
+the coupling does beyond two capacitors to ground (the Miller effect:
+both ends move).  The Elmore side is split by the arcs of the measure.
 
 r_layers and c_pairs are the atomic knobs: merged layers and cap groups
 are unions of them, so the page adds their results for any grouping
@@ -81,9 +101,12 @@ SPEC_KEYS = ("runner", "work", "jobs", "queue", "time_limit", "retries",
              "max_running", "poll", "bsub", "bjobs", "bkill",
              "bsub_options",
              "shell", "factors", "knobs", "nets", "c_min_share", "verify",
-             "keep_netlists", "max_wait", "job_name", "deck", "measure")
+             "keep_netlists", "max_wait", "job_name", "deck", "measure",
+             "pair")
 DECK_KEYS = ("file", "commands", "mt0", "measures")
 MEASURE_KEYS = ("name", "arcs", "unit")
+PAIR_KEYS = ("name", "nets", "layers", "sides")
+PAIR_KINDS = ("pc", "pa", "pb")
 KNOB_SETS = ("r_layers", "c_pairs", "groups", "all", "nets")
 TIME_UNITS = {"ps": 1e12, "ns": 1e9, "fs": 1e15, "s": 1.0, "us": 1e6}
 OTHER_UNITS = {"": 1.0, "ff": 1e15, "pf": 1e12, "ua": 1e6, "ma": 1e3,
@@ -237,9 +260,53 @@ def read_spec(path):
                         sorted(TIME_UNITS) + sorted(OTHER_UNITS))))
             meas[k]["unit"] = u
     spec["measures"] = list(meas.values())
+    spec["pairs"] = _read_pairs(spec.get("pair") or [], path)
     spec.pop("deck", None)
     spec.pop("measure", None)
+    spec.pop("pair", None)
     return spec
+
+
+def _read_pairs(items, path):
+    """[[pair]] tables: {name, nets: [A, B], layers: [A, B] or None,
+    sides}."""
+    out = []
+    names = set()
+    if not isinstance(items, list):
+        raise SimError("%s: pair: use [[pair]] tables" % path)
+    for i, pr in enumerate(items):
+        where = "%s: pair %d" % (path, i + 1)
+        if not isinstance(pr, dict):
+            raise SimError(where + ": a [[pair]] table")
+        badk = [k for k in pr if k not in PAIR_KEYS]
+        if badk:
+            raise SimError("%s: unknown key %s (known: %s)" % (
+                where, ", ".join(badk), ", ".join(PAIR_KEYS)))
+        nets = _as_list(pr.get("nets"))
+        if len(nets) != 2:
+            raise SimError(where + ': nets = ["NET A", "NET B"] (regular '
+                           'expressions)')
+        lay = _as_list(pr.get("layers"))
+        if lay and len(lay) != 2:
+            raise SimError(where + ': layers = ["LAYER A", "LAYER B"] (the '
+                           'end on net A, the end on net B)')
+        for x in nets + lay:
+            try:
+                name_rx(x)
+            except Exception as e:
+                raise SimError("%s: %s" % (where, e))
+        nm = str(pr.get("name") or (
+            "%s <-> %s" % tuple(nets) + (
+                " (%s <-> %s)" % tuple(lay) if lay else "")))
+        if nm.lower() in names:
+            raise SimError("%s: a second pair named %s" % (where, nm))
+        names.add(nm.lower())
+        sides = pr.get("sides", True)
+        if not isinstance(sides, bool):
+            raise SimError(where + ": sides = true or false")
+        out.append({"name": nm, "nets": nets, "layers": lay or None,
+                    "sides": sides})
+    return out
 
 
 def _as_list(v):
@@ -301,6 +368,7 @@ class Ctx(object):
         self.L = len(layers.names)
         self.grouping = Grouping.from_cfg(layers.names, cfg)
         own, oth = scale_mod.cap_ends(nl, rc, layers)
+        self.c_own, self.c_oth = own, oth
         self.canon = canon_codes(own, oth, self.L)
         nn = nl.node_net
         self.r_net = nn[nl.r_a] if len(nl.r_a) else np.zeros(0, np.int64)
@@ -348,6 +416,25 @@ class Knob(object):
         self.code = kw.get("code")
         self.net = kw.get("net")
         self.sc_key = kw.get("sc_key")
+        self.pair = kw.get("pair")          # net pairs: the PairSel
+
+    def factor_list(self, factors):
+        """The factors of this knob: a side of a net pair adds
+        capacitance only (1 + |f - 1|)."""
+        if self.kind in ("pa", "pb"):
+            return sorted(set(round(1.0 + abs(f - 1.0), 12)
+                              for f in factors))
+        return list(factors)
+
+    def extra(self, s, ctx):
+        """Capacitors to add for factor s: [[capacitor index, node,
+        farad]] (the sides of a net pair), else []."""
+        if self.kind not in ("pa", "pb") or s == 1.0:
+            return []
+        p = self.pair
+        nodes = p.node_a if self.kind == "pa" else p.node_b
+        return [[int(k), int(nodes[j]), float((s - 1.0) * ctx.nl.c_val[k])]
+                for j, k in enumerate(p.caps)]
 
     def factors(self, s, ctx):
         fr = np.ones(ctx.nr)
@@ -365,6 +452,10 @@ class Knob(object):
             fr[ctx.r_net == self.net] = s
         elif k == "cn":
             fc[(ctx.c_net_a == self.net) | (ctx.c_net_b == self.net)] = s
+        elif k == "pc":
+            fc[self.pair.caps] = s
+        elif k in ("pa", "pb"):
+            pass                           # capacitors added: extra()
         else:                              # rm, cm, g: the What-if rules
             sc = scale_mod.empty_scaling()
             sc[{"rm": "r", "cm": "c", "g": "g"}[k]][self.sc_key] = s
@@ -379,7 +470,102 @@ class Knob(object):
             d["cls"] = int(self.cls)
         if self.code is not None:
             d["code"] = int(self.code)
+        if self.pair is not None:
+            d["pair"] = self.pair.index
         return d
+
+
+class PairSel(object):
+    """The capacitors of a [[pair]] in the netlist: caps (indices), the
+    node of the end on net A / B; in_a, in_b (per net, plus a False for
+    -1), ok_a, ok_b (per layer, plus the unknown layer last)."""
+
+    def __init__(self, index, pr, ctx):
+        nl, g = ctx.nl, ctx.grouping
+        self.index, self.name = index, pr["name"]
+        self.nets, self.layers = pr["nets"], pr["layers"]
+        self.sides = pr["sides"]
+        ra, rb = name_rx(pr["nets"][0]), name_rx(pr["nets"][1])
+        self.in_a = np.array([ra.fullmatch(n) is not None
+                              for n in nl.nets] + [False])
+        self.in_b = np.array([rb.fullmatch(n) is not None
+                              for n in nl.nets] + [False])
+        self.names_a = [n for i, n in enumerate(nl.nets) if self.in_a[i]]
+        self.names_b = [n for i, n in enumerate(nl.nets) if self.in_b[i]]
+        where = "pair %s" % self.name
+        if not self.names_a or not self.names_b:
+            raise SimError("%s: net %s matches no net" % (
+                where, pr["nets"][0] if not self.names_a else
+                pr["nets"][1]))
+        if self.sides and (self.in_a & self.in_b).any():
+            raise SimError("%s: nets %s are in A and in B; sides need two "
+                           "separate sets of nets (or sides = false)" % (
+                               where, ", ".join(
+                                   n for i, n in enumerate(nl.nets)
+                                   if self.in_a[i] and self.in_b[i])))
+        L = ctx.L
+
+        def ok(pat):
+            if pat is None:
+                return np.ones(L + 1, dtype=bool)
+            rx = name_rx(pat)
+            return np.array([rx.fullmatch(nm) is not None or
+                             rx.fullmatch(g.disp_name(i)) is not None
+                             for i, nm in enumerate(ctx.layers.names)] +
+                            [False])
+        lay = pr["layers"] or [None, None]
+        self.ok_a, self.ok_b = ok(lay[0]), ok(lay[1])
+        na = np.asarray(ctx.c_net_a, dtype=np.int64)
+        nb = np.asarray(ctx.c_net_b, dtype=np.int64)
+        own = np.asarray(ctx.c_own, dtype=np.int64)
+        oth = np.asarray(ctx.c_oth, dtype=np.int64)
+        two = (nb >= 0) & (oth != -2) & (na != nb)
+        fwd = two & self.in_a[na] & self.in_b[nb] & self.ok_a[own] & \
+            self.ok_b[np.where(oth >= 0, oth, -1)]
+        rev = two & self.in_b[na] & self.in_a[nb] & self.ok_b[own] & \
+            self.ok_a[np.where(oth >= 0, oth, -1)]
+        m = fwd | rev
+        if not m.any():
+            between = two & ((self.in_a[na] & self.in_b[nb]) |
+                             (self.in_b[na] & self.in_a[nb]))
+            found = sorted(set(
+                "%s <-> %s" % (ctx.layers.names[a] if a >= 0 else UNKNOWN,
+                               ctx.layers.names[b] if b >= 0 else UNKNOWN)
+                for a, b in zip(own[between], oth[between])))
+            raise SimError("%s: no capacitor between the nets%s (layer "
+                           "pairs between them: %s)" % (
+                               where, " on these layers (the end on %s, "
+                               "the end on %s)" % (
+                                   pr["nets"][0], pr["nets"][1])
+                               if pr["layers"] else "",
+                               ", ".join(found) or "none"))
+        self.caps = np.flatnonzero(m)
+        f = fwd[self.caps]
+        ca, cb = nl.c_a[self.caps], nl.c_b[self.caps]
+        self.node_a = np.where(f, ca, cb)
+        self.node_b = np.where(f, cb, ca)
+        self.c = float(nl.c_val[self.caps].sum())
+
+    def arc_masks(self, a):
+        """Capacitors of an arc's net graph in the pair: (on the A end,
+        on the B end)."""
+        kind = a["kind"]
+        cpl = (kind == 1) | (kind == 2)
+        n = a["net_id"]
+        ag = np.where(a["aggr"] >= 0, a["aggr"], -1)
+        lo = np.where(a["lown"] >= 0, a["lown"], -1)
+        lt = np.where(a["loth"] >= 0, a["loth"], -1)
+        ma = cpl & bool(self.in_a[n]) & self.in_b[ag] & self.ok_a[lo] & \
+            self.ok_b[lt]
+        mb = cpl & bool(self.in_b[n]) & self.in_a[ag] & self.ok_b[lo] & \
+            self.ok_a[lt]
+        return ma, mb
+
+    def as_dict(self, ctx):
+        return {"index": self.index, "name": self.name, "nets": self.nets,
+                "layers": self.layers, "sides": self.sides,
+                "a": self.names_a[:50], "b": self.names_b[:50],
+                "n": int(len(self.caps)), "c": self.c * 1e15}
 
 
 def make_knobs(spec, ctx, log=_log_default):
@@ -443,6 +629,21 @@ def make_knobs(spec, ctx, log=_log_default):
             if (ctx.r_net == i).any():
                 out.append(Knob("rn:" + n, "rn", n, "R of net " + n, net=i))
             out.append(Knob("cn:" + n, "cn", n, "C of net " + n, net=i))
+    for pi, pr in enumerate(spec.get("pairs") or []):
+        sel = PairSel(pi, pr, ctx)
+        nm = sel.name
+        out.append(Knob("pair:" + nm, "pc", nm, "C of pair " + nm,
+                        pair=sel))
+        if sel.sides:
+            out.append(Knob("pair:%s:a" % nm, "pa", nm, "C of pair %s, "
+                            "only %s (to ground)" % (nm, pr["nets"][0]),
+                            pair=sel))
+            out.append(Knob("pair:%s:b" % nm, "pb", nm, "C of pair %s, "
+                            "only %s (to ground)" % (nm, pr["nets"][1]),
+                            pair=sel))
+        log("sim: pair %s: %d capacitors, %.4g fF (%s <-> %s)" % (
+            nm, len(sel.caps), sel.c * 1e15, ", ".join(sel.names_a[:4]),
+            ", ".join(sel.names_b[:4])))
     return out
 
 
@@ -495,6 +696,7 @@ class Point(object):
         self.id, self.label, self.kind = pid, label, kind
         self.knob, self.s, self.sc, self.path = knob, s, sc, path
         self.fr = self.fc = None
+        self.extra = []                  # capacitors added [[k, node, F]]
         self.dir = None
         self.netlist = None
         self.values = {}
@@ -536,7 +738,7 @@ def plan(spec, ctx, knobs, netlist, log=_log_default):
         "_", os.path.splitext(os.path.basename(netlist))[0]))
     points = [Point("base", "base", "base")]
     for k in knobs:
-        for f in spec["factors"]:
+        for f in k.factor_list(spec["factors"]):
             points.append(Point("%s@%g" % (k.id, f), "%s x%g" % (
                 k.label, f), "knob", knob=k, s=f))
     for p in spec["verify"]:
@@ -552,6 +754,7 @@ def plan(spec, ctx, knobs, netlist, log=_log_default):
         else:
             if pt.kind == "knob":
                 pt.fr, pt.fc = pt.knob.factors(pt.s, ctx)
+                pt.extra = pt.knob.extra(pt.s, ctx)
             else:
                 g = scale_mod.grouping_for(ctx.layers, ctx.cfg, pt.sc)
                 pt.fr, pt.fc, unused = scale_mod.factors(
@@ -568,7 +771,8 @@ def plan(spec, ctx, knobs, netlist, log=_log_default):
                 dtext = fh.read()
             key = _digest(nkey, hashlib.sha1(dtext).hexdigest(),
                           dk["commands"], dk["mt0"], dk["measures"],
-                          spec["shell"], pt.fr, pt.fc)
+                          spec["shell"], pt.fr, pt.fc,
+                          *([pt.extra] if pt.extra else []))
             jobs.append(Job(pt, dk, os.path.join(pt.dir, dk["stem"]), key))
     return points, jobs
 
@@ -639,8 +843,10 @@ def _write_netlist1(pt, ctx, original):
     with open(os.path.join(pt.dir, MARK), "w") as fh:
         fh.write(pt.id + "\n")
     tmp = pt.netlist + ".tmp"
+    gnd = (list(ctx.cfg.get("ground_nodes") or []) or ["0"])[0]
     scale_mod.rewrite(original, tmp, ctx.nl, pt.fr, pt.fc,
-                      "simulation " + pt.label, ctx.fmt)
+                      "simulation " + pt.label, ctx.fmt, extra=pt.extra,
+                      gnd=gnd)
     os.rename(tmp, pt.netlist)
 
 
@@ -1105,6 +1311,11 @@ def elmore_arcs(spec, ctx, log=_log_default):
                          if d is not None else np.zeros(0),
                          "dcode": np.asarray(codes), "ccode": cc,
                          "aggr": np.asarray(ng.cap_aggr), "net_id": r.net,
+                         "kind": np.asarray(ng.cap_kind),
+                         "lown": np.asarray(ng.cap_lown),
+                         "loth": np.asarray(ng.cap_loth),
+                         "w": np.asarray(ng.cap_weight(
+                             ctx.cfg["miller_factor"]), dtype=float),
                          "M": M})
         out[m["name"]] = arcs
     return out
@@ -1153,7 +1364,23 @@ def elmore_knob(knob, arcs, ctx):
                 tot += float(a["cside"].sum())
             else:
                 tot += float(a["cside"][a["aggr"] == knob.net].sum())
+        elif k in PAIR_KINDS:
+            tot += elmore_pair(knob, a)
     return tot
+
+
+def elmore_pair(knob, a):
+    """dT / d(factor) of one arc for a net pair knob: the capacitors of
+    the pair (with their Miller factor), or (sides) the same capacitance
+    to ground on one end (weight 1)."""
+    if not len(a["cside"]):
+        return 0.0
+    ma, mb = knob.pair.arc_masks(a)
+    if knob.kind == "pc":
+        return float(a["cside"][ma | mb].sum())
+    m = ma if knob.kind == "pa" else mb
+    w = a["w"][m]
+    return float((a["cside"][m] / np.where(w > 0, w, 1.0)).sum())
 
 
 def _pred_elmore(arcs, ctx, sc):
@@ -1222,7 +1449,7 @@ def knob_parts(k, knobs, ctx):
     sum of theirs."""
     g = ctx.grouping
     out = []
-    if k.atomic or k.kind in ("rn", "cn"):
+    if k.atomic or k.kind in ("rn", "cn") + PAIR_KINDS:
         return out
     for i, a in enumerate(knobs):
         if not a.atomic:
@@ -1298,7 +1525,21 @@ def summarize(spec, ctx, knobs, points, jobs, earcs):
             d["elm"].append(e)
             rows.append([m["name"], k.id, k.label, k.atomic, s, e] +
                         d["v"][mi])
+        if k.kind in PAIR_KINDS:
+            # the Elmore change split by the arcs of each measure
+            d["ea"] = []
+            for m in spec["measures"]:
+                sc = TIME_UNITS.get(m["unit"])
+                d["ea"].append([elmore_pair(k, a) * sc if sc else None
+                                for a in earcs.get(m["name"], [])])
         kn.append(d)
+    pairs = []
+    for k in knobs:
+        if k.kind == "pc":
+            pd = k.pair.as_dict(ctx)
+            pd["knobs"] = dict((x.kind, x.id) for x in knobs
+                               if x.pair is k.pair)
+            pairs.append(pd)
     ver = []
     for p in points:
         if p.kind != "verify":
@@ -1325,13 +1566,55 @@ def summarize(spec, ctx, knobs, points, jobs, earcs):
     data = {"ds": 0, "file": spec["path"], "runner": spec["runner"],
             "work": spec["work"], "factors": spec["factors"],
             "measures": meas, "knobs": kn, "verify": ver, "jobs": st,
+            "pairs": pairs,
             "failed": failed[:200], "nfailed": len(failed),
             "L": ctx.L}
     return data, rows
 
 
+def pair_rows(data, mi):
+    """Per net pair for measure mi: [pair, what, simulated, Elmore,
+    Elmore by arc] for +10%: the pair, each side, the sum of the sides
+    and pair - sum (what the coupling does beyond two capacitors to
+    ground)."""
+    by = dict((k["id"], k) for k in data["knobs"])
+    g = 0.1
+    out = []
+
+    def val(k, key):
+        v = k[key][mi] if k else None
+        return None if v is None else v * g
+
+    def ea(k):
+        if not k or not k.get("ea"):
+            return None
+        return [None if v is None else v * g for v in k["ea"][mi]]
+
+    def add(x, y, sign=1.0):
+        return None if x is None or y is None else x + sign * y
+    for p in data.get("pairs", []):
+        kc = by.get(p["knobs"].get("pc"))
+        ka = by.get(p["knobs"].get("pa"))
+        kb = by.get(p["knobs"].get("pb"))
+        out.append([p["name"], "pair", val(kc, "slope"), val(kc, "elm"),
+                    ea(kc)])
+        if ka and kb:
+            ra = [p["name"], "only " + p["nets"][0], val(ka, "slope"),
+                  val(ka, "elm"), ea(ka)]
+            rb = [p["name"], "only " + p["nets"][1], val(kb, "slope"),
+                  val(kb, "elm"), ea(kb)]
+            rs = [p["name"], "sum of the sides", add(ra[2], rb[2]),
+                  add(ra[3], rb[3]), None]
+            ri = [p["name"], "pair - sum of the sides",
+                  add(out[-1][2], rs[2], -1.0), add(out[-1][3], rs[3], -1.0),
+                  None]
+            out.extend([ra, rb, rs, ri])
+    return out
+
+
 def write_csv(out, data, rows):
-    """sim_knobs.csv, sim_verify.csv, sim_jobs.csv in out."""
+    """sim_knobs.csv, sim_pairs.csv, sim_verify.csv, sim_jobs.csv in
+    out."""
     files = []
     p = os.path.join(out, "sim_knobs.csv")
     nf = len(data["factors"])
@@ -1350,6 +1633,20 @@ def write_csv(out, data, rows):
                 _g(s / e if s is not None and e else None),
                 ",".join(_g(v) for v in vals)))
     files.append(p)
+    if data.get("pairs"):
+        p = os.path.join(out, "sim_pairs.csv")
+        with open(p, "w") as fh:
+            fh.write("measure,pair,knob,sim_per_10pct,elmore_per_10pct,"
+                     "elmore_by_arc\n")
+            for mi, m in enumerate(data["measures"]):
+                arcs = [a["spec"] for a in m["arcs"]]
+                for r in pair_rows(data, mi):
+                    fh.write("%s,%s,%s,%s,%s,%s\n" % (
+                        _csv(m["name"]), _csv(r[0]), _csv(r[1]), _g(r[2]),
+                        _g(r[3]), _csv("; ".join(
+                            "%s %s" % (a, _g(v)) for a, v in
+                            zip(arcs, r[4]))) if r[4] else ""))
+        files.append(p)
     if data["verify"]:
         p = os.path.join(out, "sim_verify.csv")
         with open(p, "w") as fh:
@@ -1405,6 +1702,20 @@ def summary_lines(data):
             out.append("    %-34s %14s %14s" % (
                 k["label"][:34], _g(k["slope"][mi] * g),
                 _g(e * g) if e is not None else "-"))
+    for p in data.get("pairs", []):
+        out.append("  pair %s: %d capacitors, %s fF (%s <-> %s)" % (
+            p["name"], p["n"], _g(p["c"]), ", ".join(p["a"][:4]),
+            ", ".join(p["b"][:4])))
+        for mi, m in enumerate(data["measures"]):
+            arcs = [a["spec"] for a in m["arcs"]]
+            for r in pair_rows(data, mi):
+                if r[0] != p["name"]:
+                    continue
+                out.append("    %s %-26s simulated %10s  Elmore %10s%s" % (
+                    m["name"], r[1][:26], _g(r[2]), _g(r[3]),
+                    " (" + ", ".join("%s %s" % (a, _g(v)) for a, v in
+                                     zip(arcs, r[4])) + ")"
+                    if r[4] else ""))
     for v in data["verify"]:
         out.append("  what-if %s (%s):" % (v["name"], v["desc"]))
         for mi, m in enumerate(data["measures"]):

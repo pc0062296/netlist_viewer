@@ -971,12 +971,57 @@ region), for large changes where the parts interact or the delay is not
 linear (simulate the What-if file as a whole: `verify = [...]`), and for
 another netlist.
 
+### Net pairs: on which net does the coupling act?
+
+A `[[pair]]` makes knobs for the capacitors between two nets (or two
+sets of nets), optionally only between two layers:
+
+```toml
+[[pair]]
+name = "I-ZN gate"               # optional
+nets = ["I", "ZN"]               # A and B: regex, full match, any case
+layers = ["poly", "nsd|psd"]     # optional: the layer on A, on B
+sides = true                     # default: also the two side knobs
+
+[[measure]]                      # one end to end measure is enough
+name = "tpd_i_zn"
+arcs = ["I:in:XMP0:g", "ZN:rise:XMN3:g"]   # the stages of the path
+```
+
+Three knobs per pair:
+
+* **pair**: the capacitors between A and B scaled (both nets see the
+  change; with the Miller effect of the switching nets);
+* **only A**: the same change of C as a capacitor to ground on the
+  A node of every capacitor of the pair (`Cnlv<idx>_<n> node 0 dC`
+  lines after the capacitor in the scaled netlist; SPF `*|NET` totals
+  follow), B unchanged;
+* **only B**: the same on B.
+
+The side knobs only add C (a capacitor to ground has to be positive):
+they run at 1 + |f - 1| for every factor f, the slope is the same.  With
+one measure from the input port to the output port (no stages), "only
+A" and "only B" say which net the change acts on, and **pair - (only A
++ only B)** is what the coupling does beyond a capacitor to ground on
+each side (the Miller effect when the two nets switch against each
+other; about 0 when one is quiet).  The Elmore side splits the change of
+the measure by arc (stage): a pair capacitor counts on the arc of its
+net with the Miller weight of the settings (`miller_factor`), a side
+only on its own net without it.  `sides = false` gives only the pair
+knob (needed when A and B share nets).  Jobs: 3 knobs x factors x decks
+per pair.  The page shows the **Net pairs** card in the Simulation tab
+and `sim_pairs.csv`; `synth --kind sim` writes `sim_pair.toml` and
+`tb_path.sp` as an example (`--sim sim_pair.toml`).
+
 `netlist_viewer fakesim DECK` is the stand-in simulator of the demo and
 the tests: `.meas tran NAME fakesim net=ZN arc=rise [sink=XMN3:g]
-[rdrv=300] [t0=8p]` gives t0 + the 50 % time of the step response of the
-net's RC network driven through rdrv (`.option fakesim_fail_once`,
-`.option fakesim_sleep=N` for the retry and time limit).  It is not a
-circuit simulator.
+[rdrv=300] [t0=8p] [mf=1]` gives t0 + the 50 % time of the step
+response of the net's RC network driven through rdrv;
+`path=I:in:XMP0:g,ZN:rise:XMN3:g` instead of net / arc / sink adds up
+the stages (one t0); `mf=2` counts the coupling to other signal nets
+twice (a Miller stand-in).  `.option fakesim_fail_once` and `.option
+fakesim_sleep=N` are for the retry and time limit.  It is not a circuit
+simulator.
 
 ## Data check
 
@@ -1095,6 +1140,7 @@ A and in B, not a causal attribution.
 | `compare_attribution.csv` | compare: per net and netlist, the delay change by Ccoupling of coupling group, Cground of layer and R of layer (column `what`) |
 | `<name>_*.csv` | compare: the tables above for every netlist |
 | `sim_knobs.csv` | --sim: per measure and knob the simulated and Elmore slope, the change for +10 %, their ratio and the measured values |
+| `sim_pairs.csv` | --sim: net pairs: per measure the change for +10 % of the pair, only A, only B, their sum and pair - sum (simulated, Elmore, Elmore by arc) |
 | `sim_verify.csv` | --sim: the What-if files simulated as a whole: measured change, sum of the simulated parts, Elmore |
 | `sim_jobs.csv` | --sim: jobs per state and the failed ones with their error |
 

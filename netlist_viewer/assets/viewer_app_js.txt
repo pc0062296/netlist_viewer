@@ -6447,6 +6447,7 @@
         renderSim();
       });
     });
+    simPairs(mi, both, hasElm, sc, fv, unit);
     // what-if files
     $("sm-ver-card").style.display = SIM.verify.length ? "" : "none";
     $("sm-ver").innerHTML = tbl(["what-if", "scaling", "measure", "simulated change", "sum of the simulated parts"].concat(both ? ["Elmore"] : []),
@@ -6460,6 +6461,57 @@
     var jr = Object.keys(J).sort().map(function (k) { return [k, String(J[k]), ""]; });
     (SIM.failed || []).slice(0, 50).forEach(function (f) { jr.push(["failed", f.job, f.error]); });
     $("sm-jobs").innerHTML = tbl(["state", "jobs", "error"], jr, { left: 3 });
+  }
+  // net pairs ([[pair]]): the coupling of two nets scaled, and the same
+  // capacitance to ground on one net only (the sides): with one measure
+  // over both nets the sides say which net the change acts on, pair -
+  // (A + B) is what the coupling does beyond two capacitors to ground
+  function simPairRows(mi) {
+    var m = SIM.measures[mi], byId = {};
+    SIM.knobs.forEach(function (k) { byId[k.id] = k; });
+    var out = [];
+    (SIM.pairs || []).forEach(function (p) {
+      var kc = byId[p.knobs.pc], ka = byId[p.knobs.pa], kb = byId[p.knobs.pb];
+      function r(lab, k, what) {
+        return { pair: p, label: lab, what: what, sim: k ? simSlope(k, mi, false) : null, elm: k ? simSlope(k, mi, true) : null,
+          ea: k && k.ea && k.ea[mi] ? k.ea[mi].map(function (v) { return simNum(v) === null ? null : v * D10; }) : null };
+      }
+      function add(x, y, f) { return x === null || y === null ? null : f(x, y); }
+      var rc = r("pair: " + p.nets[0] + " and " + p.nets[1] + " see it", kc, "pc");
+      out.push(rc);
+      if (ka && kb) {
+        var ra = r("only " + p.nets[0] + " (to ground)", ka, "pa"), rb = r("only " + p.nets[1] + " (to ground)", kb, "pb");
+        var rs = { pair: p, label: "sum of the sides", what: "sum", sim: add(ra.sim, rb.sim, function (x, y) { return x + y; }),
+          elm: add(ra.elm, rb.elm, function (x, y) { return x + y; }), ea: null };
+        var ri = { pair: p, label: "pair - sum of the sides (coupling beyond ground)", what: "int",
+          sim: add(rc.sim, rs.sim, function (x, y) { return x - y; }), elm: add(rc.elm, rs.elm, function (x, y) { return x - y; }), ea: null };
+        out.push(ra, rb, rs, ri);
+      }
+    });
+    return { m: m, rows: out };
+  }
+  function simPairs(mi, both, hasElm, sc, fv, unit) {
+    var P = SIM.pairs || [];
+    $("sm-pair-card").style.display = P.length ? "" : "none";
+    if (!P.length) { return; }
+    var R = simPairRows(mi), m = R.m;
+    $("sm-pair-sub").textContent = "Change of " + m.name + " for +10% of the capacitors between the nets (" + unit + "). " +
+      "\"only X\": the same capacitance added to ground on net X alone (the other net does not see it; +10% only). " +
+      "With one measure over both nets (input port to output port) the sides say which net the change acts on; " +
+      "pair - sum of the sides is what the coupling does beyond two capacitors to ground (both ends move: the Miller effect). " +
+      (both && hasElm ? "Elmore: split by the arcs of the measure (" + m.arcs.map(function (a) { return a.spec; }).join(", ") +
+        "); the coupling counts miller_factor times." : "");
+    var head = ["pair", "capacitors", "knob", "simulated"].concat(both && hasElm ? ["Elmore", "Elmore by arc", "simulated / Elmore"] : []);
+    var body = R.rows.map(function (r) {
+      var p = r.pair, c = [p.name, r.what === "pc" ? p.n + ", " + fmt(p.c, 4) + " fF" : "", r.label, fv(sc(r.sim))];
+      if (both && hasElm) {
+        c.push(fv(sc(r.elm)));
+        c.push(r.ea ? r.ea.map(function (v, i) { return m.arcs[i].net + " " + m.arcs[i].trans + ": " + fv(sc(v)); }).join("; ") : "");
+        c.push(r.sim !== null && r.elm ? fmt(r.sim / r.elm, 3) : "-");
+      }
+      return c;
+    });
+    $("sm-pair").innerHTML = tbl(head, body, { left: 3 });
   }
   // the What-if card: the measures under the factors of the page
   function whatifSim(d, f) {
@@ -6497,6 +6549,9 @@
   }
   window.NLV_TEST.simRows = function (view, mi) { return simRows(view, mi || 0); };
   window.NLV_TEST.simWhatif = function () { return W.sim; };
+  window.NLV_TEST.simPairs = function (mi) {
+    return simPairRows(mi || 0).rows.map(function (r) { return [r.pair.name, r.what, r.sim, r.elm, r.ea]; });
+  };
   window.NLV_TEST.setDmode = function (v) { $("dmode").value = v; setDmode(v); };
 
   // ---------------------------------------------------------- help

@@ -377,6 +377,19 @@ uses the measured values only. The measured value has the driver and the
 receiver in it and the Elmore delay only the wire, so compare the changes
 (ps for +10%), not the % of each one's own value.
 
+Net pairs ([[pair]] nets = ["I", "ZN"], layers optional): which net does a
+coupling change act on, with one measure from the input port to the output
+port? Three knobs: pair scales the capacitors between the nets; only A adds
+the same change of C as a capacitor to ground on the A end of every one of
+them (B unchanged), only B the same on B. The side knobs only add C, at 1 +
+|f - 1| (same slope).
+
+    interaction = pair - (only A + only B)
+                = what the coupling does beyond a capacitor to ground on each side
+                  (the Miller effect when both nets switch; about 0 when one is quiet)
+    Elmore      = split by arc of the measure: a pair capacitor on the arc of its net,
+                  with the Miller weight; a side only on its own net, without it
+
 15. Settings of this run
 ------------------------
 

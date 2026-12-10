@@ -199,8 +199,15 @@ def _value_index(toks, key):
     return None, False
 
 
-def rewrite(path, out_path, nl, fr, fc, header, fmt):
-    """Copy path to out_path with the R / C values scaled."""
+def rewrite(path, out_path, nl, fr, fc, header, fmt, extra=None,
+            gnd="0"):
+    """Copy path to out_path with the R / C values scaled.  extra:
+    capacitors to add, [[capacitor index, node, farad]]: each one to
+    the ground node gnd, written after the line of that capacitor (same
+    subcircuit, same *|NET section)."""
+    add = {}
+    for k, node, v in extra or ():
+        add.setdefault(int(k), []).append((int(node), float(v)))
     rpos = {}
     for k, nm in enumerate(nl.r_name):
         rpos.setdefault(nm, []).append(k)
@@ -222,6 +229,9 @@ def rewrite(path, out_path, nl, fr, fc, header, fmt):
                            minlength=len(nl.nets))
         new += np.bincount(nb[two], weights=(nl.c_val * fc)[two],
                            minlength=len(nl.nets))
+        for k, lst in add.items():
+            for node, v in lst:
+                new[nl.node_net[node]] += v
         for i, n in enumerate(nl.nets):
             if old[i] > 0:
                 net_ratio[n] = new[i] / old[i]
@@ -234,6 +244,7 @@ def rewrite(path, out_path, nl, fr, fc, header, fmt):
         else:
             groups.append([i, i])
     changed = 0
+    after = {}                           # line -> lines to write after it
     for g0, g1 in groups:
         first = lines[g0].strip()
         if not first:
@@ -271,6 +282,16 @@ def rewrite(path, out_path, nl, fr, fc, header, fmt):
         seen[name] = k + 1
         if name not in lst or k >= len(lst[name]):
             continue
+        if c0 == "C" and lst[name][k] in add:
+            ci = lst[name][k]
+            for node, v in add[ci]:
+                tok = nl.node_names[node]
+                for w in words[1:3]:
+                    if nl.node_id.get(w) == node:
+                        tok = w
+                after.setdefault(g1, []).append(
+                    "Cnlv%d_%d %s %s %s" % (ci, len(after.get(g1, [])), tok,
+                                           gnd, _fmt(v)))
         f = float(fac[lst[name][k]])
         if f == 1.0:
             continue
@@ -290,6 +311,14 @@ def rewrite(path, out_path, nl, fr, fc, header, fmt):
                  newline="\n") as fh:
         fh.write("* netlist_viewer scale: %s\n" % header)
         fh.write("* scaled copy of %s\n" % os.path.basename(path))
+        if after:
+            fh.write("* %d capacitors to ground added (Cnlv...)\n" % sum(
+                len(v) for v in after.values()))
+            out = []
+            for i, line in enumerate(lines):
+                out.append(line)
+                out.extend(after.get(i, ()))
+            lines = out
         fh.write("\n".join(lines) + "\n")
     return changed
 

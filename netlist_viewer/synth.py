@@ -1009,9 +1009,15 @@ sim.toml                        simulation file: local runner, decks,
                                 commands, measures, Elmore arcs, verify
 sim_lsf.toml                    the same with bsub (queue, time limit)
 whatif_up.yaml                  a scaling simulated as a whole (verify)
+tb_path.sp                      deck: input port I to ZN in one measure
+                                (fakesim path=; with and without the
+                                Miller effect of the coupling)
+sim_pair.toml                   net pair knob: the I - ZN gate / drain
+                                coupling, and each side alone
 
 Run:
   netlist_viewer analyze cell.sp -c cell.toml --sim sim.toml -o out
+  netlist_viewer analyze cell.sp -c cell.toml --sim sim_pair.toml -o out2
 
 What to look at:
 - header: Delay model (Elmore / simulation vs Elmore / simulation only)
@@ -1023,10 +1029,17 @@ What to look at:
   Simulation tab at once (sums of the simulated layers / pairs)
 - out/sim_knobs.csv, sim_verify.csv, sim_jobs.csv; the job folders in
   nlv_sim/cell/ (deck, run.sh, sim.log, .mt0, result.json)
+- out2: Simulation tab, card 'Net pairs': the I - ZN coupling scaled
+  (both nets see it), only I, only ZN (to ground), and pair - sum of the
+  sides (with the Miller effect, measure tpd_i_zn: about the sum of the
+  sides again; without it, tpd_i_zn_nomiller: about 0); the Elmore
+  change split into the I arc and the ZN arc; out2/sim_pairs.csv
 
 fakesim: the 50 % time of the step response of the net's RC network
 (driver resistance rdrv, every capacitor to ground) plus t0, so its
 sensitivities differ from the Elmore ones like a real simulation.
+path= adds the 50 % times of several nets (the device between them is
+t0); mf=2 counts the coupling to signal nets twice (both ends move).
 """
 SIM_DECKS = {
     "tb_rise.sp": """\
@@ -1034,6 +1047,15 @@ SIM_DECKS = {
 .include 'cell.sp'
 .meas tran tpd_zn_rise fakesim net=ZN arc=rise sink=XMN3:g rdrv=300 t0=8p
 .meas tran tpd_a1_rise fakesim net=A1 arc=rise rdrv=500 t0=6p
+.end
+""",
+    "tb_path.sp": """\
+* input port I to the output: one measure over both nets (fakesim path=)
+.include 'cell.sp'
+.meas tran tpd_i_zn fakesim path=I:in:XMP0:g,ZN:rise:XMN3:g rdrv=300
++ t0=8p mf=2
+.meas tran tpd_i_zn_nomiller fakesim path=I:in:XMP0:g,ZN:rise:XMN3:g
++ rdrv=300 t0=8p mf=1
 .end
 """,
     "tb_fall.sp": """\
@@ -1082,6 +1104,36 @@ arcs = ["A1:rise"]
 name = "tpd_zn_fall"
 arcs = ["ZN:fall:XMN3:g"]
 """
+SIM_PAIR_TOML = """\
+# netlist_viewer simulation file: the coupling of two nets (analyze --sim)
+runner = "local"
+time_limit = 2
+jobs = 4
+work = "nlv_sim_pair"
+factors = [0.8, 1.25]
+knobs = []                     # only the net pair below
+
+[[deck]]
+file = "tb_path.sp"
+commands = '''
+%(cmd)s {deck}
+'''
+measures = ["tpd_i_zn", "tpd_i_zn_nomiller"]
+
+[[measure]]
+name = "tpd_i_zn"              # input port I -> ZN: the I arc to the P
+arcs = ["I:in:XMP0:g", "ZN:rise:XMN3:g"]  # gate + the ZN arc
+
+[[measure]]
+name = "tpd_i_zn_nomiller"
+arcs = ["I:in:XMP0:g", "ZN:rise:XMN3:g"]
+
+[[pair]]
+name = "I-ZN gate"             # the gate / drain coupling of XMP0, XMN0
+nets = ["I", "ZN"]             # net A, net B
+layers = ["poly", "nsd|psd"]   # the layer on I's end, on ZN's end
+sides = true                   # also only I / only ZN (to ground)
+"""
 SIM_WHATIF = """\
 # simulated as a whole (verify): R of the metals +20%, C of group up +30%
 r:
@@ -1127,6 +1179,9 @@ def make_sim(outdir):
             f.write(SIM_TOML % {"runner": runner, "queue": queue,
                                 "cmd": cmd})
         files.append(os.path.join(outdir, nm))
+    with open(os.path.join(outdir, "sim_pair.toml"), "w") as f:
+        f.write(SIM_PAIR_TOML % {"cmd": cmd})
+    files.append(os.path.join(outdir, "sim_pair.toml"))
     for nm, text in (("whatif_up.yaml", SIM_WHATIF),
                      ("README.txt", SIM_README)):
         with open(os.path.join(outdir, nm), "w") as f:

@@ -467,6 +467,9 @@
     <div class="csub">One point per knob: the change of the measure for +10%.  On the dotted line both agree;
       the driver and the receiver are not in the Elmore delay of the wire, so the simulated C changes are often larger.</div>
     <div id="sm-scatter" class="plot"></div></div>
+  <div class="card" id="sm-pair-card"><div class="ctitle">Net pairs: which net the coupling change acts on</div>
+    <div class="csub" id="sm-pair-sub"></div>
+    <div id="sm-pair" class="tblwrap"></div></div>
   <div class="card"><div class="ctitle">Knobs (click a header to sort)</div><div id="sm-table" class="tblwrap"></div></div>
   <div class="card" id="sm-ver-card"><div class="ctitle">What-if files simulated as a whole</div>
     <div class="csub">verify = [...] of the simulation file: the measured change next to the sum of the simulated
@@ -842,7 +845,17 @@ What-if, measured        = value + sum over atomic knobs of change(knob at its f
   <i>simulation vs Elmore</i> shows both side by side; <i>simulation only</i> leaves out the Elmore
   sensitivities (the Sensitivity tab, the Elmore parts of the What-if) and uses the measured values
   only.  The measured value has the driver and the receiver in it and the Elmore delay only the wire,
-  so compare the changes (ps for +10%), not the % of each one's own value.</p></div>
+  so compare the changes (ps for +10%), not the % of each one's own value.</p>
+  <p><b>Net pairs</b> ([[pair]] nets = ["I", "ZN"], layers optional): which net does a coupling
+  change act on, with one measure from the input port to the output port?  Three knobs: <i>pair</i>
+  scales the capacitors between the nets; <i>only A</i> adds the same change of C as a capacitor to
+  ground on the A end of every one of them (B unchanged), <i>only B</i> the same on B.  The side
+  knobs only add C, at 1 + |f - 1| (same slope).</p>
+  <pre>interaction = pair - (only A + only B)
+            = what the coupling does beyond a capacitor to ground on each side
+              (the Miller effect when both nets switch; about 0 when one is quiet)
+Elmore      = split by arc of the measure: a pair capacitor on the arc of its net,
+              with the Miller weight; a side only on its own net, without it</pre></div>
 
   <div class="card" id="h-params"><div class="ctitle">15. Settings of this run</div>
   <div id="h-ptab" class="tblwrap"></div></div>
