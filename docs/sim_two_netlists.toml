@@ -1,0 +1,625 @@
+# netlist_viewer: the settings and the simulations in one file (example,
+# docs/sim_two_netlists.toml; analyze -c THIS_FILE)
+#
+# Two netlists of the cell invd1, A and B, each with two decks:
+#   rise: ZN rises (I falls): I port -> P gates, P drains -> ZN port
+#   fall: ZN falls (I rises): I port -> N gates, N drains -> ZN port
+# one measure per deck from the I port to the ZN port (no stages).  A
+# deck runs with
+#   source hspice.csh
+#   hspice invd1.sp                 -> invd1.mt0
+#
+# Folders (paths in this file are relative to it):
+#   invd1.toml            this file
+#   hspice.csh
+#   A/invd1.spf           netlist A (or invd1.sp + invd1.pos); the
+#   A/invd1.cap           structure (optional) is found next to it
+#   A/rise/invd1.sp       deck of A: .include '../invd1.spf'
+#   A/fall/invd1.sp
+#   B/invd1.spf   B/rise/invd1.sp   B/fall/invd1.sp
+#
+# Run, one analyze per netlist (each takes the decks that include it):
+#   netlist_viewer analyze A/invd1.spf -c invd1.toml -o out_A
+#   netlist_viewer analyze B/invd1.spf -c invd1.toml -o out_B
+# the jobs only written, nothing run (look at a job folder first):
+#   netlist_viewer analyze A/invd1.spf -c invd1.toml --sim-run plan -o out_A
+# Elmore only (the [sim] table not run):
+#   netlist_viewer analyze A/invd1.spf -c invd1.toml --sim none -o out_A
+# A against B (Elmore; compare does not simulate):
+#   netlist_viewer compare A/invd1.spf B/invd1.spf -c invd1.toml --name A,B
+#
+# Every setting is at its built-in default and commented out (# key =
+# default): remove the # to change one.  netlist_viewer config --template
+# FILE writes such a file (with the [sim] keys, no decks).
+
+# ----------------------------------------------------------------------
+# netlist reading and net roles
+# ----------------------------------------------------------------------
+
+# SPICE node naming '<net><delimiter><suffix>'; a node name without the
+# delimiter is the net name itself (SPF uses *|DELIMITER)
+# example:
+#   spice_delimiter = ":"
+# default: "&"
+# spice_delimiter = "&"
+
+# resistors <= short_threshold (ohm) are shorts: their nodes are merged
+# default: 1e-06
+# short_threshold = 1e-06
+
+# node names that mean ground in capacitor lines (SPF *|GROUND_NET is added
+# automatically)
+# example:
+#   ground_nodes = ["0", "gnd!"]
+# default: ["0"]
+# ground_nodes = ["0"]
+
+# model name regex of P transistors (checked before nmos_models)
+# example:
+#   pmos_models = '(?i)^(pch|pfet)\w*'
+# default: '(?i)(^p|pch|pmos|pfet)'
+# pmos_models = '(?i)(^p|pch|pmos|pfet)'
+
+# model name regex of N transistors
+# default: '(?i)(^n|nch|nmos|nfet)'
+# nmos_models = '(?i)(^n|nch|nmos|nfet)'
+
+# canonical layer names matching this regex are via / contact layers (a
+# resistor between two different layers is a via too)
+# default: '(?i)^(via\w*|v\d+\w*|vd|vg|vint\w*|co|cont\w*|ct\w*|cut\w*)$'
+# via_layers = '(?i)^(via\w*|v\d+\w*|vd|vg|vint\w*|co|cont\w*|ct\w*|cut\w*)$'
+
+# terminal order of 4-terminal transistors on instance lines (SPF *|I pin
+# names override)
+# default: ["d", "g", "s", "b"]
+# mos_terminals = ["d", "g", "s", "b"]
+
+# nets whose name matches this regex are power nets: no Elmore; effective
+# resistance from the port to every device pin and an IR map with equal pin
+# currents instead
+# example:
+#   power_nets = '(?i)^(vdd|vss|vcc|gnd)\w*$'
+# default: '(?i)^(vdd|vss|vpp|vbb|vnw|vpw|vcc|gnd|vdd\w*|vss\w*)$'
+# power_nets = '(?i)^(vdd|vss|vpp|vbb|vnw|vpw|vcc|gnd|vdd\w*|vss\w*)$'
+
+# regex: nets that are VDD rails (empty: power nets fed mostly by P devices,
+# or by name); also power nets.  CLI: --vdd NET,NET
+# example:
+#   vdd_nets = '^(VDD|VDDM)$'
+# default: ''
+# vdd_nets = ''
+
+# regex: nets that are VSS / ground rails (empty: power nets fed mostly by N
+# devices, or by name); also power nets.  CLI: --vss
+# example:
+#   vss_nets = '^VSS$'
+# default: ''
+# vss_nets = ''
+
+# regex: nets that are signals even if power_nets / vdd_nets / vss_nets
+# match.  CLI: --signal
+# example:
+#   signal_nets = '^VDD_SENSE$'
+# default: ''
+# signal_nets = ''
+
+
+# ----------------------------------------------------------------------
+# delay analysis
+# ----------------------------------------------------------------------
+
+# coupling capacitors to signal nets count miller_factor times (0 same
+# direction, 1 quiet neighbour, 2 opposite); to power nets always 1
+# example:
+#   miller_factor = 2.0       # worst case
+# default: 1.0
+# miller_factor = 1.0
+
+# driver resistance in ohm; adds the load term R_drv * Ctot to every arc (0
+# = off)
+# example:
+#   driver_res = 500.0
+# default: 0.0
+# driver_res = 0.0
+
+# per arc, the per-element decomposition is computed for at most this many
+# sinks (the slowest ones); delays of all sinks are always computed
+# default: 200
+# max_sinks = 200
+
+# power nets: effective resistance is computed for at most this many device
+# pins (a random subset beyond)
+# default: 2000
+# max_power_pins = 2000
+
+
+# ----------------------------------------------------------------------
+# sensitivity and process ranking
+# ----------------------------------------------------------------------
+
+# a wire is a neck candidate when its resistance per length is >=
+# neck_factor times the median of its layer (a via: its resistance >=
+# neck_factor times the median of its via class)
+# default: 2.0
+# neck_factor = 2.0
+
+# neck candidates are reported only when their share of the delay or of the
+# effective resistance is >= neck_min_share (0.005 = 0.5%)
+# default: 0.005
+# neck_min_share = 0.005
+
+# a via carrying >= this fraction of the sink current alone is reported as a
+# single-via bottleneck
+# default: 0.9
+# single_via_share = 0.9
+
+# process ranking: default relative variation of resistance per layer (0.10
+# = 10%)
+# default: 0.1
+# process_sigma_r = 0.1
+
+# process ranking: default relative variation of capacitance per layer (0.05
+# = 5%)
+# default: 0.05
+# process_sigma_c = 0.05
+
+# process_sigma: a table, see [process_sigma] at the end of this file
+
+# process ranking: also recompute the delay exactly with the resistance of
+# each layer scaled (the linear value is first order)
+# default: true
+# process_exact = true
+
+
+# ----------------------------------------------------------------------
+# version diff and comparison
+# ----------------------------------------------------------------------
+
+# diff: tile size in um for the region map of the delay difference, or auto
+# (about 24 tiles across the net)
+# example:
+#   diff_tile = 2.0
+# default: "auto"
+# diff_tile = "auto"
+
+# compare: the delay split by layer (Delay by layer, Sensitivity and the
+# delay attribution of the Compare tab) is embedded for this many nets, the
+# slowest; 0 = every net.  The other tables use every net
+# default: 400
+# compare_detail_nets = 400
+
+
+# ----------------------------------------------------------------------
+# structure file and 3D view
+# ----------------------------------------------------------------------
+
+# structure file x/y unit in um (e.g. 0.001 when the file is in nm), or
+# auto: chosen so that the structure matches the netlist extent
+# example:
+#   struct_xy_scale = 0.001   # structure file in nm
+# default: "auto"
+# struct_xy_scale = "auto"
+
+# structure file z unit in um (stack z values and explicit z in boxes /
+# poly)
+# default: 1.0
+# struct_z_scale = 1.0
+
+# z of the shapes of a structure layer with plotLayer / capLayer: plotLayer
+# = the z of the layer that draws them (plotLayer > capLayer > ID, the first
+# with a z); own = the layer's own z (z0 z1 on its layer line, else its ';
+# z=' stack entry) when it has one, else as plotLayer.  Name, layer row and
+# colour always come from plotLayer > capLayer > ID
+# example:
+#   struct_layer_z = "own"
+# default: "plotLayer"
+# struct_layer_z = "plotLayer"
+
+# 3D view: structure shapes within this distance (um) of the viewed nets are
+# included
+# default: 1.0
+# struct_margin = 1.0
+
+# 3D view: number of nets embedded when --view-net is not given (the slowest
+# signal nets)
+# default: 3
+# view_nets = 3
+
+# 3D view: per arc, the per-element data of this many sinks (the slowest) is
+# embedded
+# default: 4
+# view_sinks = 4
+
+# input nets (port to gates, arc 'in'): the per-element data and the delay
+# split of this many sinks (the slowest) are kept and embedded, so that
+# every gate can be looked at on its own (Sensitivity, What-if, Compare); at
+# least view_sinks
+# default: 64
+# input_sinks = 64
+
+# report page: charts are embedded for this many nets (the slowest signal
+# nets plus the nets of the 3D view); the portfolio table always lists every
+# net
+# default: 50
+# report_nets = 50
+
+# 3D view: resistors in series (same layer, straight, no branch, pin or via
+# in between) are drawn as one segment; their delay and Reff contributions
+# are summed (exact for a series chain)
+# default: true
+# view_merge = true
+
+# 3D view: for every net of the view, this many of its aggressor nets
+# (largest delay cost) are embedded too, so they can be shown next to it
+# default: 3
+# view_aggressors = 3
+
+# 3D view: also embed power nets as aggressors (power grids can be large)
+# default: false
+# view_power_aggressors = false
+
+# 3D view: at most this many coupling capacitor groups (per victim node and
+# aggressor node) per net are embedded (largest delay cost first)
+# default: 20000
+# max_view_caps = 20000
+
+# 3D view: coupling on structure faces is accumulated from at most this many
+# capacitor groups per net (the largest)
+# default: 200000
+# max_face_caps = 200000
+
+# 3D view: at most this many structure faces with coupling per net are
+# embedded (largest coupling or delay cost first)
+# default: 20000
+# max_view_faces = 20000
+
+# coupling page: besides the report nets, the nets with the largest coupling
+# capacitance are victims in the coupling matrix too
+# default: 30
+# matrix_nets = 30
+
+# 3D view: embed every node of the viewed nets (with coordinates); false:
+# only branch points, chain ends and pins (smaller page)
+# default: true
+# view_all_nodes = true
+
+# 3D view: at most this many nodes per net (pins and branch points first,
+# the others evenly sampled)
+# default: 300000
+# max_view_nodes = 300000
+
+# 3D view: at most this many resistors per net are embedded (the smallest
+# contributions are dropped beyond)
+# default: 300000
+# max_view_elems = 300000
+
+# 3D view: at most this many structure shapes are embedded
+# default: 200000
+# max_view_polys = 200000
+
+# 3D view: x scale when the page opens and after 'reset scales' (0.1 .. 100;
+# changeable in the page)
+# default: 1.0
+# view_x_scale = 1.0
+
+# 3D view: y scale when the page opens and after 'reset scales'
+# default: 1.0
+# view_y_scale = 1.0
+
+# 3D view: z scale when the page opens and after 'reset scales' (e.g. 5 to
+# stretch thin layers)
+# default: 1.0
+# view_z_scale = 1.0
+
+# 3D view: draw thin lines along the edges of the structure shapes when the
+# page opens (Structure panel: edges)
+# default: false
+# view_edges = false
+
+# 3D view: a click colours the clicked shape, wire or node and draws its
+# edges thick (View panel: click selection)
+# default: true
+# view_select = true
+
+# 3D view: colour of the click selection (#rrggbb)
+# default: "#ff2bd6"
+# view_select_color = "#ff2bd6"
+
+
+# ----------------------------------------------------------------------
+# signal paths
+# ----------------------------------------------------------------------
+
+# signal paths (input net -> output net through the devices) shown in the 3D
+# view, 'IN:OUT' each; empty: every input port net to the nets it reaches
+# (at most max_signal_paths).  CLI: --path I:ZN
+# example:
+#   signal_paths = ['I:ZN', 'A1:ZN']
+# default: []
+# signal_paths = []
+
+# at most this many input -> output paths (each with output rise and fall)
+# default: 24
+# max_signal_paths = 24
+
+# signal paths: at most this many device stages from input to output
+# default: 4
+# path_max_stages = 4
+
+# signal paths: capacitance (fF) put at every gate pin, so the current of a
+# net flows to the gates it drives (the netlist has no gate capacitance)
+# default: 0.1
+# path_pin_cap = 0.1
+
+# signal paths: load capacitance (fF) at the port of an output net, so the
+# current flows out of the cell
+# default: 1.0
+# path_port_load = 1.0
+
+# signal paths: supply voltage (V): charge per transition = capacitance x
+# path_vdd (changeable in the page)
+# default: 0.75
+# path_vdd = 0.75
+
+# signal paths: transition time (ps) for the average current = charge / time
+# (changeable in the page)
+# default: 20.0
+# path_slew = 20.0
+
+
+# ----------------------------------------------------------------------
+# layer names, heights and ground
+# ----------------------------------------------------------------------
+
+# layer_map: a table, see [layer_map] at the end of this file
+
+# z of netlist layers missing from the structure stack, one rule per entry:
+# 'REGEX TARGET'.  TARGET: a stack layer name (same z), two layer names
+# (between them) or two numbers (z bottom, z top in um).  The first rule
+# whose regex matches the layer name wins.  CLI: --z-map FILE (one rule per
+# line, # comments)
+# example:
+#   layer_z_map = [
+#       '^M1_dr$     M1',          # same z as M1
+#       '^VIA_X\w*$  M1 M2',       # between M1 and M2
+#       '^NSUB$      -0.0001 0',   # z bottom, z top (um)
+#   ]
+# default: []
+# layer_z_map = []
+
+# capacitors to nodes at or below this z (um) are ground capacitors
+# (substrate / NSUB ...), not coupling.  auto: the z line of the stack
+# marked 'groundplane', else 0 (only with a structure file); off: no z rule
+# example:
+#   ground_z = 0.0
+#   ground_z = "off"
+# default: "auto"
+# ground_z = "auto"
+
+# tolerance (um) of ground_z
+# default: 0.001
+# ground_z_tol = 0.001
+
+# regex: netlist layers whose nodes are ground (in addition to ground_z)
+# example:
+#   ground_layers = '^(NSUB|PSUB|NWELL)$'
+# default: ''
+# ground_layers = ''
+
+
+# ----------------------------------------------------------------------
+# layer groups and colours (statistics and the page)
+# ----------------------------------------------------------------------
+
+# layer_merge: a table, see [layer_merge] at the end of this file
+
+# cap_groups: a table, see [cap_groups] at the end of this file
+
+# layer_colors: a table, see [layer_colors] at the end of this file
+
+# net_colors: a table, see [net_colors] at the end of this file
+
+
+# ======================================================================
+# Tables.  Every key = value line after a [name] header belongs to that
+# table, so the tables come last: put other settings above them.
+# ======================================================================
+
+# canonical name = [raw layer names]: maps netlist layer names (SPF
+# LAYER_MAP or .pos names) to one canonical name, which is looked up in the
+# structure stack (the netlist_cmp form with an a and a b list is accepted
+# too).  A raw name that is not listed maps to itself.  'netlist_viewer
+# stack STRUCT --netlist N -o FILE' writes a template
+# example:
+#   M1 = ["metal1", "M1_dr"]
+#   VIA1 = ["via1", "V1"]
+#   M2 = { a = ['metal2'], b = ['M2_dr'] }   # netlist_cmp form
+# default: empty
+# add entries below the header
+[layer_map]
+
+# merged layer = [member layers]: layers counted as one layer in the
+# statistics (Net report, Coupling, What-if, Sensitivity, pie charts), e.g.
+# a = ['a1', 'a2', 'a3'].  Each member is a regular expression for the whole
+# layer name, case-insensitive (a plain name matches that layer).  A layer
+# belongs to the first merged layer that matches it; a layer with the name
+# of a merged layer belongs to it.  The 3D view, the z and the structure
+# keep the single layers.  Changeable in the page (Groups tab)
+# example:
+#   a = ['a1', 'a2', 'a3']
+#   poly = ['(a|b)_poly']
+#   M1 = ['M1', 'M1_\w+']    # M1 and M1_dr, M1_x ...
+# default: empty
+# add entries below the header
+[layer_merge]
+
+# group = ['SIDE <-> SIDE', ...]: capacitance between these layers counted
+# as one group in the statistics, the What-if and the Sensitivity, e.g. cf =
+# ['a_poly|b_poly <-> nsd|psd'].  SIDE is a regular expression for the whole
+# layer name (its own or its merged name), case-insensitive; GND is the side
+# of ground capacitors; the two sides in either order.  A layer pair belongs
+# to the first group that matches it.  Changeable in the page (Groups tab)
+# example:
+#   cf = ['a_poly|b_poly <-> nsd|psd']
+#   gate_gnd = ['poly <-> GND']     # a merged name
+#   m1_m2 = ['M1 <-> M2', 'M1 <-> VIA1']
+# default: empty
+# add entries below the header
+[cap_groups]
+
+# name = '#rrggbb': colour of a layer, merged layer or cap group in the 3D
+# view (structure, wires and nodes by layer) and in the charts.  The name is
+# a regular expression for the whole name, case-insensitive; a key equal to
+# the name wins over patterns.  Layers without a colour take the default
+# palette.  Changeable in the page (Groups tab)
+# example:
+#   M1 = '#257de0'
+#   'V\w*' = '#9c9c9c'     # every layer named V...
+#   cf = '#f47230'          # a cap group
+# default: empty
+# add entries below the header
+[layer_colors]
+
+# net = '#rrggbb': colour of a net in the 3D view when 'net colours' is on
+# (several nets at once, each in its colour).  The net is a regular
+# expression for the whole net name, case-insensitive, e.g. 'CLK\w*' =
+# '#f47230'.  Changeable in the page (3D view, Nets)
+# example:
+#   ZN = '#00b894'
+#   'CLK\w*' = '#f47230'
+# default: empty
+# add entries below the header
+[net_colors]
+
+# process ranking: per layer overrides of process_sigma_r / process_sigma_c:
+# layer = { r = x, c = y }
+# example:
+#   M1 = { r = 0.12, c = 0.06 }
+#   VIA1 = { r = 0.2 }
+#   a = { r = 0.08 }       # a merged layer
+#   cf = { c = 0.1 }       # a cap group
+# default: empty
+# add entries below the header
+[process_sigma]
+
+
+# ======================================================================
+# Simulations: analyze -c invd1.toml runs them.  Every key = value line
+# after [sim] belongs to it, so [sim] comes after the settings and the
+# tables.  Keys not given: commented out with their default.
+# ======================================================================
+[sim]
+# lsf: bsub (local: jobs on this machine)
+runner = "lsf"
+# local: jobs at once
+# jobs = 4
+# lsf: bsub -q (empty: the default queue)
+# queue = ""
+# minutes per job (lsf: bsub -W; local: the job is killed)
+# time_limit = 10
+# a failed job (exit, no .mt0, time limit) is run again this often
+# retries = 2
+# lsf: jobs in the queue at once
+# max_running = 200
+# lsf: seconds between two bjobs
+# poll = 15
+# hours to wait for all jobs
+# max_wait = 24.0
+# lsf: the commands (a full path if they are not on PATH)
+# bsub = "bsub"
+# bjobs = "bjobs"
+# bkill = "bkill"
+# lsf: more bsub options, e.g. "-R rusage[mem=2000]"
+# bsub_options = ""
+# lsf: job name prefix (bsub -J)
+# job_name = "nlv"
+# the commands are csh (source hspice.csh): run them with csh
+shell = "/bin/csh"
+# job folders: nlv_sim/<netlist>/<knob>/<deck>/ (B: nlv_sim/invd1_<hash>/,
+# the same netlist name in another folder)
+# work = "nlv_sim"
+# every knob is simulated at these factors (> 0, not 1): the slope at 1
+# factors = [0.9, 1.1]
+# r_layers: R of one layer; c_pairs: C of one layer pair (coupling and
+# ground); groups: the merged layers and cap groups of the settings; all:
+# all R, all C.  Jobs: (1 + knobs x factors) x 2 decks per netlist
+# knobs = ["r_layers", "c_pairs", "groups", "all"]
+# R and C of single nets (regular expressions), e.g. ["I", "ZN"]
+# nets = []
+# c_pairs: skip layer pairs with a smaller share of the total C (fewer
+# jobs), e.g. 0.01
+# c_min_share = 0.0
+# what-if files (exported by the page) simulated as a whole
+# verify = []
+# keep the scaled netlist copies after the jobs
+# keep_netlists = false
+
+# The decks.  A deck is for the netlist it includes (.include
+# '../invd1.spf' in A/rise/invd1.sp: netlist A), so analyze A runs the
+# decks of A only.  The job folder gets a copy of the deck with the
+# .include pointed at the scaled netlist; the commands run there with
+# the shell above.  Relative paths in the commands are relative to the
+# job folder: {sim_dir} is the folder of this file, {orig_dir} the
+# deck's own folder.  Both decks are called invd1.sp: name = gives each
+# its own job folder.  Both measure tpd: the measures are rise:tpd and
+# fall:tpd (deck name:measure; other names in the two decks, e.g.
+# tpd_rise and tpd_fall, keep their own names).
+[[sim.deck]]
+name = "rise"
+file = "A/rise/invd1.sp"
+commands = '''
+source {sim_dir}/hspice.csh
+hspice invd1.sp
+'''
+# mt0 = "invd1.mt0"            # default: <deck file name>.mt0
+measures = ["tpd"]
+
+[[sim.deck]]
+name = "fall"
+file = "A/fall/invd1.sp"
+commands = '''
+source {sim_dir}/hspice.csh
+hspice invd1.sp
+'''
+measures = ["tpd"]
+
+[[sim.deck]]
+name = "rise"
+file = "B/rise/invd1.sp"
+commands = '''
+source {sim_dir}/hspice.csh
+hspice invd1.sp
+'''
+measures = ["tpd"]
+
+[[sim.deck]]
+name = "fall"
+file = "B/fall/invd1.sp"
+commands = '''
+source {sim_dir}/hspice.csh
+hspice invd1.sp
+'''
+measures = ["tpd"]
+
+# The Elmore arcs of a measure (the page compares the change of the
+# measure with the change of their Elmore delay): NET:ARC[:SINK], ARC
+# rise (P pull-up), fall (N pull-down), in (input net: port to gates);
+# SINK a pin (XMP0:g), port:NAME, pmos / nmos (the slowest P / N gate
+# pin).  Several arcs are added up: here the I net and the ZN net.
+[[sim.measure]]
+name = "rise:tpd"
+arcs = ["I:in:pmos", "ZN:rise:port:ZN"]
+# ps ns fs s us (the .mt0 is in s); ff pf ua ma uw mw mv v a
+# unit = "ps"
+
+[[sim.measure]]
+name = "fall:tpd"
+arcs = ["I:in:nmos", "ZN:fall:port:ZN"]
+
+# Optional: which net a coupling change acts on (pair, only I, only ZN;
+# 3 knobs x factors x decks more jobs)
+# [[sim.pair]]
+# name = "I-ZN"                # default: "A <-> B"
+# nets = ["I", "ZN"]           # regular expressions
+# layers = []                  # e.g. ["poly", "nsd|psd"]: on I, on ZN
+# sides = true

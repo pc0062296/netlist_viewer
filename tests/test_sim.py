@@ -184,11 +184,11 @@ class TestSimParts(unittest.TestCase):
                 ("runner = 'pbs'\n" + good, "runner"),
                 ("factors = [1.0, 1.1]\n" + good, "factors"),
                 ("knobs = ['layers']\n" + good, "knobs"),
-                ("x = 1\n", "unknown key"),
+                ("x = 1\n", "no [sim] table"),
                 ("jobs = 2\n", "no [[deck]]"),
                 (good.replace("tb.sp\"\nc", "nofile.sp\"\nc"), "no such"),
                 (good + '[[deck]]\nfile = "tb.sp"\ncommands = "s"\n'
-                 'measures = ["c"]\n', "same file name"),
+                 'measures = ["c"]\n', "two decks named"),
                 (good + '[[measure]]\nname = "zz"\n', "in no deck"),
                 (good + '[[measure]]\nname = "a"\nunit = "parsec"\n',
                  "unit"),
@@ -724,6 +724,243 @@ const { chromium } = require('playwright');
                                1.0, delta=0.02)
         self.assertAlmostEqual(wi["de"], 0.2 * meas["elmore"], places=9)
         self.assertEqual(wi["extr"], 0)
+
+
+def _page_data(out):
+    with open(os.path.join(out, "index.html")) as fh:
+        html = fh.read()
+    a = html.index('<script id="nlv-data" type="application/json">')
+    a = html.index(">", a) + 1
+    return json.loads(html[a:html.index("</script>", a)])
+
+
+class TestSimTwoNetlists(unittest.TestCase):
+    """One settings file with the [sim] table for two netlists (synth
+    --kind sim, ab/): decks picked by their .include, decks and measures
+    of the same name, work folders, --sim none; the template and the
+    example of docs/ (run with csh and a stand-in hspice)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp(prefix="nlv_simab_")
+        demo = os.path.join(cls.d, "demo")
+        _quiet(synth.make, demo, 3, 0.25, "sim")
+        cls.ab = os.path.join(demo, "ab")
+        cls.toml = os.path.join(cls.ab, "invd1.toml")
+        with open(cls.toml) as fh:
+            text = fh.read()
+        text = text.replace("factors = [0.9, 1.1]", "factors = [1.2]")
+        text = text.replace('knobs = ["r_layers", "c_pairs", "groups", '
+                            '"all"]', 'knobs = ["all"]')
+        _write(cls.toml, text)
+        cls.na = os.path.join(cls.ab, "A", "invd1.sp")
+        cls.nb = os.path.join(cls.ab, "B", "invd1.sp")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.d, ignore_errors=True)
+
+    def _run(self, *argv):
+        rc, log = _quiet(cli.main, list(argv))
+        self.assertEqual(rc, 0, log)
+        return log
+
+    def test_two_netlists_one_file(self):
+        oa = os.path.join(self.d, "outA")
+        ob = os.path.join(self.d, "outB")
+        log = self._run("analyze", self.na, "-c", self.toml, "-o", oa)
+        self.assertIn("sim: the [sim] table of", log)
+        self.assertIn("2 of 4 decks are for other netlists", log)
+        self._run("analyze", self.nb, "-c", self.toml, "-o", ob)
+        sa, sb = _page_data(oa)["sim"], _page_data(ob)["sim"]
+        for s in (sa, sb):
+            self.assertEqual(s["jobs"], {"done": 6})
+            self.assertEqual([m["name"] for m in s["measures"]],
+                             ["rise:tpd", "fall:tpd"])
+            # pmos / nmos: the gate of that transistor; the ZN port
+            self.assertEqual([[a["sink"] for a in m["arcs"]]
+                              for m in s["measures"]],
+                             [["XMP0:g", "port:ZN"],
+                              ["XMN0:g", "port:ZN"]])
+        # B: every capacitor x 1.2, so its Elmore delay too
+        for ma, mb in zip(sa["measures"], sb["measures"]):
+            self.assertAlmostEqual(mb["elmore"] / ma["elmore"], 1.2,
+                                   places=6)
+            self.assertGreater(mb["base"], ma["base"])
+        # one work folder per netlist, the same name in another folder
+        work = os.path.join(self.ab, "nlv_sim")
+        names = sorted(os.listdir(work))
+        self.assertEqual(len(names), 2)
+        self.assertEqual(names[0], "invd1")
+        self.assertTrue(names[1].startswith("invd1_"))
+        with open(os.path.join(work, names[0], simrun.OWNER)) as fh:
+            self.assertEqual(fh.read().strip(), os.path.abspath(self.na))
+        jd = os.path.join(work, "invd1", "base")
+        self.assertEqual(sorted(os.listdir(jd)), ["fall", "rise"])
+        self.assertTrue(os.path.isfile(os.path.join(jd, "rise",
+                                                    "invd1.mt0")))
+        # again: every job from the cache; the run file repeats it
+        log = self._run("analyze", self.na, "-c", self.toml, "-o", oa)
+        self.assertIn("6 cached", log)
+        log = self._run("run", os.path.join(oa, "run.toml"), "-o",
+                        os.path.join(self.d, "outA2"))
+        self.assertIn("6 cached", log)
+        # --sim none: no simulations
+        on = os.path.join(self.d, "outN")
+        log = self._run("analyze", self.na, "-c", self.toml, "--sim",
+                        "none", "-o", on)
+        self.assertNotIn("sim:", log)
+        self.assertIsNone(_page_data(on).get("sim"))
+        # --sim FILE without -c: the file is the settings file too
+        log = self._run("analyze", self.na, "--sim", self.toml, "-o",
+                        os.path.join(self.d, "outS"))
+        self.assertIn("settings: the file of --sim", log)
+        self.assertIn("layer_merge", log)
+        self.assertIn("6 cached", log)
+        # compare reads the settings and says it does not simulate
+        log = self._run("compare", self.na, self.nb, "-c", self.toml,
+                        "--name", "A,B", "--no-3d", "-o",
+                        os.path.join(self.d, "outAB"))
+        self.assertIn("compare does not simulate", log)
+
+    def test_selection_errors(self):
+        from netlist_viewer import config
+        cfg = config.load(self.toml, auto=False)
+        self.assertEqual(cfg.sim_files, [self.toml])
+        self.assertEqual(cfg["struct_xy_scale"], 0.001)
+        sp = simrun.read_spec(self.toml, self.nb, lambda m: None)
+        self.assertEqual([(d["name"], os.path.basename(os.path.dirname(
+            os.path.dirname(d["file"])))) for d in sp["decks"]],
+            [("rise", "B"), ("fall", "B")])
+        self.assertEqual([d["labels"] for d in sp["decks"]],
+                         [["rise:tpd"], ["fall:tpd"]])
+        other = _write(os.path.join(self.d, "other.sp"), "* x\n")
+        with self.assertRaises(SimError) as cm:
+            simrun.read_spec(self.toml, other)
+        self.assertIn("no deck includes the netlist", str(cm.exception))
+        with open(self.toml) as fh:
+            text = fh.read()
+        for new, msg in (
+                (text.replace('name = "rise:tpd"', 'name = "tpd"'),
+                 "is a measure of the decks rise, fall"),
+                (text.replace('name = "rise"\n', 'name = "r/1"\n', 1),
+                 "letters, digits"),
+                (text.replace('name = "fall"\n', 'name = "rise"\n', 1),
+                 "two decks named rise"),
+                (text.replace('name = "rise:tpd"', 'name = "zz"'),
+                 "in no deck")):
+            p = _write(os.path.join(self.ab, "bad.toml"), new)
+            with self.assertRaises(SimError) as cm:
+                simrun.read_spec(p, self.na)
+            self.assertIn(msg, str(cm.exception))
+        # without names: the folder makes the decks of the same file
+        # name different (rise_invd1, fall_invd1)
+        p = _write(os.path.join(self.ab, "noname.toml"), text.replace(
+            'name = "rise"\n', "").replace('name = "fall"\n', "").replace(
+                '"rise:tpd"', '"rise_invd1:tpd"').replace(
+                    '"fall:tpd"', '"fall_invd1:tpd"'))
+        sp = simrun.read_spec(p, self.na)
+        self.assertEqual([d["name"] for d in sp["decks"]],
+                         ["rise_invd1", "fall_invd1"])
+        self.assertEqual([m["name"] for m in sp["measures"]],
+                         ["rise_invd1:tpd", "fall_invd1:tpd"])
+        self.assertEqual(sp["measures"][0]["arcs"][0], "I:in:pmos")
+        # sinks
+        dt = {"XMP0": "p", "XMN0": "n"}
+        self.assertTrue(simrun._sink_ok("XMP0:g", "pmos", dt))
+        self.assertFalse(simrun._sink_ok("XMP0:d", "pmos", dt))
+        self.assertFalse(simrun._sink_ok("XMN0:g", "PMOS", dt))
+        self.assertTrue(simrun._sink_ok("XMN0:g", "nmos", dt))
+        self.assertTrue(simrun._sink_ok("port:ZN", "PORT:zn", dt))
+
+    def test_template(self):
+        from netlist_viewer import config
+        p = os.path.join(self.d, "tpl.toml")
+        self._run("config", "--template", p, "--defaults")
+        with open(p) as fh:
+            text = fh.read()
+        text.encode("ascii")
+        for k, v, _ in config.SETTINGS:
+            if isinstance(v, dict):
+                self.assertIn("\n[%s]\n" % k, text)
+            else:
+                self.assertIn("\n# %s = " % k, text)
+        for k in simrun.SPEC_KEYS:
+            if k not in ("deck", "measure", "pair"):
+                self.assertIn("\n# %s = " % k, text, k)
+        for k in ("[[sim.deck]]", "[[sim.measure]]", "[[sim.pair]]"):
+            self.assertIn("# " + k, text)
+        cfg = config.load(p, auto=False)
+        self.assertFalse(cfg.sim_files)          # no deck: no simulation
+        with self.assertRaises(SimError) as cm:
+            simrun.read_spec(p)
+        self.assertIn("no [[deck]]", str(cm.exception))
+        # --write over a file with [sim]: the note, the .bak
+        q = os.path.join(self.d, "w.toml")
+        shutil.copyfile(self.toml, q)
+        log = self._run("config", "-c", q, "--write", q)
+        self.assertIn("had a [sim] table", log)
+        self.assertTrue(os.path.isfile(q + ".bak"))
+
+    def test_example_file(self):
+        """docs/sim_two_netlists.toml is up to date and runs (csh, source
+        hspice.csh, hspice invd1.sp -> invd1.mt0; a stand-in hspice)."""
+        from netlist_viewer import config, helpdoc
+        with io.open(helpdoc.SIM_EXAMPLE, encoding="ascii") as fh:
+            ex = fh.read()
+        # after a change of a setting: python -m netlist_viewer.helpdoc
+        self.assertEqual(simrun.example_two_netlists(), ex)
+        for k, v, _ in config.SETTINGS:
+            self.assertIn("\n[%s]\n" % k if isinstance(v, dict) else
+                          "\n# %s = " % k, ex)
+        for k in simrun.SPEC_KEYS:
+            if k not in ("deck", "measure", "pair"):
+                self.assertRegex(ex, r"\n(# )?%s = " % k)
+        csh = shutil.which("csh") or shutil.which("tcsh")
+        if not csh:
+            self.skipTest("no csh")
+        root = os.path.join(self.d, "ex")
+        g = os.path.join(self.d, "g")
+        _quiet(synth.make, g, 3, 0.25, "groups")
+        with open(os.path.join(g, "groups.spf")) as fh:
+            spf = fh.read()
+        bind = os.path.join(root, "bin")
+        os.makedirs(bind)
+        hs = _write(os.path.join(bind, "hspice"), "#!/bin/sh\n%s \"$@\"\n"
+                    % synth.fakesim_command())
+        os.chmod(hs, 0o755)
+        _write(os.path.join(root, "hspice.csh"), "setenv PATH %s:$PATH\n"
+               % bind)
+        for n in ("A", "B"):
+            for tr, gate in (("rise", "XMP0:g"), ("fall", "XMN0:g")):
+                os.makedirs(os.path.join(root, n, tr))
+                _write(os.path.join(root, n, tr, "invd1.sp"),
+                       "* %s %s\n.include '../invd1.spf'\n.meas tran tpd "
+                       "fakesim path=I:in:%s,ZN:%s:port:ZN rdrv=300 t0=8p"
+                       "\n.end\n" % (n, tr, gate, tr))
+            _write(os.path.join(root, n, "invd1.spf"), spf)
+        text = ex.replace('runner = "lsf"', 'runner = "local"').replace(
+            "# factors = [0.9, 1.1]", "factors = [1.2]").replace(
+                '# knobs = ["r_layers", "c_pairs", "groups", "all"]',
+                'knobs = ["all"]').replace('shell = "/bin/csh"',
+                                           'shell = "%s"' % csh)
+        toml = _write(os.path.join(root, "invd1.toml"), text)
+        for n in ("A", "B"):
+            out = os.path.join(self.d, "ex_out" + n)
+            self._run("analyze", os.path.join(root, n, "invd1.spf"), "-c",
+                      toml, "-o", out)
+            s = _page_data(out)["sim"]
+            self.assertEqual(s["jobs"], {"done": 6})
+            self.assertEqual([[a["sink"] for a in m["arcs"]]
+                              for m in s["measures"]],
+                             [["XMP0:g", "port:ZN"],
+                              ["XMN0:g", "port:ZN"]])
+            self.assertTrue(all(m["base"] for m in s["measures"]))
+        jd = os.path.join(root, "nlv_sim", "invd1", "base", "rise")
+        with open(os.path.join(jd, "run.sh")) as fh:
+            self.assertEqual(fh.read(), "source %s/hspice.csh\nhspice "
+                             "invd1.sp\n" % root)
+        self.assertTrue(os.path.isfile(os.path.join(jd, "invd1.mt0")))
 
 
 if __name__ == "__main__":

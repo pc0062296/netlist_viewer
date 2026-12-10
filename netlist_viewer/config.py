@@ -355,8 +355,13 @@ GROUP_TABLES = ("layer_merge", "cap_groups")
 
 class Config(dict):
     """Settings in effect.  files: [(path, keys set by that file, keys it
-    sets to a value other than the default)] in the order read."""
+    sets to a value other than the default)] in the order read;
+    sim_files: the files with a [sim] table (simulations, see simrun)."""
     files = ()
+    sim_files = ()
+
+
+SIM_KEY = "sim"
 
 
 def auto_file():
@@ -408,6 +413,12 @@ def apply(cfg, source, data):
     keys, changed)."""
     keys, changed = [], []
     for k, v in data.items():
+        if k == SIM_KEY and isinstance(v, dict):
+            # the simulations of analyze (simrun.read_spec reads them);
+            # a [sim] without [[sim.deck]] (a template) is no simulation
+            if v.get("deck"):
+                cfg.sim_files = list(cfg.sim_files) + [source]
+            continue
         if k not in DEFAULTS:
             near = difflib.get_close_matches(str(k), list(DEFAULTS), 1)
             raise ConfigError(
@@ -588,9 +599,11 @@ FILE_HEADER = """\
 #                                             one with the values in effect
 #   bin/netlist_viewer config --write FILE --defaults   ... with the defaults
 #
-# Simulations with scaled R / C (analyze --sim SIM.toml) have a file of
-# their own: decks, commands, measures, runner (local or bsub); see the
-# README, Simulations.
+# Simulations with scaled R / C: a [sim] table at the end of the file
+# given with -c (decks, commands, measures, runner: local or bsub; see
+# the README, Simulations): analyze -c FILE runs them (--sim none: not);
+# config --write FILE --sim writes it with every key.  A file of its own
+# (analyze --sim SIM.toml) works too.
 #
 # TOML in short:
 #   text          key = "text"
@@ -606,12 +619,14 @@ FILE_HEADER = """\
 """
 
 
-def toml_lines(cfg=None, mark_changed=False):
+def toml_lines(cfg=None, mark_changed=False, commented=False, header=True):
     """A complete settings file: every setting with its explanation, an
     example, its default and its value in cfg (default: the defaults).
-    The tables (layer_map, layer_merge ...) come last, as TOML requires."""
+    The tables (layer_map, layer_merge ...) come last, as TOML requires.
+    commented: a setting at its default is a comment (# key = value);
+    header: the explanation of the file at the top."""
     cfg = DEFAULTS if cfg is None else cfg
-    out = FILE_HEADER.rstrip("\n").split("\n")
+    out = FILE_HEADER.rstrip("\n").split("\n") if header else []
     tables = []
     for key, default, help_text in SETTINGS:
         if key in SECTIONS:
@@ -629,7 +644,10 @@ def toml_lines(cfg=None, mark_changed=False):
         if mark_changed and cfg[key] != default:
             dline += "      <-- changed"
         out.append(dline)
-        out += _value_lines(key, cfg[key])
+        lines = _value_lines(key, cfg[key])
+        if commented and cfg[key] == default:
+            lines = ["# " + x for x in lines]
+        out += lines
     out += ["", "", "# " + "=" * 70,
             "# Tables.  Every key = value line after a [name] header "
             "belongs to that",
@@ -654,8 +672,8 @@ def toml_lines(cfg=None, mark_changed=False):
     return out
 
 
-def toml_text(cfg=None, mark_changed=False):
-    return "\n".join(toml_lines(cfg, mark_changed))
+def toml_text(cfg=None, mark_changed=False, commented=False, header=True):
+    return "\n".join(toml_lines(cfg, mark_changed, commented, header))
 
 
 class LayerMap(object):

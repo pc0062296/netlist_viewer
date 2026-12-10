@@ -242,7 +242,12 @@ Mistakes are reported with the line: a regex in `"..."` with `\w`
 bin/netlist_viewer config                                   # values in effect, files read, changes marked
 bin/netlist_viewer config --write my.toml                   # complete file with the values in effect
 bin/netlist_viewer config --write config/config.toml --defaults   # reset to the defaults
+bin/netlist_viewer config --template my.toml --defaults     # every setting commented out (# key = default)
+                                                            # and the [sim] table with every key
 ```
+
+The `-c` file may also hold the simulations: a `[sim]` table at its end
+(see Simulations); `analyze -c FILE` runs them.
 
 `--write` keeps an existing file as `FILE.bak`.  Upgrading: unpacking a
 new version over the old directory replaces `config/config.toml`; keep a
@@ -874,10 +879,25 @@ values and collects the measures of the simulator (`.mt0`):
 bin/netlist_viewer synth --kind sim -o simdemo       # a demo with a stand-in simulator
 cd simdemo
 ../bin/netlist_viewer analyze cell.sp -c cell.toml --sim sim.toml -o out
+cd ab                                                # two netlists, one settings file with [sim]
+../../bin/netlist_viewer analyze A/invd1.sp -c invd1.toml -o outA
+../../bin/netlist_viewer analyze B/invd1.sp -c invd1.toml -o outB
 ```
 
 Put the netlist, its .pos, the structure (.cap) and the decks in one
-folder; the simulation file says how to run them:
+folder; the simulation file says how to run them.  It can be a file of
+its own (`--sim SIM.toml`, the keys below at the top level) or the
+`[sim]` table of the settings file: one file for both,
+
+```
+bin/netlist_viewer analyze A/invd1.spf -c invd1.toml -o out_A     # [sim] in invd1.toml: simulated
+bin/netlist_viewer analyze A/invd1.spf -c invd1.toml --sim none   # Elmore only
+```
+
+with `[sim]`, `[[sim.deck]]`, `[[sim.measure]]`, `[[sim.pair]]` after
+the settings and their tables (`config --template FILE` writes one with
+every key; `docs/sim_two_netlists.toml` is a complete example: two
+netlists, rise / fall decks, csh, `hspice invd1.sp`).  The keys:
 
 ```toml
 runner = "lsf"                 # or "local"
@@ -895,13 +915,16 @@ c_min_share = 0.0              # skip layer pairs with a smaller C share
 verify = ["whatif.yaml"]       # What-if files simulated as a whole
 keep_netlists = false          # keep the scaled netlist copies
 
+shell = "/bin/sh"              # runs the commands; "/bin/csh" for source x.csh
+
 [[deck]]                       # one per simulation file (rise, fall, ...)
+name = "rise"                  # optional: job folder name (default: file name)
 file = "tb_rise.sp"            # has .include of the netlist
 commands = '''
 module load hspice
 hspice -i tb_rise.sp -o tb_rise
 '''
-mt0 = "tb_rise.mt0"            # default: <deck name>.mt0
+mt0 = "tb_rise.mt0"            # default: <deck file name>.mt0
 measures = ["tpd_rise", "tslew_rise"]   # several per deck are fine
 
 [[measure]]                    # optional: the Elmore arcs of a measure
@@ -910,14 +933,40 @@ arcs = ["ZN:rise:XMN3:g"]      # NET:ARC[:SINK]; ARC rise, fall, in, slowest
 unit = "ps"                    # the page's unit (the .mt0 is in seconds)
 ```
 
+In the `[sim]` table of a settings file the same keys are `[sim]`,
+`[[sim.deck]]`, `[[sim.measure]]`.
+
+* **Arcs**: `NET:ARC[:SINK]`, ARC `rise` (P pull-up), `fall` (N
+  pull-down), `in` (an input net: port to gates), `slowest`; SINK a pin
+  (`XMN3:g`), a port (`port:ZN`), or `pmos` / `nmos` = the slowest gate
+  pin of a P / N transistor (no instance names: the same measure fits
+  several netlists).  Several arcs are added up: from the input port to
+  the output port of an inverter, ZN rise = `["I:in:pmos",
+  "ZN:rise:port:ZN"]`, ZN fall = `["I:in:nmos", "ZN:fall:port:ZN"]`.
+* **Several netlists, one file**: a deck is for the netlist it includes
+  (`.include` of that file; `@NETLIST@` = any netlist), so the file can
+  list the decks of A and of B and `analyze A` runs the decks of A.  Two
+  decks of the same file name (`A/rise/invd1.sp`, `A/fall/invd1.sp`) get
+  their folder in the name (`rise_invd1`) or the `name =` given.  A
+  measure of the same name in two decks is `<deck name>:<measure>`
+  (`rise:tpd`, `fall:tpd`), also in `[[measure]] name`.  Netlists of the
+  same file name in other folders get their own work folder
+  (`nlv_sim/invd1/`, `nlv_sim/invd1_<hash>/`).
+* **Commands** run in the job folder with `shell` (`/bin/sh`; set
+  `"/bin/csh"` for `source hspice.csh`): a relative path there is
+  relative to the job folder, so write `{sim_dir}/hspice.csh` (the folder
+  of the file with `[sim]`) or `{orig_dir}/...` (the deck's folder).
+  `hspice invd1.sp` without `-o` writes `invd1.mt0` there: the default
+  `mt0` of the deck `invd1.sp`.
+
 * **Jobs**: one per (knob, factor, deck), plus the base.  Every job has
   its own folder under `work/<netlist>/`: the deck with its `.include`
   of the netlist pointed at the scaled copy (other relative `.inc` /
   `.lib` paths made absolute; or write `@NETLIST@` where the netlist
   goes), `run.sh` = the commands (placeholders `{deck}`, `{stem}`,
-  `{dir}`, `{netlist}`, `{orig_dir}`), `wrap.sh` = run.sh plus a status
-  file, `sim.log`, the `.mt0` and `result.json`.  The commands run in
-  the job folder.
+  `{dir}`, `{netlist}`, `{orig_dir}`, `{sim_dir}`), `wrap.sh` = run.sh
+  plus a status file, `sim.log`, the `.mt0` and `result.json`.  The
+  commands run in the job folder.
 * **Runners**: `local` runs `jobs` at once and kills a job past
   `time_limit`; `lsf` submits `bsub -q queue -W time_limit -J nlv_...
   -o -e ... /bin/sh wrap.sh`, keeps at most `max_running` in the queue,

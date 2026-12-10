@@ -337,8 +337,9 @@ B to A only and compare T' of A with T of B.
 14. Simulations: measured sensitivities
 ---------------------------------------
 
-With analyze --sim SIM.toml the program simulates the netlist with scaled
-values and collects measured values (the .mt0 file of every deck). A knob is
+With analyze --sim SIM.toml, or a [sim] table in the settings file of -c,
+the program simulates the netlist with scaled values and collects measured
+values (the .mt0 file of every deck that includes the netlist). A knob is
 scaled at a time, to every factor of the simulation file (default 0.9 and
 1.1); every deck runs in its own job folder (locally or with bsub, with a
 time limit and retries) and a job with a result of the same inputs is not

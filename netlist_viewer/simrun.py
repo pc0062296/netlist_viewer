@@ -103,7 +103,7 @@ SPEC_KEYS = ("runner", "work", "jobs", "queue", "time_limit", "retries",
              "shell", "factors", "knobs", "nets", "c_min_share", "verify",
              "keep_netlists", "max_wait", "job_name", "deck", "measure",
              "pair")
-DECK_KEYS = ("file", "commands", "mt0", "measures")
+DECK_KEYS = ("name", "file", "commands", "mt0", "measures")
 MEASURE_KEYS = ("name", "arcs", "unit")
 PAIR_KEYS = ("name", "nets", "layers", "sides")
 PAIR_KINDS = ("pc", "pa", "pb")
@@ -120,6 +120,261 @@ DEFAULTS = {
     "c_min_share": 0.0, "verify": [], "keep_netlists": False,
     "max_wait": 24.0, "job_name": "nlv",
 }
+# the [sim] table of a settings file: every key with its default
+TEMPLATE = """\
+# ======================================================================
+# Simulations with scaled R / C.  analyze -c THIS_FILE runs them (--sim
+# none: not; --sim-run plan: write the job folders only).  Every key =
+# value line after [sim] belongs to it, so [sim] comes after the
+# settings and tables.  Paths are relative to this file.
+# ======================================================================
+[sim]
+# local: jobs on this machine; lsf: bsub
+# runner = "local"
+# local: jobs at once
+# jobs = 4
+# lsf: bsub -q (empty: the default queue)
+# queue = ""
+# minutes per job (lsf: bsub -W; local: the job is killed)
+# time_limit = 10
+# a failed job (exit, no .mt0, time limit) is run again this often
+# retries = 2
+# lsf: jobs in the queue at once
+# max_running = 200
+# lsf: seconds between two bjobs
+# poll = 15
+# hours to wait for all jobs
+# max_wait = 24.0
+# lsf: the commands (a full path if they are not on PATH)
+# bsub = "bsub"
+# bjobs = "bjobs"
+# bkill = "bkill"
+# lsf: more bsub options, e.g. "-R rusage[mem=2000]"
+# bsub_options = ""
+# lsf: job name prefix (bsub -J)
+# job_name = "nlv"
+# runs the commands of a deck (run.sh): "/bin/csh" for "source x.csh"
+# shell = "/bin/sh"
+# job folders: work/<netlist>/<knob>/<deck>/
+# work = "nlv_sim"
+# every knob is simulated at these factors (> 0, not 1)
+# factors = [0.9, 1.1]
+# r_layers: R of one layer; c_pairs: C of one layer pair; groups: the
+# merged layers and cap groups of the settings; all: all R, all C; nets
+# knobs = ["r_layers", "c_pairs", "groups", "all"]
+# R and C of single nets (regular expressions; adds "nets" to knobs)
+# nets = []
+# c_pairs: skip layer pairs with a smaller share of the total C
+# c_min_share = 0.0
+# what-if files (exported by the page) simulated as a whole
+# verify = []
+# keep the scaled netlist copies after the jobs
+# keep_netlists = false
+
+# One [[sim.deck]] per simulation file (rise, fall ...).  The deck has a
+# .include of the netlist (it is pointed at the scaled copy; other
+# relative .include / .lib paths are made absolute), or @NETLIST@ where
+# any netlist goes.  With several netlists the decks of a netlist are the
+# ones that include it.  The commands run in the job folder with a copy
+# of the deck of the same file name; {orig_dir}: the deck's own folder,
+# {sim_dir}: the folder of this file, {deck}: the deck's file name,
+# {stem}: without extension, {dir}: job folder, {netlist}: the scaled
+# netlist.
+# [[sim.deck]]
+# name = ""                    # default: the file name w/o extension
+# file = "tb_rise.sp"
+# commands = '''
+# hspice tb_rise.sp
+# '''
+# mt0 = ""                     # default: <file name w/o extension>.mt0
+# measures = ["tpd_rise"]      # names in the .mt0 (any case)
+
+# Optional, one per measure: the Elmore arcs it is compared with.
+# NET:ARC[:SINK]; ARC: rise (P pull-up), fall (N pull-down), in (input
+# net: port to gates), slowest; SINK: a pin (XMP0:g), port:NAME, pmos /
+# nmos (the slowest P / N gate pin); several arcs are added up.  A
+# measure in two decks is called <deck name>:<measure>.
+# [[sim.measure]]
+# name = "tpd_rise"
+# arcs = []
+# unit = "ps"                  # ps ns fs s us; ff pf ua ma uw mw mv v a
+
+# Optional: the coupling between two nets (pair, only A, only B knobs).
+# [[sim.pair]]
+# name = ""                    # default: "A <-> B"
+# nets = ["I", "ZN"]           # regular expressions
+# layers = []                  # optional: [layer on A, layer on B]
+# sides = true
+"""
+
+EXAMPLE_HEAD = """\
+# netlist_viewer: the settings and the simulations in one file (example,
+# docs/sim_two_netlists.toml; analyze -c THIS_FILE)
+#
+# Two netlists of the cell invd1, A and B, each with two decks:
+#   rise: ZN rises (I falls): I port -> P gates, P drains -> ZN port
+#   fall: ZN falls (I rises): I port -> N gates, N drains -> ZN port
+# one measure per deck from the I port to the ZN port (no stages).  A
+# deck runs with
+#   source hspice.csh
+#   hspice invd1.sp                 -> invd1.mt0
+#
+# Folders (paths in this file are relative to it):
+#   invd1.toml            this file
+#   hspice.csh
+#   A/invd1.spf           netlist A (or invd1.sp + invd1.pos); the
+#   A/invd1.cap           structure (optional) is found next to it
+#   A/rise/invd1.sp       deck of A: .include '../invd1.spf'
+#   A/fall/invd1.sp
+#   B/invd1.spf   B/rise/invd1.sp   B/fall/invd1.sp
+#
+# Run, one analyze per netlist (each takes the decks that include it):
+#   netlist_viewer analyze A/invd1.spf -c invd1.toml -o out_A
+#   netlist_viewer analyze B/invd1.spf -c invd1.toml -o out_B
+# the jobs only written, nothing run (look at a job folder first):
+#   netlist_viewer analyze A/invd1.spf -c invd1.toml --sim-run plan -o out_A
+# Elmore only (the [sim] table not run):
+#   netlist_viewer analyze A/invd1.spf -c invd1.toml --sim none -o out_A
+# A against B (Elmore; compare does not simulate):
+#   netlist_viewer compare A/invd1.spf B/invd1.spf -c invd1.toml --name A,B
+#
+# Every setting is at its built-in default and commented out (# key =
+# default): remove the # to change one.  netlist_viewer config --template
+# FILE writes such a file (with the [sim] keys, no decks).
+"""
+EXAMPLE_SIM = """\
+# ======================================================================
+# Simulations: analyze -c invd1.toml runs them.  Every key = value line
+# after [sim] belongs to it, so [sim] comes after the settings and the
+# tables.  Keys not given: commented out with their default.
+# ======================================================================
+[sim]
+# lsf: bsub (local: jobs on this machine)
+runner = "lsf"
+# local: jobs at once
+# jobs = 4
+# lsf: bsub -q (empty: the default queue)
+# queue = ""
+# minutes per job (lsf: bsub -W; local: the job is killed)
+# time_limit = 10
+# a failed job (exit, no .mt0, time limit) is run again this often
+# retries = 2
+# lsf: jobs in the queue at once
+# max_running = 200
+# lsf: seconds between two bjobs
+# poll = 15
+# hours to wait for all jobs
+# max_wait = 24.0
+# lsf: the commands (a full path if they are not on PATH)
+# bsub = "bsub"
+# bjobs = "bjobs"
+# bkill = "bkill"
+# lsf: more bsub options, e.g. "-R rusage[mem=2000]"
+# bsub_options = ""
+# lsf: job name prefix (bsub -J)
+# job_name = "nlv"
+# the commands are csh (source hspice.csh): run them with csh
+shell = "/bin/csh"
+# job folders: nlv_sim/<netlist>/<knob>/<deck>/ (B: nlv_sim/invd1_<hash>/,
+# the same netlist name in another folder)
+# work = "nlv_sim"
+# every knob is simulated at these factors (> 0, not 1): the slope at 1
+# factors = [0.9, 1.1]
+# r_layers: R of one layer; c_pairs: C of one layer pair (coupling and
+# ground); groups: the merged layers and cap groups of the settings; all:
+# all R, all C.  Jobs: (1 + knobs x factors) x 2 decks per netlist
+# knobs = ["r_layers", "c_pairs", "groups", "all"]
+# R and C of single nets (regular expressions), e.g. ["I", "ZN"]
+# nets = []
+# c_pairs: skip layer pairs with a smaller share of the total C (fewer
+# jobs), e.g. 0.01
+# c_min_share = 0.0
+# what-if files (exported by the page) simulated as a whole
+# verify = []
+# keep the scaled netlist copies after the jobs
+# keep_netlists = false
+
+# The decks.  A deck is for the netlist it includes (.include
+# '../invd1.spf' in A/rise/invd1.sp: netlist A), so analyze A runs the
+# decks of A only.  The job folder gets a copy of the deck with the
+# .include pointed at the scaled netlist; the commands run there with
+# the shell above.  Relative paths in the commands are relative to the
+# job folder: {sim_dir} is the folder of this file, {orig_dir} the
+# deck's own folder.  Both decks are called invd1.sp: name = gives each
+# its own job folder.  Both measure tpd: the measures are rise:tpd and
+# fall:tpd (deck name:measure; other names in the two decks, e.g.
+# tpd_rise and tpd_fall, keep their own names).
+[[sim.deck]]
+name = "rise"
+file = "A/rise/invd1.sp"
+commands = '''
+source {sim_dir}/hspice.csh
+hspice invd1.sp
+'''
+# mt0 = "invd1.mt0"            # default: <deck file name>.mt0
+measures = ["tpd"]
+
+[[sim.deck]]
+name = "fall"
+file = "A/fall/invd1.sp"
+commands = '''
+source {sim_dir}/hspice.csh
+hspice invd1.sp
+'''
+measures = ["tpd"]
+
+[[sim.deck]]
+name = "rise"
+file = "B/rise/invd1.sp"
+commands = '''
+source {sim_dir}/hspice.csh
+hspice invd1.sp
+'''
+measures = ["tpd"]
+
+[[sim.deck]]
+name = "fall"
+file = "B/fall/invd1.sp"
+commands = '''
+source {sim_dir}/hspice.csh
+hspice invd1.sp
+'''
+measures = ["tpd"]
+
+# The Elmore arcs of a measure (the page compares the change of the
+# measure with the change of their Elmore delay): NET:ARC[:SINK], ARC
+# rise (P pull-up), fall (N pull-down), in (input net: port to gates);
+# SINK a pin (XMP0:g), port:NAME, pmos / nmos (the slowest P / N gate
+# pin).  Several arcs are added up: here the I net and the ZN net.
+[[sim.measure]]
+name = "rise:tpd"
+arcs = ["I:in:pmos", "ZN:rise:port:ZN"]
+# ps ns fs s us (the .mt0 is in s); ff pf ua ma uw mw mv v a
+# unit = "ps"
+
+[[sim.measure]]
+name = "fall:tpd"
+arcs = ["I:in:nmos", "ZN:fall:port:ZN"]
+
+# Optional: which net a coupling change acts on (pair, only I, only ZN;
+# 3 knobs x factors x decks more jobs)
+# [[sim.pair]]
+# name = "I-ZN"                # default: "A <-> B"
+# nets = ["I", "ZN"]           # regular expressions
+# layers = []                  # e.g. ["poly", "nsd|psd"]: on I, on ZN
+# sides = true
+"""
+
+
+def example_two_netlists():
+    """docs/sim_two_netlists.toml: every setting commented out at its
+    default, then [sim] for two netlists with rise / fall decks."""
+    from . import config
+    return (EXAMPLE_HEAD + "\n" + config.toml_text(
+        commented=True, header=False).strip("\n") + "\n\n\n" +
+        EXAMPLE_SIM)
+
+
 LSF_ALIVE = ("PEND", "RUN", "PSUSP", "USUSP", "SSUSP", "WAIT", "PROV")
 MARK = ".nlv_job"
 
@@ -131,8 +386,11 @@ def _log_default(msg):
 
 
 # ------------------------------------------------------------- the file
-def read_spec(path):
-    """The simulation file as a dict (absolute paths)."""
+def read_spec(path, netlist=None, log=None):
+    """The simulation file as a dict (absolute paths): its [sim] table
+    when it has one (a settings file with the simulations in it), else
+    the whole file.  netlist: the decks of that netlist only
+    (select_decks)."""
     try:
         with io.open(path, "rb") as fh:
             text = fh.read().decode("utf-8", "replace")
@@ -142,8 +400,11 @@ def read_spec(path):
         d = tomlmini.loads(text, source=path)
     except tomlmini.TomlError as e:
         raise SimError(str(e))
-    if list(d) == ["sim"] and isinstance(d["sim"], dict):
-        d = d["sim"]
+    if isinstance(d.get("sim"), dict):
+        d = d["sim"]                     # the other keys are settings
+    elif d and not any(k in SPEC_KEYS for k in d):
+        raise SimError("%s: no [sim] table (and no simulation keys: "
+                       "runner, [[deck]] ...)" % path)
     bad = [k for k in d if k not in SPEC_KEYS]
     if bad:
         raise SimError("%s: unknown key%s %s (known: %s)" % (
@@ -198,7 +459,6 @@ def read_spec(path):
         raise SimError("%s: no [[deck]] (simulation file, commands, "
                        "measures)" % path)
     out = []
-    names = OrderedDict()
     for i, dk in enumerate(decks):
         where = "%s: deck %d" % (path, i + 1)
         if not isinstance(dk, dict):
@@ -220,25 +480,17 @@ def read_spec(path):
         ms = _as_list(dk.get("measures"))
         if not ms:
             raise SimError(where + ": measures = [names in the .mt0 file]")
-        for m in ms:
-            if m.lower() in names:
-                raise SimError("%s: measure %s is also in deck %s" % (
-                    where, m, names[m.lower()]))
-            names[m.lower()] = os.path.basename(f)
-        stem = os.path.splitext(os.path.basename(f))[0]
-        out.append({"file": f, "name": os.path.basename(f), "stem": stem,
-                    "commands": str(cmds), "mt0": str(dk.get("mt0") or
-                                                     stem + ".mt0"),
-                    "measures": ms})
-    stems = [x["stem"] for x in out]
-    if len(set(stems)) != len(stems):
-        raise SimError("%s: two decks with the same file name" % path)
-    spec["decks"] = out
-    meas = OrderedDict()
-    for dk in out:
-        for m in dk["measures"]:
-            meas[m.lower()] = {"name": m, "deck": dk["name"], "arcs": [],
-                               "unit": "ps"}
+        low = [m.lower() for m in ms]
+        if len(set(low)) != len(low):
+            raise SimError(where + ": a measure is listed twice")
+        nm = str(dk.get("name") or "").strip()
+        if nm and _SAFE.sub("_", nm) != nm:
+            raise SimError("%s: name %r: letters, digits, _ . + - only (it "
+                           "names the job folders)" % (where, nm))
+        out.append({"file": f, "name": nm, "commands": str(cmds),
+                    "mt0": str(dk.get("mt0") or ""), "measures": ms})
+    spec["deck_all"] = out
+    tabs = []
     for i, me in enumerate(spec.get("measure") or []):
         where = "%s: measure %d" % (path, i + 1)
         if not isinstance(me, dict) or not me.get("name"):
@@ -247,23 +499,123 @@ def read_spec(path):
         if badk:
             raise SimError("%s: unknown key %s (known: %s)" % (
                 where, ", ".join(badk), ", ".join(MEASURE_KEYS)))
-        k = str(me["name"]).lower()
-        if k not in meas:
-            raise SimError("%s: %s is in no deck's measures" % (
-                where, me["name"]))
-        meas[k]["arcs"] = _as_list(me.get("arcs"))
+        u = None
         if me.get("unit") is not None:
             u = str(me["unit"]).lower()
             if u not in TIME_UNITS and u not in OTHER_UNITS:
                 raise SimError("%s: unit %r (known: %s)" % (
                     where, me["unit"], ", ".join(
                         sorted(TIME_UNITS) + sorted(OTHER_UNITS))))
-            meas[k]["unit"] = u
-    spec["measures"] = list(meas.values())
+        arcs = _as_list(me.get("arcs"))
+        for a in arcs:
+            try:
+                parse_arc(a)
+            except SimError as e:
+                raise SimError("%s: %s" % (where, e))
+        tabs.append({"name": str(me["name"]), "arcs": arcs, "unit": u,
+                     "where": where})
+    spec["measure_tables"] = tabs
     spec["pairs"] = _read_pairs(spec.get("pair") or [], path)
     spec.pop("deck", None)
     spec.pop("measure", None)
     spec.pop("pair", None)
+    select_decks(spec, netlist, log)
+    return spec
+
+
+def top_keys(path):
+    """The top level keys of a TOML file (empty when it is not TOML)."""
+    try:
+        with io.open(path, "rb") as fh:
+            text = fh.read().decode("utf-8", "replace")
+        return set(tomlmini.loads(text, source=path))
+    except (IOError, OSError, tomlmini.TomlError):
+        return set()
+
+
+def deck_includes(path, netlist):
+    """The deck includes the netlist (.include of it, or @NETLIST@)."""
+    with io.open(path, "r", errors="replace") as fh:
+        text = fh.read()
+    return rewrite_deck(text, os.path.dirname(path), netlist,
+                        "@NETLIST@")[1]
+
+
+def select_decks(spec, netlist=None, log=None):
+    """spec["decks"] and spec["measures"] for one netlist: the decks that
+    include it (.include, or @NETLIST@), all of them without a netlist.
+    A deck is named by name =, else its file name without the extension,
+    else (two of the same file name) <folder>_<file name>.  A measure in
+    two decks is <deck name>:<measure>."""
+    path = spec["path"]
+    alld = spec["deck_all"]
+    use = list(alld)
+    if netlist is not None:
+        use = [dk for dk in alld if deck_includes(dk["file"], netlist)]
+        if not use:
+            raise SimError(
+                "%s: no deck includes the netlist %s (a .include of it, or "
+                "@NETLIST@ where any netlist goes): %s" % (
+                    path, netlist, ", ".join(dk["file"] for dk in alld)))
+        skip = len(alld) - len(use)
+        if skip and log:
+            log("sim: %d of %d decks are for other netlists (they include "
+                "another): %s" % (skip, len(alld), ", ".join(
+                    dk["file"] for dk in alld if dk not in use)))
+    stems = [os.path.splitext(os.path.basename(dk["file"]))[0]
+             for dk in use]
+    decks = []
+    for dk, st in zip(use, stems):
+        nm = dk["name"]
+        if not nm:
+            nm = st
+            if stems.count(st) > 1:
+                nm = "%s_%s" % (os.path.basename(os.path.dirname(
+                    dk["file"])), st)
+            nm = _SAFE.sub("_", nm)
+        decks.append({"file": dk["file"], "name": nm, "stem": st,
+                      "base": os.path.basename(dk["file"]),
+                      "commands": dk["commands"],
+                      "mt0": dk["mt0"] or st + ".mt0",
+                      "measures": list(dk["measures"])})
+    low = [d["name"].lower() for d in decks]
+    for d in decks:
+        if low.count(d["name"].lower()) > 1:
+            raise SimError("%s: two decks named %s: give each [[deck]] its "
+                           "own name = (it names the job folders)" % (
+                               path, d["name"]))
+    where = {}
+    for d in decks:
+        for m in d["measures"]:
+            where.setdefault(m.lower(), []).append(d["name"])
+    meas = OrderedDict()
+    for d in decks:
+        d["labels"] = []
+        for m in d["measures"]:
+            lab = m if len(where[m.lower()]) == 1 else "%s:%s" % (
+                d["name"], m)
+            d["labels"].append(lab)
+            meas[lab.lower()] = {"name": lab, "deck": d["name"], "arcs": [],
+                                 "unit": "ps"}
+    plain = set(m.lower() for dk in alld for m in dk["measures"])
+    for me in spec["measure_tables"]:
+        k = me["name"].lower()
+        if k not in meas:
+            if len(where.get(k, ())) > 1:
+                raise SimError("%s: %s is a measure of the decks %s: name "
+                               "= \"%s:%s\"" % (
+                                   me["where"], me["name"], ", ".join(
+                                       where[k]), where[k][0], me["name"]))
+            if netlist is not None and (k in plain or k.split(
+                    ":", 1)[-1] in plain):
+                continue                 # a measure of another netlist
+            raise SimError("%s: %s is in no deck's measures" % (
+                me["where"], me["name"]))
+        meas[k]["arcs"] = list(me["arcs"])
+        if me["unit"] is not None:
+            meas[k]["unit"] = me["unit"]
+    spec["decks"] = decks
+    spec["measures"] = list(meas.values())
     return spec
 
 
@@ -734,8 +1086,7 @@ def plan(spec, ctx, knobs, netlist, log=_log_default):
     """Points and jobs (folders not written yet)."""
     st = os.stat(netlist)
     nkey = [os.path.abspath(netlist), st.st_size, int(st.st_mtime)]
-    wroot = os.path.join(spec["work"], _SAFE.sub(
-        "_", os.path.splitext(os.path.basename(netlist))[0]))
+    wroot = work_dir(spec, netlist)
     points = [Point("base", "base", "base")]
     for k in knobs:
         for f in k.factor_list(spec["factors"]):
@@ -769,12 +1120,40 @@ def plan(spec, ctx, knobs, netlist, log=_log_default):
         for dk in spec["decks"]:
             with io.open(dk["file"], "rb") as fh:
                 dtext = fh.read()
+            ms = dk["measures"] if dk["labels"] == dk["measures"] else [
+                dk["measures"], dk["labels"]]
             key = _digest(nkey, hashlib.sha1(dtext).hexdigest(),
-                          dk["commands"], dk["mt0"], dk["measures"],
+                          dk["commands"], dk["mt0"], ms,
                           spec["shell"], pt.fr, pt.fc,
                           *([pt.extra] if pt.extra else []))
-            jobs.append(Job(pt, dk, os.path.join(pt.dir, dk["stem"]), key))
+            jobs.append(Job(pt, dk, os.path.join(pt.dir, dk["name"]), key))
     return points, jobs
+
+
+OWNER = ".nlv_netlist"
+
+
+def work_dir(spec, netlist):
+    """work/<netlist name>: the folder of a netlist's jobs; a netlist of
+    the same name in another folder gets work/<name>_<hash>."""
+    full = os.path.abspath(netlist)
+    stem = _SAFE.sub("_", os.path.splitext(os.path.basename(netlist))[0])
+    for d in (os.path.join(spec["work"], stem), os.path.join(
+            spec["work"], "%s_%s" % (stem, _digest(full)[:6]))):
+        own = os.path.join(d, OWNER)
+        try:
+            with io.open(own, "r") as fh:
+                if fh.read().strip() == full:
+                    return d
+                continue
+        except (IOError, OSError):
+            pass
+        if not os.path.isdir(d):
+            os.makedirs(d)
+        with io.open(own, "w") as fh:
+            fh.write(full + "\n")
+        return d
+    raise SimError("%s: work folders of other netlists" % spec["work"])
 
 
 def _cached(job):
@@ -868,14 +1247,15 @@ def prepare(job, spec, ctx, original):
     if not found:
         raise SimError("%s: no .include of the netlist %s (or @NETLIST@)"
                        % (dk["file"], original))
-    deck = os.path.join(job.dir, dk["name"])
+    deck = os.path.join(job.dir, dk["base"])
     with io.open(deck, "w", encoding="ascii", errors="replace",
                  newline="\n") as fh:
         fh.write(new)
     cmds = dk["commands"].replace(dk["file"], deck)
-    for k, v in (("{deck}", dk["name"]), ("{stem}", dk["stem"]),
+    for k, v in (("{deck}", dk["base"]), ("{stem}", dk["stem"]),
                  ("{dir}", job.dir), ("{netlist}", pt.netlist),
-                 ("{orig_dir}", os.path.dirname(dk["file"]))):
+                 ("{orig_dir}", os.path.dirname(dk["file"])),
+                 ("{sim_dir}", os.path.dirname(spec["path"]))):
         cmds = cmds.replace(k, v)
     with io.open(os.path.join(job.dir, "run.sh"), "w", encoding="ascii",
                  errors="replace", newline="\n") as fh:
@@ -924,7 +1304,8 @@ def collect(job):
         job.error = "%s: %s" % (os.path.basename(p), (
             "no values" if not rows else "no measure " + ", ".join(miss)))
         return False
-    job.values = dict((m, rows[0][m.lower()]) for m in dk["measures"])
+    job.values = dict((lab, rows[0][m.lower()]) for m, lab in zip(
+        dk["measures"], dk["labels"]))
     with open(os.path.join(job.dir, "result.json"), "w") as fh:
         json.dump({"key": job.key, "ok": True, "values": job.values,
                    "mt0": os.path.basename(p), "rows": len(rows),
@@ -1248,6 +1629,16 @@ def parse_arc(text):
     return net, arc, ":".join(parts[2:]) or None
 
 
+def _sink_ok(name, want, dtypes):
+    """A sink name matches SINK of an arc: the name (any case), or pmos /
+    nmos: a gate pin of a P / N transistor."""
+    w = want.lower()
+    if w in ("pmos", "nmos"):
+        inst, _, t = name.rpartition(":")
+        return t.lower() == "g" and dtypes.get(inst) == w[0]
+    return name.lower() == w
+
+
 def elmore_arcs(spec, ctx, log=_log_default):
     """Per measure: the Elmore arcs given (net, arc, sink, T in s, R by
     class, C side contributions with their pair codes and aggressor
@@ -1268,6 +1659,7 @@ def elmore_arcs(spec, ctx, log=_log_default):
                              nets=sorted(set(want.values())),
                              keep_detail=10 ** 6)
     by = dict((r.name, r) for r in res)
+    dtypes = dict((i.name, i.dtype) for i in nl.instances)
     out = {}
     for m in spec["measures"]:
         arcs = []
@@ -1282,14 +1674,15 @@ def elmore_arcs(spec, ctx, log=_log_default):
                 if tr != "slowest" and ar.trans != tr:
                     continue
                 for k, sn in enumerate(ar.sink_names):
-                    if snk is not None and sn.lower() != snk.lower():
+                    if snk is not None and not _sink_ok(sn, snk, dtypes):
                         continue
                     if not math.isfinite(ar.T[k]):
                         continue
                     if best is None or ar.T[k] > best[0].T[best[1]]:
                         best = (ar, k)
             if best is None:
-                raise SimError("measure %s: %s: no such arc / sink (arcs of "
+                raise SimError("measure %s: %s: no such arc / sink (SINK: a "
+                               "pin, port:NAME, pmos or nmos; arcs of "
                                "%s: %s)" % (m["name"], a, net, "; ".join(
                                    "%s: %s" % (x.trans, ", ".join(
                                        x.sink_names[:6])) for x in r.arcs)))

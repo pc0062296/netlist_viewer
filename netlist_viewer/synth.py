@@ -1014,6 +1014,10 @@ tb_path.sp                      deck: input port I to ZN in one measure
                                 Miller effect of the coupling)
 sim_pair.toml                   net pair knob: the I - ZN gate / drain
                                 coupling, and each side alone
+ab/                             two netlists (A, B) with rise / fall
+                                decks of the same file name and one
+                                settings file with the [sim] table
+                                (ab/README.txt)
 
 Run:
   netlist_viewer analyze cell.sp -c cell.toml --sim sim.toml -o out
@@ -1152,6 +1156,115 @@ def fakesim_command():
         shlex.quote(root), shlex.quote(sys.executable))
 
 
+AB_DECK = """\
+* netlist %(nl)s, ZN %(tr)s: I %(itr)s, the %(dev)s transistor drives ZN
+* (fakesim deck; the real one: hspice invd1.sp -> invd1.mt0)
+.include '../invd1.sp'
+.meas tran tpd fakesim path=I:in:%(gate)s,ZN:%(tr)s:port:ZN rdrv=%(rdrv)s
++ t0=%(t0)s mf=2
+.end
+"""
+AB_SIM = """\
+
+# ======================================================================
+# Simulations: analyze -c invd1.toml runs them.  Two netlists, A and B;
+# each has a rise and a fall deck that include it: the decks of a
+# netlist are the ones that include it.  Both decks measure tpd, so the
+# measures are rise:tpd and fall:tpd (deck name:measure).
+# ======================================================================
+[sim]
+runner = "local"
+jobs = 4
+work = "nlv_sim"
+factors = [0.9, 1.1]
+knobs = ["r_layers", "c_pairs", "groups", "all"]
+%(decks)s
+# ZN rise: I to the P gates (the slowest), then ZN from the P drain to
+# the ZN port; ZN fall: the N gates and the N drain
+[[sim.measure]]
+name = "rise:tpd"
+arcs = ["I:in:pmos", "ZN:rise:port:ZN"]
+
+[[sim.measure]]
+name = "fall:tpd"
+arcs = ["I:in:nmos", "ZN:fall:port:ZN"]
+"""
+AB_DECK_ENTRY = """
+[[sim.deck]]
+name = "%(tr)s"
+file = "%(nl)s/%(tr)s/invd1.sp"
+commands = '''
+%(cmd)s invd1.sp
+'''
+measures = ["tpd"]
+"""
+AB_README = """\
+Two netlists of one cell, A and B (B: every capacitor x 1.2), each with
+a rise and a fall deck (A/rise/invd1.sp ...: fakesim decks; the real
+ones run hspice invd1.sp and give invd1.mt0).  One settings file,
+invd1.toml: the settings and the [sim] table.
+
+  netlist_viewer analyze A/invd1.sp -c invd1.toml -o outA
+  netlist_viewer analyze B/invd1.sp -c invd1.toml -o outB
+  netlist_viewer compare A/invd1.sp B/invd1.sp -c invd1.toml \\
+      --name A,B -o outAB
+
+Each analyze takes the decks that include its netlist; the job folders
+are nlv_sim/invd1/ (A) and nlv_sim/invd1_<hash>/ (B: the same name in
+another folder).  compare does not simulate.
+"""
+
+
+def make_sim_ab(outdir, base_dir):
+    """Two netlists (A, B) of the demo cell with rise / fall decks of the
+    same file name and one settings file with the [sim] table."""
+    with open(os.path.join(base_dir, "cell.sp")) as fh:
+        text = fh.read()
+
+    def cscale(t, f):
+        return re.sub(r"^(C\S+ \S+ \S+ )(\S+)", lambda m: "%s%.6g" % (
+            m.group(1), float(m.group(2)) * f), t, flags=re.M)
+    files = []
+    cmd = fakesim_command()
+    decks = []
+    for nl, f in (("A", 1.0), ("B", 1.2)):
+        d = os.path.join(outdir, nl)
+        for sub in ("rise", "fall"):
+            os.makedirs(os.path.join(d, sub))
+        for ext, src in (("sp", cscale(text, f)), ("pos", None),
+                         ("cap", None)):
+            dst = os.path.join(d, "invd1." + ext)
+            if src is None:
+                with open(os.path.join(base_dir, "cell." + ext)) as fh:
+                    src = fh.read()
+            with open(dst, "w") as fh:
+                fh.write(src)
+            files.append(dst)
+        for tr, itr, dev, gate, rdrv, t0 in (
+                ("rise", "falls", "P", "XMP0:g", "300", "8p"),
+                ("fall", "rises", "N", "XMN0:g", "200", "7p")):
+            dst = os.path.join(d, tr, "invd1.sp")
+            with open(dst, "w") as fh:
+                fh.write(AB_DECK % {"nl": nl, "tr": tr, "itr": itr,
+                                    "dev": dev, "gate": gate,
+                                    "rdrv": rdrv, "t0": t0})
+            files.append(dst)
+            decks.append(AB_DECK_ENTRY % {"nl": nl, "tr": tr, "cmd": cmd})
+    with open(os.path.join(base_dir, "cell.toml")) as fh:
+        st = fh.read().replace("# settings of the simulation demo",
+                               "# settings and simulations of A and B")
+    p = os.path.join(outdir, "invd1.toml")
+    with open(p, "w") as fh:
+        fh.write(st.rstrip("\n") + "\n" + AB_SIM % {
+            "decks": "".join(decks)})
+    files.append(p)
+    p = os.path.join(outdir, "README.txt")
+    with open(p, "w") as fh:
+        fh.write(AB_README)
+    files.append(p)
+    return files
+
+
 def make_sim(outdir):
     """The groups cell as cell.sp / .pos / .cap with fakesim decks and
     simulation files."""
@@ -1187,6 +1300,7 @@ def make_sim(outdir):
         with open(os.path.join(outdir, nm), "w") as f:
             f.write(text)
         files.append(os.path.join(outdir, nm))
+    files += make_sim_ab(os.path.join(outdir, "ab"), outdir)
     return files
 
 

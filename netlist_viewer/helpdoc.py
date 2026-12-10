@@ -1,10 +1,10 @@
-"""docs/elmore.txt from the Help tab of the page.
+"""docs/elmore.txt from the Help tab of the page, and the example
+settings file docs/sim_two_netlists.toml.
 
     python -m netlist_viewer.helpdoc        (from the program directory)
 
-writes docs/elmore.txt again after a change of the Help tab
-(assets/template.html) or of the help text of a setting; a test checks
-that the file is up to date."""
+writes them again after a change of the Help tab (assets/template.html)
+or of a setting; a test checks that the files are up to date."""
 
 import io
 import os
@@ -18,6 +18,8 @@ from .viewer import HELP_PARAMS
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "assets", "template.html")
 DOC = os.path.join(os.path.dirname(HERE), "docs", "elmore.txt")
+SIM_EXAMPLE = os.path.join(os.path.dirname(HERE), "docs",
+                           "sim_two_netlists.toml")
 W = 76
 
 
@@ -81,6 +83,12 @@ def main():
     with io.open(DOC, "w", encoding="ascii", newline="\n") as f:
         f.write(t)
     print("wrote %s (%d lines)" % (DOC, len(t.splitlines())))
+    from .simrun import example_two_netlists
+    t = example_two_netlists()
+    t.encode("ascii")
+    with io.open(SIM_EXAMPLE, "w", encoding="ascii", newline="\n") as f:
+        f.write(t)
+    print("wrote %s (%d lines)" % (SIM_EXAMPLE, len(t.splitlines())))
 
 
 if __name__ == "__main__":

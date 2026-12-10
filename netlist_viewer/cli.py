@@ -206,10 +206,42 @@ def _analyze(nl, layers, cfg, net_re):
             "idx": idx}
 
 
+def _sim_file(args, cfg=None):
+    """One file for the settings and the simulations: before the
+    settings (cfg None), a --sim file with settings in it is also the
+    settings file when -c is not given; after them, the [sim] table of
+    the -c file is the simulation file when --sim is not given."""
+    sim = getattr(args, "sim", None)
+    if cfg is None:
+        if sim and not runfile.is_none(sim) and not getattr(
+                args, "config", None) and os.path.isfile(sim):
+            from . import simrun
+            keys = simrun.top_keys(sim)
+            if "sim" in keys and len(keys) > 1:
+                args.config = sim
+                _log("settings: the file of --sim, %s" % sim)
+        return
+    c = getattr(args, "config", None)
+    if sim or not c:
+        return
+    if any(os.path.abspath(f) == os.path.abspath(c) for f in
+           cfg.sim_files):
+        args.sim = c
+        _log("sim: the [sim] table of %s (--sim none: no simulations)" % c)
+
+
+def _sim_note(args, cfg, cmd):
+    if cfg.sim_files:
+        _log("note: %s does not simulate; the [sim] table of %s is read "
+             "by analyze" % (cmd, ", ".join(cfg.sim_files)))
+
+
 def cmd_analyze(args):
     from . import report, viewer
     from .layers import Layers
+    _sim_file(args)
     cfg = _load_cfg(args)
+    _sim_file(args, cfg)
     args.pos, args.structure, args.format = _inputs(
         args.netlist, args.pos, args.structure, args.format)
     _apply_roles(cfg, args)
@@ -263,7 +295,7 @@ def _simulate(args, nl, run, layers, cfg, out):
     collect, compare with Elmore.  Returns (page data, CSV files)."""
     from . import simrun
     t = time.time()
-    spec = simrun.read_spec(args.sim)
+    spec = simrun.read_spec(args.sim, os.path.abspath(args.netlist), _log)
     _log("sim: %s, runner %s, %d decks, measures %s" % (
         args.sim, spec["runner"], len(spec["decks"]), ", ".join(
             m["name"] for m in spec["measures"])))
@@ -296,6 +328,7 @@ def cmd_diff(args):
     from .diff import diff_runs
     from .layers import Layers
     cfg = _load_cfg(args)
+    _sim_note(args, cfg, "diff")
     # one structure for both: -s, else the one next to A, else next to B
     s0 = args.structure
     args.a_pos, st_a, args.a_format = _inputs(args.a, args.a_pos, s0,
@@ -458,6 +491,10 @@ def run_compare(args):
         nls.append(nl)
         sts.append(st)
         lays.append(Layers([nl], cfg, st))
+    sf = sorted(set(f for c in cfgs for f in c.sim_files))
+    if sf:
+        _log("note: compare does not simulate; the [sim] table of %s is "
+             "read by analyze" % ", ".join(sf))
     # one layer list for all (base first): the same pair codes everywhere
     order, zinfo = [], {}
     for L in [lays[base]] + [x for k, x in enumerate(lays) if k != base]:
@@ -779,19 +816,29 @@ def cmd_config(args):
         cfg = config_mod.load(None, auto=False)
     else:
         cfg = config_mod.load(args.config)
-    if args.write:
-        path = args.write
+    path = args.write or args.template
+    if path:
+        from . import simrun
         if os.path.exists(path):
             shutil.copyfile(path, path + ".bak")
             _log("the old file is kept as %s.bak" % path)
+            if args.write and "sim" in simrun.top_keys(path):
+                _log("note: %s had a [sim] table: it is in %s.bak (copy it "
+                     "back to the end of the file; --template writes one)"
+                     % (path, path))
         d = os.path.dirname(os.path.abspath(path))
         if not os.path.isdir(d):
             os.makedirs(d)
+        text = config_mod.toml_text(cfg, commented=bool(args.template))
+        if args.template:
+            text = text.rstrip("\n") + "\n\n\n" + simrun.TEMPLATE
         with io.open(path, "w", encoding="ascii", newline="\n") as f:
-            f.write(config_mod.toml_text(cfg))
-        print("wrote %s (%d settings%s)" % (
+            f.write(text)
+        print("wrote %s (%d settings%s%s)" % (
             path, len(config_mod.SETTINGS),
-            ", built-in defaults" if args.defaults else ", values in effect"))
+            ", built-in defaults" if args.defaults else ", values in effect",
+            "; the defaults commented out, the [sim] table"
+            if args.template else ""))
         return 0
     out = ["# settings files read (later wins):"]
     for path, keys, changed in cfg.files:
@@ -1076,8 +1123,9 @@ def _parser():
     p.add_argument("-o", "--out", default="nlv_out")
     _view_args(p)
     p.add_argument("--sim", metavar="SIM.toml", help="simulations with "
-                   "scaled R / C (simulation file: decks, commands, "
-                   "measures, runner; see README Simulation)")
+                   "scaled R / C (decks, commands, measures, runner; see "
+                   "README Simulations).  Default: the [sim] table of the "
+                   "-c file, if it has one; none: no simulations")
     p.add_argument("--sim-run", choices=("wait", "submit", "none", "plan"),
                    default="wait", help="wait: run the jobs without a "
                    "result and wait (default); submit: LSF, submit and "
@@ -1172,6 +1220,11 @@ def _parser():
                    "values in effect; an existing FILE is kept as "
                    "FILE.bak.  E.g. --write config/config.toml after an "
                    "upgrade adds the new settings and keeps your values")
+    p.add_argument("--template", metavar="FILE",
+                   help="write a settings file to start from: every "
+                   "setting explained, the ones at their default "
+                   "commented out (# key = default), and the [sim] table "
+                   "of the simulations with every key")
     p.add_argument("--defaults", action="store_true",
                    help="ignore config/config.toml and -c: print or write "
                    "the built-in defaults")
