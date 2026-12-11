@@ -524,7 +524,7 @@
     stWhich: "all",
     sp: null, spMetric: "dens", spVdd: DATA.meta.path_vdd || 0.75, spSlew: DATA.meta.path_slew || 20, spOnly: false,
     rows: {}, region: null, ccShownOnly: false, pickPoint: null, path: 0, pair: null,
-    faceSide: "both", faceCover: 0.8,
+    faceSide: "both", faceCover: 0.8, dref: -1, dhow: "rel", dmax: 1, dleg: null,
     edge: { on: !!DATA.meta.view_edges, op: 0.35 },
     sel: { on: DATA.meta.view_select !== false, w: 4, items: [],
       col: /^#[0-9a-f]{6}$/i.test(DATA.meta.view_select_color || "") ? DATA.meta.view_select_color : "#ff2bd6" }
@@ -1324,6 +1324,7 @@
     $("sel-ds").addEventListener("change", function () {
       hideAllNets();
       S.ds = +this.value; S.shown = {}; S.focus = 0; S.region = null; S.sp = null; buildPathLines();
+      fillDref();
       S.sel.items = []; selRebuild();
       startDataset();
       if (SOLO && window.parent !== window) { window.parent.postMessage({ nv3d: "dsel", k: S.ds }, "*"); }
@@ -1334,6 +1335,9 @@
     });
     $("sel-sink").addEventListener("change", function () { S.det = +this.value; rebuildAll(); });
     $("sel-metric").addEventListener("change", function () { S.metric = this.value; rebuildAll(); });
+    fillDref();
+    $("sel-dref").addEventListener("change", function () { S.dref = +this.value; rebuildAll(); });
+    $("sel-dhow").addEventListener("change", function () { S.dhow = this.value; rebuildAll(); });
     $("sel-cmetric").addEventListener("change", function () { S.cmetric = this.value; rebuildAll(); });
     $("sel-nmetric").addEventListener("change", function () {
       S.nmetric = this.value;
@@ -1342,7 +1346,7 @@
     });
     $("sel-others").addEventListener("change", function () { S.others = this.value; rebuildAll(); });
     document.querySelectorAll("input[name=scale]").forEach(function (r) {
-      r.addEventListener("change", function () { S.scale = this.value; recolorAll(); legend(); render(); });
+      r.addEventListener("change", function () { S.scale = this.value; recolorAll(); legend(); render(); lnkSend(true); });
     });
     $("thr").addEventListener("input", function () {
       S.thrR = +this.value / 100; $("thr-v").textContent = this.value + "%";
@@ -1354,7 +1358,7 @@
     });
     $("cmax").addEventListener("input", function () {
       S.cmax = +this.value / 100; $("cmax-v").textContent = this.value + "%";
-      recolorAll(); legend(); render();
+      recolorAll(); legend(); render(); lnkSend(true);
     });
     $("cc-shown").addEventListener("change", function () { S.ccShownOnly = this.checked; refilter(); status(); render(); });
     $("pair-go").addEventListener("click", function () { setPair(+$("pair-a").value, +$("pair-b").value); });
@@ -1384,9 +1388,9 @@
     $("n-all").addEventListener("click", function () {
       nets3d().forEach(function (n, i) { S.shown[i] = true; }); netsChanged();
     });
-    $("st-mode").addEventListener("change", function () { recolorStructure(); render(); });
+    $("st-mode").addEventListener("change", function () { recolorStructure(); legend(); render(); lnkSend(true); });
     $("net-col-on").checked = S.netcol;
-    $("net-col-on").addEventListener("change", function () { S.netcol = this.checked; recolorAll(); legend(); render(); });
+    $("net-col-on").addEventListener("change", function () { S.netcol = this.checked; recolorAll(); legend(); render(); lnkSend(true); });
     $("net-col-auto").addEventListener("click", function () {
       var p = pal();
       Object.keys(S.shown).forEach(function (i) {
@@ -1710,12 +1714,14 @@
   }
 
   // ---------------------------------------------------------- values
-  function elemValues(o, focus) {
-    var spn = S.sp !== null ? spNet(o.n.name) : null;
+  // ad: {a, d, power} in place of the arc and sink of the panel (the
+  // matching ones of another netlist, Difference to)
+  function elemValues(o, focus, ad) {
+    var spn = S.sp !== null && !ad ? spNet(o.n.name) : null;
     if (spn) { return pathValues(o, spn); }
     var n = o.n, g = o.g, cnt = g.n, v = new Float32Array(cnt), i;
-    var a = arcOf(n, focus), d = detOf(n, focus), p = n.powerres, m = S.metric;
-    var power = powerMode(n, focus);
+    var a = ad ? ad.a : arcOf(n, focus), d = ad ? ad.d : detOf(n, focus), p = n.powerres, m = S.metric;
+    var power = ad ? ad.power : powerMode(n, focus);
     var res = { label: "", unit: "", share: null };
     if (power && (m === "delay" || m === "cdelay" || m === "env" || m === "reff" || m === "cur" ||
       m === "arrival" || m === "dv" || m === "ucum" || m === "du")) { m = "ir"; }
@@ -1766,16 +1772,169 @@
     }
     return res;
   }
+  // ---------------------------------------------------------- difference
+  // Difference to (Colour): the resistors of a net coloured by the change
+  // of the value against the same net of another netlist, on one diverging
+  // scale: blue lower, grey equal, red higher.  The wires are matched by
+  // layer and end points (rounded to 1e-4 of the net's size), else by the
+  // nearest wire of the layer within a few wire widths; a wire with no
+  // match is drawn in the grey of the other nets.  The arc and the sink
+  // are matched by transition, drivers and name.
+  // the 3D scale: the grey midpoint stays visible on the page colour
+  var DIV3_L = [[0, "#1452a8"], [0.25, "#5f9be3"], [0.5, "#b4b4b4"], [0.75, "#ec7f7f"], [1, "#c81e1f"]];
+  var DIV3_D = [[0, "#5aa6f5"], [0.25, "#2f6fb8"], [0.5, "#6b6b6b"], [0.75, "#b84647"], [1, "#f47272"]];
+  function divAt(t, out) {
+    var st = isDark() ? DIV3_D : DIV3_L, s = 0.5 * (Math.max(-1, Math.min(1, t || 0)) + 1), i = 0;
+    while (i < st.length - 2 && s > st[i + 1][0]) { i++; }
+    var a = hexRgb(st[i][1]), b = hexRgb(st[i + 1][1]), f = (s - st[i][0]) / (st[i + 1][0] - st[i][0]);
+    for (var k = 0; k < 3; k++) { out[k] = a[k] + (b[k] - a[k]) * f; }
+    return out;
+  }
+  function divBar() {
+    var stops = [];
+    for (var i = 0; i <= 10; i++) {
+      divAt(i / 5 - 1, rgb);
+      stops.push("rgb(" + Math.round(rgb[0] * 255) + "," + Math.round(rgb[1] * 255) + "," + Math.round(rgb[2] * 255) + ")");
+    }
+    return "<div class=\"bar\" style=\"background:linear-gradient(90deg," + stops.join(",") + ")\"></div>";
+  }
+  function difOn() { return S.dref >= 0 && S.dref !== S.ds && S.dref < DATA.datasets.length && S.sp === null; }
+  function refNet(name) {
+    var R = DATA.datasets[S.dref];
+    if (!R._byName) {
+      R._byName = {};
+      R.nets.forEach(function (n) { if (n.has3d) { R._byName[n.name] = n; } });
+    }
+    return R._byName[name] || null;
+  }
+  function refGeom(n) {
+    if (n._rg) { return n._rg; }
+    var e = n.elems, cnt = e.n;
+    var g = { n: cnt, x1: arr(e, "x1"), y1: arr(e, "y1"), z1: arr(e, "z1"), x2: arr(e, "x2"), y2: arr(e, "y2"), z2: arr(e, "z2"),
+      w: arr(e, "w"), kind: arr(e, "kind", "u1"), cls: arr(e, "cls", "u2"), R: arr(e, "R"), L: new Float32Array(cnt), neck: new Uint8Array(cnt) };
+    for (var i = 0; i < cnt; i++) {
+      var dx = g.x2[i] - g.x1[i], dy = g.y2[i] - g.y1[i];
+      g.L[i] = Math.sqrt(dx * dx + dy * dy);
+    }
+    (n.necks || []).forEach(function (k) { if (k.view >= 0 && k.view < cnt) { g.neck[k.view] = 1; } });
+    n._rg = g;
+    return g;
+  }
+  // the arc and sink of the reference net that match those shown
+  function refArcDet(n, nr, focus) {
+    var a = arcOf(n, focus), d = detOf(n, focus);
+    if (!a) { return { a: null, d: null, power: !!(nr.powerres && nr.powerres.ok) && powerMode(n, focus) }; }
+    var ra = null;
+    (nr.arcs || []).forEach(function (x) {
+      if (!ra && x.trans === a.trans && x.drivers.join(",") === a.drivers.join(",")) { ra = x; }
+    });
+    if (!ra) { (nr.arcs || []).forEach(function (x) { if (!ra && x.trans === a.trans) { ra = x; } }); }
+    if (!ra) { return null; }
+    var rd = null;
+    if (d) { ra.details.forEach(function (x) { if (!rd && x.name === d.name) { rd = x; } }); }
+    return d && !rd ? null : { a: ra, d: rd, power: false };
+  }
+  // index of the matching reference wire of every wire of o (-1: none)
+  function difMatch(o, nr, gr) {
+    if (o._dm && o._dm.ref === S.dref) { return o._dm.idx; }
+    var g = o.g, rc = ds().rclasses, rr = DATA.datasets[S.dref].rclasses, bb = g.bb;
+    var q = 1e-4 * Math.max(bb[3] - bb[0], bb[4] - bb[1], 1e-6);
+    function pt(x, y, z) { return Math.round(x / q) + "," + Math.round(y / q) + "," + Math.round(z / q); }
+    function key(l, G, i) {
+      var a = pt(G.x1[i], G.y1[i], G.z1[i]), b = pt(G.x2[i], G.y2[i], G.z2[i]);
+      return l + "|" + (a < b ? a + "|" + b : b + "|" + a);
+    }
+    var ex = {}, ws = [], j;
+    for (j = 0; j < gr.n; j++) { ex[key(rr[gr.cls[j]], gr, j)] = j; ws.push(gr.w[j]); }
+    ws.sort(function (a, b) { return a - b; });
+    var csz = Math.max(4 * (ws.length ? ws[ws.length >> 1] : 0), 20 * q), cells = {};
+    function ck(l, x, y) { return l + "|" + Math.floor(x / csz) + "," + Math.floor(y / csz); }
+    for (j = 0; j < gr.n; j++) {
+      var k = ck(rr[gr.cls[j]], 0.5 * (gr.x1[j] + gr.x2[j]), 0.5 * (gr.y1[j] + gr.y2[j]));
+      (cells[k] = cells[k] || []).push(j);
+    }
+    var idx = new Int32Array(g.n);
+    for (var i = 0; i < g.n; i++) {
+      var l = rc[g.cls[i]], hit = ex[key(l, g, i)];
+      if (hit !== undefined) { idx[i] = hit; continue; }
+      var cx = g.cx[i], cy = g.cy[i], cz = g.cz[i], best = -1, bd = csz * csz;
+      for (var u = -1; u <= 1; u++) {
+        for (var w = -1; w <= 1; w++) {
+          (cells[l + "|" + (Math.floor(cx / csz) + u) + "," + (Math.floor(cy / csz) + w)] || []).forEach(function (r) {
+            if (gr.kind[r] !== g.kind[i]) { return; }
+            var dx = 0.5 * (gr.x1[r] + gr.x2[r]) - cx, dy = 0.5 * (gr.y1[r] + gr.y2[r]) - cy, dz = 0.5 * (gr.z1[r] + gr.z2[r]) - cz;
+            var dd = dx * dx + dy * dy + dz * dz;
+            if (dd <= bd) { bd = dd; best = r; }
+          });
+        }
+      }
+      idx[i] = best;
+    }
+    o._dm = { ref: S.dref, idx: idx };
+    return idx;
+  }
+  // {v: change of every wire, ok: 1 matched, 0 no match, rv: reference
+  // values, tot: [total, reference total]} or {why: text}
+  function difValues(o, focus) {
+    var m = o.val.m;
+    if (m === "one" || m === "layercol" || m === "neck") { return { why: "no values to compare (" + o.val.label + ")" }; }
+    var nr = refNet(o.n.name), lab = DATA.datasets[S.dref].label;
+    if (!nr) { return { why: o.n.name + " is not in the 3D view of " + lab }; }
+    var ad = refArcDet(o.n, nr, focus);
+    if (!ad) { return { why: "no matching arc / sink in " + lab }; }
+    var gr = refGeom(nr), rv = elemValues({ n: nr, g: gr }, focus, ad);
+    if (rv.m !== m) { return { why: "no " + o.val.label + " in " + lab }; }
+    var idx = difMatch(o, nr, gr), v = o.val.v, n = v.length, out = new Float32Array(n), ok = new Uint8Array(n), nm = 0;
+    var r0 = new Float32Array(n), sig = new Uint8Array(n), i, j, bmax = 0;
+    // the colour range: wires with at least 1% of the largest value (a
+    // wire with almost no share, no current, saturates and does not set
+    // the range); a value of about 0 in both: no change
+    for (j = 0; j < rv.v.length; j++) { bmax = Math.max(bmax, Math.abs(rv.v[j])); }
+    for (i = 0; i < n; i++) {
+      j = idx[i];
+      if (j < 0) { continue; }
+      var a = v[i], b = rv.v[j], tiny = 1e-9 * bmax;
+      r0[i] = b;
+      sig[i] = Math.max(Math.abs(a), Math.abs(b)) >= 0.01 * bmax ? 1 : 0;
+      if (S.dhow === "rel") {
+        if (Math.abs(b) <= tiny) {
+          if (Math.abs(a) > tiny) { continue; }
+          out[i] = 0;
+        } else { out[i] = 100 * (a - b) / Math.abs(b); }
+      } else { out[i] = a - b; }
+      ok[i] = 1; nm++;
+    }
+    return { v: out, ok: ok, sig: sig, rv: r0, nm: nm, n: n, unit: S.dhow === "rel" ? "%" : o.val.unit, tot: [o.val.share, rv.share], ref: lab };
+  }
+  function fillDref() {
+    var n = DATA.datasets.length;
+    $("dref-row").style.display = n > 1 ? "" : "none";
+    if (n < 2) { return; }
+    if (S.dref === S.ds) { S.dref = -1; }
+    opt($("sel-dref"), [[-1, "none: values of this netlist"]].concat(DATA.datasets.map(function (d, i) {
+      return [i, d.label];
+    }).filter(function (x) { return x[0] !== S.ds; })), S.dref);
+  }
   function computeAll() {
     var objs = shownObjs();
     vmaxR = 0; vminR = 0; vmaxC = 0; vmaxF = 0;
-    S.leg = null; S.cleg = null;
+    S.leg = null; S.cleg = null; S.dmax = 0; S.dleg = null;
+    var dif = difOn(), dall = 0;
     objs.forEach(function (o) {
       var focus = o.i === S.focus, colour = focus || S.others === "own" || (S.sp !== null && !!spNet(o.n.name));
       o.val = elemValues(o, focus);
       o.cval = capValues(o, focus);
       o.colour = colour;
-      if (focus) { S.leg = o.val; S.cleg = o.cval; }
+      o.dif = dif && colour ? difValues(o, focus) : null;
+      if (o.dif && o.dif.v) {
+        for (var q = 0; q < o.dif.v.length; q++) {
+          if (o.dif.ok[q]) {
+            if (o.dif.sig[q]) { S.dmax = Math.max(S.dmax, Math.abs(o.dif.v[q])); }
+            dall = Math.max(dall, Math.abs(o.dif.v[q]));
+          }
+        }
+      }
+      if (focus) { S.leg = o.val; S.cleg = o.cval; S.dleg = o.dif; }
       if (colour) {
         var v = o.val.v, i;
         for (i = 0; i < v.length; i++) { if (v[i] > vmaxR) { vmaxR = v[i]; } if (v[i] < vminR) { vminR = v[i]; } }
@@ -1786,8 +1945,17 @@
       }
     });
     if (!(vmaxR > 0)) { vmaxR = 1; }
+    if (!(S.dmax > 0)) { S.dmax = dall > 0 ? dall : 1; }
     if (!(vmaxC > 0)) { vmaxC = 1; }
     if (!(vmaxF > 0)) { vmaxF = 1; }
+    LNK.own = { R: vmaxR, C: vmaxC, F: vmaxF, D: S.dmax };
+    var X = LNK.on ? LNK.ext : null;
+    if (X) {
+      if (X.R) { vmaxR = Math.max(vmaxR, X.R); }
+      if (X.C) { vmaxC = Math.max(vmaxC, X.C); }
+      if (X.F) { vmaxF = Math.max(vmaxF, X.F); }
+      if (X.D) { S.dmax = Math.max(S.dmax, X.D); }
+    }
   }
   function norm(v, max) {
     var top = max * S.cmax;
@@ -1813,6 +1981,7 @@
     legend();
     status();
     render();
+    lnkSend(true);
   }
   function refilter() {
     var objs = shownObjs();
@@ -2099,7 +2268,11 @@
       if (m === "layercol" && !ccol) { ccol = classCols(); }
       for (var k = 0; k < o.vis.length; k++) {
         var i = o.vis[k];
-        if (nc) { tmpC.copy(nc); }
+        if (o.dif && o.dif.v) {
+          if (!o.dif.ok[i]) { tmpC.copy(grey); }
+          else { divAt(o.dif.v[i] / (S.dmax * S.cmax), rgb); tmpC.setRGB(rgb[0], rgb[1], rgb[2]); }
+        }
+        else if (nc) { tmpC.copy(nc); }
         else if (!o.colour) { tmpC.copy(grey); }
         else if (m === "one") { tmpC.copy(one); }
         else if (m === "layercol") { tmpC.copy(ccol[g.cls[i]] || grey); }
@@ -2472,11 +2645,38 @@
     buildEdges();
     devSummary();
   }
+  // per shape: the change of the summed values of its matched wires
+  // (relative or absolute, as the wires; ok 0: no matched wire)
+  function difShapes(ns) {
+    var sa = new Float64Array(ns), sb = new Float64Array(ns), ok = new Uint8Array(ns), v = new Float32Array(ns), bmax = 0, s;
+    shownObjs().forEach(function (o) {
+      if (!o.dif || !o.dif.v) { return; }
+      for (var k = 0; k < o.vis.length; k++) {
+        var i = o.vis[k];
+        s = o.g.shape[i];
+        if (s < 0 || !o.dif.ok[i]) { continue; }
+        sa[s] += o.val.v[i]; sb[s] += o.dif.rv[i]; ok[s] = 1;
+      }
+    });
+    for (s = 0; s < ns; s++) { if (ok[s]) { bmax = Math.max(bmax, Math.abs(sb[s])); } }
+    for (s = 0; s < ns; s++) {
+      if (!ok[s]) { continue; }
+      if (S.dhow !== "rel") { v[s] = sa[s] - sb[s]; }
+      else if (Math.abs(sb[s]) > 1e-9 * bmax) { v[s] = 100 * (sa[s] - sb[s]) / Math.abs(sb[s]); }
+      else if (Math.abs(sa[s]) > 1e-9 * bmax) { ok[s] = 0; }
+    }
+    return { v: v, ok: ok };
+  }
   function recolorStructure() {
     if (!stGroup) { return; }
     var st = DATA.structure, nb = st.nbox, dark = isDark(), greys = dark ? GREYS_D : GREYS_L;
-    var heat = null, hmax = 0;
-    if ($("st-mode").value === "heat") {
+    var heat = null, hmax = 0, dsh = null;
+    if ($("st-mode").value === "heat" && difOn()) {
+      // Difference to: a shape is coloured by the change of the sum of the
+      // values of its matched wires against the sum of the matching wires
+      dsh = difShapes(nb + st.polys.length);
+    }
+    else if ($("st-mode").value === "heat") {
       heat = new Float32Array(nb + st.polys.length);
       shownObjs().forEach(function (o) {
         if (!o.colour || o.val.m === "one" || o.val.m === "layercol") { return; }
@@ -2496,6 +2696,13 @@
       function colourOf(idx) {
         if (e.cat === 1) { return fl; }
         if (e.cat === 2) { return devColour(idx, base); }
+        if (dsh) {
+          // unchanged shapes light, so the changed ones stand out
+          var t = dsh.v[idx] / (S.dmax * S.cmax);
+          if (!dsh.ok[idx] || !(Math.abs(t) >= 0.02)) { return neutral; }
+          divAt(t, rgb);
+          return new T3.Color(rgb[0], rgb[1], rgb[2]);
+        }
         if (!heat) { return base; }
         if (heat[idx] > 0) { rampAt(norm(heat[idx], hmax), rgb); return new T3.Color(rgb[0], rgb[1], rgb[2]); }
         return neutral;
@@ -2983,7 +3190,21 @@
     if (S.show.r) {
       h += "<div class=\"lt\">R: " + esc(L.label) + (L.unit && L.unit !== "flag" ? " (" + esc(L.unit) + ")" : "") + "</div>";
       if (L.m === "layercol") { h += layerSwatches(); }
-      if (L.m !== "one" && L.m !== "neck" && L.m !== "layercol") {
+      var DL = S.dleg;
+      if (DL && DL.v) {
+        var top = S.dmax * S.cmax, du = DL.unit === "%" ? "%" : " " + DL.unit;
+        h += "<div class=\"keys\"><b>change against " + esc(DL.ref) + (S.dhow === "rel" ? " (%)" : "") + "</b></div>" + divBar() +
+          "<div class=\"ticks\"><span>-" + fmt(top, 3) + du + "</span><span>0</span><span>+" + fmt(top, 3) + du + (S.cmax < 1 ? "+" : "") + "</span></div>" +
+          "<div class=\"keys\">blue: lower, red: higher than in " + esc(DL.ref) + "; the range: wires with 1% of the largest value or more" +
+          "; " + DL.nm + " of " + DL.n + " wires matched" +
+          (DL.nm < DL.n ? ", the others grey" : "") +
+          (stGroup && $("st-mode").value === "heat" ? "; shapes: the change of the sum over their wires (unchanged: light)" : "") + "</div>";
+        if (DL.tot[0] && DL.tot[1]) {
+          h += "<div class=\"keys\">total " + fmt(DL.tot[0], 4) + " vs " + fmt(DL.tot[1], 4) + " " + esc(L.unit) + " (" +
+            (DL.tot[0] >= DL.tot[1] ? "+" : "") + (100 * (DL.tot[0] - DL.tot[1]) / DL.tot[1]).toFixed(2) + "%)</div>";
+        }
+      } else if (DL && DL.why) { h += "<div class=\"keys\">difference to " + esc(DATA.datasets[S.dref].label) + ": " + esc(DL.why) + "</div>"; }
+      if (L.m !== "one" && L.m !== "neck" && L.m !== "layercol" && !(DL && DL.v)) {
         h += rampBar() + ticks(vmaxR, L.unit);
         if (L.share && (L.m === "arrival" || L.m === "ucum")) { h += "<div class=\"keys\">at the sink " + fmt(L.share, 4) + " " + esc(L.unit) + "</div>"; }
         else if (L.share) { h += "<div class=\"keys\">total " + fmt(L.share, 4) + " " + esc(L.unit) + "; largest element " + pct(vmaxR / L.share) + "</div>"; }
@@ -3205,6 +3426,11 @@
       if (g.L[i] > 1e-4) { rows.push(["R per length", fmt(g.R[i] / g.L[i], 4) + " ohm/um"]); }
       rows.push(["drawn width", fmt(g.w[i], 3) + " um" + (g.shape[i] >= 0 ? " (structure)" : " (default)")]);
     }
+    if (o.dif && o.dif.v) {
+      rows.push([o.val.label, fmt(o.val.v[i], 4) + " " + o.val.unit]);
+      rows.push(["in " + o.dif.ref, o.dif.ok[i] ? fmt(o.dif.rv[i], 4) + " " + o.val.unit + ", change " + (o.dif.v[i] >= 0 ? "+" : "") +
+        fmt(o.dif.v[i], 4) + (o.dif.unit === "%" ? "%" : " " + o.dif.unit) : "no matching wire"]);
+    }
     rows.push(["from", fmt(g.x1[i], 6) + ", " + fmt(g.y1[i], 6)]);
     rows.push(["to", fmt(g.x2[i], 6) + ", " + fmt(g.y2[i], 6)]);
     if (d) {
@@ -3387,6 +3613,8 @@
     var n = DATA.datasets.length, base = DATA.compare ? DATA.compare.base || 0 : 0;
     var b = S.ds !== base ? S.ds : (base + 1) % n;
     $("sbs-sync").checked = false;
+    $("sbs-same").checked = false;
+    SBL.rng = [null, null]; SBL.sent = "";
     $("sbs-leg").checked = !LEGSBS().hide;
     fillDs($("sbs-da")); fillDs($("sbs-db"));
     $("sbs-da").value = base; $("sbs-db").value = b;
@@ -3415,12 +3643,84 @@
     render();
     camApplying = false;
   }
+  // same net, colouring and scale (side by side, a view of the pair): the
+  // view that changes sends its net, arc, sink and colouring through the
+  // page to the other (matched by names), and both use the larger colour
+  // range of the two (Difference to: the larger range of the changes)
+  var LNK = { on: false, applying: false, ext: null, own: null };
+  function lnkState() {
+    var f = focusNet(), a = f ? arcOf(f, true) : null, d = f ? detOf(f, true) : null;
+    return { net: f ? f.name : null, power: S.arc < 0, trans: a ? a.trans : null, drv: a ? a.drivers.join(",") : null,
+      sink: d ? d.name : null, metric: S.metric, cmetric: S.cmetric, nmetric: S.nmetric, others: S.others,
+      scale: S.scale, cmax: S.cmax, netcol: S.netcol, stmode: $("st-mode").value };
+  }
+  function lnkSend(state) {
+    if (!SOLO || !LNK.on || window.parent === window) { return; }
+    if (state && !LNK.applying) { window.parent.postMessage({ nv3d: "state", st: lnkState() }, "*"); }
+    window.parent.postMessage({ nv3d: "rng", r: LNK.own, k: [S.metric, S.cmetric, difOn() ? S.dhow : "-"] }, "*");
+  }
+  function lnkRebuild() {
+    LNK.applying = true;
+    try { rebuildAll(); } finally { LNK.applying = false; }
+  }
+  function lnkApply(st) {
+    LNK.applying = true;
+    try {
+      var i = -1;
+      nets3d().forEach(function (n, k) { if (i < 0 && n.name === st.net) { i = k; } });
+      if (i >= 0 && i !== S.focus) { setFocus(i); }
+      var f = focusNet();
+      if (f) {
+        var ai = st.power && f.powerres && f.powerres.ok ? -1 : null;
+        if (ai === null) {
+          (f.arcs || []).forEach(function (a, k) { if (ai === null && a.trans === st.trans && a.drivers.join(",") === st.drv) { ai = k; } });
+          (f.arcs || []).forEach(function (a, k) { if (ai === null && a.trans === st.trans) { ai = k; } });
+        }
+        if (ai !== null && ai !== S.arc) { S.arc = ai; $("sel-arc").value = ai; fillSinks(); }
+        var a = arcOf(f, true);
+        if (a && st.sink) { a.details.forEach(function (d, k) { if (d.name === st.sink) { S.det = k; $("sel-sink").value = k; } }); }
+      }
+      S.metric = st.metric; S.nmetric = st.nmetric;
+      fillMetrics();
+      S.cmetric = st.cmetric; $("sel-cmetric").value = S.cmetric;
+      S.others = st.others; $("sel-others").value = S.others;
+      S.scale = st.scale;
+      document.querySelectorAll("input[name=scale]").forEach(function (r) { r.checked = r.value === S.scale; });
+      S.cmax = st.cmax; $("cmax").value = Math.round(100 * S.cmax); $("cmax-v").textContent = Math.round(100 * S.cmax) + "%";
+      S.netcol = !!st.netcol; $("net-col-on").checked = S.netcol;
+      if (st.stmode) { $("st-mode").value = st.stmode; }
+      rebuildAll();
+    } finally { LNK.applying = false; }
+  }
+  // the page: the union of the colour ranges of the two views
+  var SBL = { rng: [null, null], sent: "" };
+  function sbsLink() {
+    var on = $("sbs-same").checked;
+    SBL.rng = [null, null]; SBL.sent = "";
+    [$("sbs-a"), $("sbs-b")].forEach(function (fr) { sbsPost(fr, { nv3d: "link", on: on }); });
+    if (on) { sbsPost($("sbs-a"), { nv3d: "pushstate" }); }
+  }
+  function sbsRange(k, m) {
+    SBL.rng[k] = m;
+    var x = SBL.rng[0], y = SBL.rng[1];
+    if (!x || !y || !x.r || !y.r) { return; }
+    var U = {};
+    if (x.k[0] === y.k[0] && x.k[1] === y.k[1]) {
+      U.R = Math.max(x.r.R, y.r.R); U.C = Math.max(x.r.C, y.r.C); U.F = Math.max(x.r.F, y.r.F);
+    }
+    if (x.k[2] !== "-" && x.k[2] === y.k[2]) { U.D = Math.max(x.r.D, y.r.D); }
+    var key = JSON.stringify(U);
+    if (key === SBL.sent) { return; }
+    SBL.sent = key;
+    [$("sbs-a"), $("sbs-b")].forEach(function (fr) { sbsPost(fr, { nv3d: "ext", r: U }); });
+  }
   function setupSideBySide() {
     if (DATA.datasets.length > 1 && !SOLO) { $("sbs-row").style.display = ""; }
     $("sbs-open").addEventListener("click", sbsOpen);
     $("sbs-close").addEventListener("click", sbsClose);
     $("sbs-da").addEventListener("change", function () { sbsPost($("sbs-a"), { nv3d: "ds", k: +this.value }); });
     $("sbs-db").addEventListener("change", function () { sbsPost($("sbs-b"), { nv3d: "ds", k: +this.value }); });
+    $("sbs-same").addEventListener("change", sbsLink);
     $("sbs-sync").addEventListener("change", function () {
       if (this.checked) { sbsPost($("sbs-a"), { nv3d: "pushcam" }); }
     });
@@ -3440,6 +3740,10 @@
         if (e.source !== window.parent) { return; }
         if (m.nv3d === "cam") { camSet(m); } else if (m.nv3d === "pushcam") { camSend(); }
         else if (m.nv3d === "leg") { LEG.hide = !m.on; legSave(); legApply(); }
+        else if (m.nv3d === "link") { LNK.on = !!m.on; LNK.ext = null; if (m.on) { lnkSend(false); } else { lnkRebuild(); } }
+        else if (m.nv3d === "pushstate") { lnkSend(true); }
+        else if (m.nv3d === "apply" && m.st) { lnkApply(m.st); }
+        else if (m.nv3d === "ext") { LNK.ext = m.r; lnkRebuild(); }
         else if (m.nv3d === "ds" && m.k >= 0 && m.k < DATA.datasets.length && m.k !== S.ds) {
           $("sel-ds").value = m.k; $("sel-ds").dispatchEvent(new Event("change"));
         }
@@ -3450,6 +3754,8 @@
       if (m.nv3d === "close") { sbsClose(); }
       else if (m.nv3d === "dsel") { $(mine === fa ? "sbs-da" : "sbs-db").value = m.k; }
       else if (m.nv3d === "cam" && $("sbs-sync").checked) { sbsPost(mine === fa ? fb : fa, m); }
+      else if (m.nv3d === "state" && $("sbs-same").checked && m.st) { sbsPost(mine === fa ? fb : fa, { nv3d: "apply", st: m.st }); }
+      else if (m.nv3d === "rng" && $("sbs-same").checked) { sbsRange(mine === fa ? 0 : 1, m); }
     });
   }
 
@@ -4910,7 +5216,7 @@
   // the nets and the sinks.  The rows follow compare.py (net_rows,
   // aggregate, tables, attribution) with the merged layers and cap groups
   // of every dataset as set on the Groups tab.
-  var CP = { init: false, base: 0, scope: "all", net: -1, sel: "slowest", how: "auto", norm: "abs", rows: 0, vs: -1, vsec: "",
+  var CP = { init: false, base: 0, scope: "all", net: -1, sel: "slowest", how: "auto", norm: "abs", rows: 0, vs: -1, vsec: "", src: null,
     pieBy: "layer", capBy: "layer", ch: { cap: false, res: false, del: true }, knob: "key", sy: "el", wi: cmpWiNew(), relch: false, open: {},
     vq: "", aq: "", pw: false, pwa: true, sink: "" };
   var CMP_TABLES = [["delay", "Delay", "ps"], ["cap", "Capacitance", "fF"], ["res", "Resistance", ""],
@@ -5795,22 +6101,196 @@
     });
     return { keys: cmpKeyOrder(V, per), per: per };
   }
+  // ---- the simulated delay in the Compare tab (Delay of: a measure of
+  // the simulations, each netlist with its own decks): elasticity = the
+  // change for +10% / 0.1 / the measured value, the knobs grouped as in
+  // the Simulation tab (with the groups of each netlist); What-if = the
+  // measured value + the change of every simulated layer / layer pair at
+  // its factor (linear between the simulated factors), the Elmore delay
+  // of the measure's arcs next to it
+  var CMP_SIMV = { key: "cc", layer: "cl", gnd: "cg", r: "r" };
+  function cmpSimNames() {
+    var o = [];
+    SIMS.forEach(function (S) { S.measures.forEach(function (m) { if (o.indexOf(m.name) < 0) { o.push(m.name); } }); });
+    return o;
+  }
+  function cmpSrc() {
+    if (!SIMS.length || DM.mode === "elmore" || CP.src === "el") { return null; }
+    var names = cmpSimNames();
+    return CP.src && names.indexOf(CP.src) >= 0 ? CP.src : names[0] || null;
+  }
+  function cmpSrcHtml() {
+    if (!SIMS.length || DM.mode === "elmore") { return ""; }
+    return "<label>Delay of " + cmpSelHtml("cm-src", cmpSimNames().map(function (n) { return [n, n + " (simulated)"]; })
+      .concat([["el", "Elmore of the nets"]]), cmpSrc() || "el") + "</label>";
+  }
+  function cmpSimData(V, name) {
+    var out = {};
+    V.order.forEach(function (i) {
+      var S = simFor(i), mi = -1;
+      if (S) { S.measures.forEach(function (m, k) { if (mi < 0 && m.name === name) { mi = k; } }); }
+      if (mi < 0) { out[i] = null; return; }
+      var m = S.measures[mi], base = simNum(m.base), eb = m.arcs.length ? simNum(m.elmore) : null, per = {};
+      Object.keys(CMP_SIMV).forEach(function (kn) {
+        var acc = per[kn] = {};
+        withSim(S, function () { return simRows(CMP_SIMV[kn], mi); }).forEach(function (r) {
+          acc["#" + r.label] = { s: r.sim === null || !base ? null : r.sim / (D10 * base), e: r.elm === null || !eb ? null : r.elm / (D10 * eb),
+            ds: r.sim, de: r.elm };
+        });
+      });
+      out[i] = { S: S, mi: mi, m: m, base: base, eb: eb, per: per };
+    });
+    return out;
+  }
+  function cmpSimKeys(V) {
+    var D = V.sim, keys = [], mx = {};
+    V.order.forEach(function (i) {
+      if (!D[i]) { return; }
+      var acc = D[i].per[CP.knob];
+      Object.keys(acc).forEach(function (k) {
+        if (mx[k] === undefined) { mx[k] = 0; keys.push(k); }
+        var v = acc[k].s === null ? acc[k].e : acc[k].s;
+        if (v !== null) { mx[k] = Math.max(mx[k], Math.abs(v)); }
+      });
+    });
+    return keys.sort(function (a, b) { return mx[b] - mx[a]; });
+  }
+  function cmpSimChart(V) {
+    var D = V.sim, C = V.C, y = CP.sy, keys = cmpSimKeys(V).slice(0, 14);
+    var cats = keys.map(function (k) { return k.slice(1); });
+    function val(i, k) {
+      var x = D[i] && D[i].per[CP.knob][k];
+      if (!x) { return null; }
+      return y === "pe" ? x.de : y === "ps" ? x.ds : x.s;
+    }
+    var vals = keys.map(function (k) { var o = {}; V.order.forEach(function (i) { o[i] = val(i, k); }); return o; });
+    var tip = function (i, q) {
+      var x = D[i] && D[i].per[CP.knob][keys[q]];
+      if (!x) { return C.labels[i] + ": not simulated"; }
+      return C.labels[i] + ": " + CMP_KNOB_OF[CP.knob] + cats[q] + "<br>simulated: +1% -> " + fmt(x.s, 3) + "% of " + esc(V.simName) +
+        "<br>+10% -> " + fmt(x.ds, 4) + " " + D[i].m.unit + (DM.mode === "both" && x.de !== null ? "<br>Elmore of the arcs: +10% -> " +
+        fmt(x.de, 4) + " " + D[i].m.unit + (x.ds !== null && x.de ? "<br>simulated / Elmore " + fmt(x.ds / x.de, 3) : "") : "");
+    };
+    var un = ((D[V.base] || {}).m || { unit: "ps" }).unit;
+    var yt = y === "ps" ? "change for +10%, simulated (" + un + ")" : y === "pe" ? "change for +10%, Elmore of the arcs (" + un + ")" :
+      "elasticity, simulated (% per +1%)";
+    cmpBars("cm-sens", V, cats, vals, yt, "", 380, tip);
+  }
+  function cmpSimInputs(V) {
+    var D = V.sim, C = V.C, o = CP.wi[CP.knob], both = DM.mode === "both";
+    var h = "<table class=\"wt\"><thead><tr><th class=\"l\">" + CMP_KNOB_OF[CP.knob] + "</th>" + V.order.map(function (i) {
+      return "<th title=\"elasticity of the simulated " + esc(V.simName) + (both ? " (in brackets: its change for +10% / that of the Elmore delay of the arcs)" : "") +
+        " in " + esc(C.labels[i]) +
+        "\"><i class=\"dot\" style=\"background:" + cmpCol(i) + "\"></i>" + esc(C.labels[i]) + "</th>";
+    }).join("") + "<th>change %</th></tr></thead><tbody>";
+    cmpSimKeys(V).forEach(function (k) {
+      var v = o[k] === undefined ? 1 : o[k];
+      h += "<tr><td class=\"l\">" + esc(k.slice(1)) + "</td>" + V.order.map(function (i) {
+        var x = D[i] && D[i].per[CP.knob][k];
+        return "<td>" + (x ? fmt(x.s, 3) + (both && x.ds !== null && x.de ? " (x" + fmt(x.ds / x.de, 3) + ")" : "") : "-") + "</td>";
+      }).join("") + "<td><input type=\"number\" class=\"num" + (v !== 1 ? " chg" : "") + "\" step=\"1\" min=\"-100\" value=\"" + pctOf(v) +
+        "\" data-k=\"" + esc(k) + "\"></td></tr>";
+    });
+    $("cm-wi-in").innerHTML = h + "</tbody></table>";
+    $("cm-wi-in").querySelectorAll("input").forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        var f = facOf(inp.value);
+        inp.classList.toggle("bad", f === null);
+        if (f === null) { return; }
+        if (f === 1) { delete o[inp.dataset.k]; } else { o[inp.dataset.k] = f; }
+        inp.classList.toggle("chg", f !== 1);
+        cmpWiChanged(V);
+      });
+    });
+  }
+  // the What-if factor of an R class / a pair code in netlist i
+  function cmpSimFacR(i, G, name) {
+    var w = CP.wi;
+    if (w.to >= 0 && w.to !== i) { return 1; }
+    var v = w.r["#" + dispOf(G, name)];
+    return (v === undefined ? 1 : v) * w.allR;
+  }
+  function cmpSimFacC(i, G, code) {
+    var w = CP.wi;
+    if (w.to >= 0 && w.to !== i) { return 1; }
+    var f = function (o, x) { var v = o["#" + x]; return v === undefined ? 1 : v; };
+    var o = gOwn(G, code), t = gOth(G, code);
+    var fl = t < G.L ? 0.5 * (f(w.layer, G.disp[o]) + f(w.layer, G.disp[t])) : f(w.layer, G.disp[o]);
+    return (t === G.L + 1 ? f(w.gnd, G.disp[o]) * w.allCg : f(w.key, pairLabel(G, code)) * w.allCc) * fl * w.allC;
+  }
+  // per netlist {base, dv (simulated change), de (Elmore of the arcs),
+  // used, extr (past the simulated factors)}
+  function cmpSimWhatif(V) {
+    var D = V.sim, out = {};
+    V.order.forEach(function (i) {
+      var x = D[i];
+      if (!x) { out[i] = null; return; }
+      var d = DATA.datasets[i], G = grp(d), rcl = d.rclasses, v0 = x.base, dv = 0, used = 0, extr = 0;
+      x.S.knobs.forEach(function (k) {
+        if (!k.atomic) { return; }
+        var s = k.kind === "r" ? cmpSimFacR(i, G, k.name) : cmpSimFacC(i, G, k.code);
+        if (Math.abs(s - 1) < 1e-12) { return; }
+        var vs = k.v[x.mi] || [];
+        if (!vs.some(function (q) { return simNum(q) !== null; })) { return; }
+        used++;
+        dv += simInterp(k.f, vs, v0, s);
+        if (s < Math.min.apply(null, k.f) - 1e-9 || s > Math.max.apply(null, k.f) + 1e-9) { extr++; }
+      });
+      var de = null;
+      if (x.m.arcs.length) {
+        de = 0;
+        x.m.arcs.forEach(function (a) { a.M.forEach(function (r) { de += (cmpSimFacR(i, G, rcl[r[0]]) * cmpSimFacC(i, G, r[1]) - 1) * r[2]; }); });
+      }
+      out[i] = { base: v0, dv: v0 === null ? null : dv, de: de, used: used, extr: extr };
+    });
+    return out;
+  }
+  function cmpSimResults(V) {
+    var C = V.C, b = V.base, R = cmpSimWhatif(V), both = DM.mode === "both", u = ((V.sim[b] || {}).m || { unit: "ps" }).unit;
+    V.simWi = R;
+    function t1(i) { return R[i] && R[i].base !== null ? R[i].base + R[i].dv : null; }
+    var rows = V.order.map(function (i) {
+      var r = R[i];
+      if (!r) { return [C.labels[i], "not simulated", "-", "-", ""].concat(both ? ["-"] : []).concat(["-"]); }
+      return [C.labels[i] + (i === b ? " (base)" : ""), fmt(r.base, 5), fmt(t1(i), 5), fmtRel(cmpRel(r.base, t1(i))) + "%",
+        i === b || !R[b] ? "" : fmtRel(cmpRel(R[b].base, r.base)) + "% -> " + fmtRel(cmpRel(t1(b), t1(i))) + "%"]
+        .concat(both ? [r.de === null ? "-" : (r.de >= 0 ? "+" : "") + fmt(r.de, 4)] : [])
+        .concat([r.used + (r.extr ? ", " + r.extr + " past the simulated factors" : "")]);
+    });
+    $("cm-wi-res").innerHTML = tbl(["netlist", "measured (" + u + ")", "What-if, simulated", "change", "vs " + C.labels[b] + ": now -> What-if"]
+      .concat(both ? ["Elmore of the arcs: change (" + u + ")"] : []).concat(["knobs used"]), rows);
+    $("cm-wi-act").textContent = "What-if of the simulated " + V.simName + ": the factors above " + (CP.wi.to >= 0 ? "(only " + C.labels[CP.wi.to] + ")" : "(every netlist)") +
+      " on the simulated layers / layer pairs of each netlist.";
+  }
   function cmpDelayBlock(V) {
-    var el = $("cm-cx-del"), C = V.C, S = V.sens;
-    if (!S[V.base].n) {
-      el.innerHTML = "<p class=\"note\">No delay split for " + (V.scope === "net" ? "this net" : "the nets") +
+    var el = $("cm-cx-del"), C = V.C, S = V.sens, src = cmpSrc();
+    V.simName = src;
+    V.sim = src ? cmpSimData(V, src) : null;
+    if (!V.sim && !S[V.base].n) {
+      el.innerHTML = (SIMS.length && DM.mode !== "elmore" ? "<div class=\"ctl\">" + cmpSrcHtml() + "</div>" : "") +
+        "<p class=\"note\">No delay split for " + (V.scope === "net" ? "this net" : "the nets") +
         " in every netlist (a power net, no arc, or a net past compare_detail_nets).</p>";
+      if ($("cm-src")) { $("cm-src").addEventListener("change", function () { CP.src = this.value; cmpDelayBlock(V); }); }
       return;
     }
+    var bars = V.sim ? [["el", "elasticity, simulated (% per +1%)"], ["ps", "change for +10%, simulated"]]
+      .concat(DM.mode === "both" ? [["pe", "change for +10%, Elmore of the arcs"]] : []) :
+      [["el", "elasticity (% of T per +1%)"], ["ps", "delay part (ps)"], ["wi", "delay part with the What-if (ps)"]];
+    if (!bars.some(function (x) { return x[0] === CP.sy; })) { CP.sy = "el"; }
     var w = CP.wi;
-    el.innerHTML = "<div class=\"ghead\">Delay sensitivity " + qm("compare") + "</div><div class=\"csub\">" +
-      esc("Elasticity: % change of the Elmore delay for +1% of the knob in that netlist" +
+    el.innerHTML = "<div class=\"ghead\">Delay sensitivity " + qm("compare") + "</div><div class=\"csub\">" + esc(V.sim ?
+      "Elasticity: % change of the simulated " + src + " for +1% of the knob, from the simulations of each netlist with its own decks " +
+      "(change for +10% / 10 / measured value; the knobs grouped with the merged layers and cap groups of each netlist)" +
+      (DM.mode === "both" ? "; in brackets the simulated change / the change of the Elmore delay of the measure's arcs (1: they agree; " +
+        "the measured value has the driver in it, so compare changes, not % of each one's own value)" : "") + ".  One bar per netlist.  " +
+      "What-if: type a % change; the measured value plus the simulated change of every layer / layer pair at its factor " +
+      "(linear between the simulated factors, first order: interactions left out)." :
+      "Elasticity: % change of the Elmore delay for +1% of the knob in that netlist" +
         (V.scope === "all" ? " (delay summed over the " + S[V.base].n + " nets with the delay split in every netlist)" : "") +
         ".  One bar per netlist.  What-if: type a % change; T is recomputed from the delay split of every netlist " +
         "(exact for C; for R exact on nets without loops).") + "</div>" +
-      "<div class=\"ctl\"><label>Knobs " + cmpSelHtml("cm-knob", CMP_KNOBS, CP.knob) + "</label><label>Bars " +
-      cmpSelHtml("cm-sy", [["el", "elasticity (% of T per +1%)"], ["ps", "delay part (ps)"], ["wi", "delay part with the What-if (ps)"]], CP.sy) +
-      "</label></div>" + cmpLegend(V) +
+      "<div class=\"ctl\">" + cmpSrcHtml() + "<label>Knobs " + cmpSelHtml("cm-knob", CMP_KNOBS, CP.knob) + "</label><label>Bars " +
+      cmpSelHtml("cm-sy", bars, CP.sy) + "</label></div>" + cmpLegend(V) +
       // four or five netlists: the chart over the full width, the What-if below
       "<div class=\"wigrid" + (V.order.length >= 4 ? " one" : "") + "\"><div id=\"cm-sens\" class=\"plot\"></div><div class=\"wipanel\">" +
       "<div class=\"ctl\"><label>What-if for " + cmpSelHtml("cm-wi-to", [[-1, "every netlist"]].concat(V.order.map(function (i) { return [i, "only " + C.labels[i]]; })), w.to) +
@@ -5821,6 +6301,7 @@
       "<button class=\"mini\" id=\"cm-wi-reset\">reset</button></div>" +
       "<div id=\"cm-wi-in\" class=\"tblwrap\" style=\"max-height:250px\"></div>" +
       "<div><div class=\"ghead sp\">Result</div><div id=\"cm-wi-res\" class=\"tblwrap\"></div></div><div class=\"hint\" id=\"cm-wi-act\"></div></div></div>";
+    if ($("cm-src")) { $("cm-src").addEventListener("change", function () { CP.src = this.value; cmpDelayBlock(V); }); }
     $("cm-knob").addEventListener("change", function () { CP.knob = this.value; cmpSensChart(V); cmpWiInputs(V); });
     $("cm-sy").addEventListener("change", function () { CP.sy = this.value; cmpSensChart(V); });
     $("cm-wi-to").addEventListener("change", function () { CP.wi.to = +this.value; cmpWiChanged(V); });
@@ -5843,6 +6324,7 @@
     if (CP.sy === "wi") { cmpSensChart(V); }
   }
   function cmpSensChart(V) {
+    if (V.sim) { cmpSimChart(V); return; }
     var C = V.C, S = V.sens, y = CP.sy, K = cmpKnobs(V, y === "wi"), K0 = y === "wi" ? cmpKnobs(V, false) : K;
     var keys = K0.keys.slice(0, 12), rest = K0.keys.slice(12);
     var cats = keys.map(function (k) { return k.slice(1); });
@@ -5868,6 +6350,7 @@
   // the knobs of the chosen kind with the elasticity of every netlist and
   // the % input
   function cmpWiInputs(V) {
+    if (V.sim) { cmpSimInputs(V); return; }
     var C = V.C, S = V.sens, K = cmpKnobs(V, false), o = CP.wi[CP.knob];
     var h = "<table class=\"wt\"><thead><tr><th class=\"l\">" + CMP_KNOB_OF[CP.knob] + "</th>" + V.order.map(function (i) {
       return "<th title=\"elasticity in " + esc(C.labels[i]) + "\"><i class=\"dot\" style=\"background:" + cmpCol(i) + "\"></i>" + esc(C.labels[i]) + "</th>";
@@ -5892,6 +6375,7 @@
     });
   }
   function cmpWiResults(V) {
+    if (V.sim) { cmpSimResults(V); return; }
     var C = V.C, S = V.sens, b = V.base, w = CP.wi;
     var T0 = {}, T1 = {};
     V.order.forEach(function (i) { T0[i] = S[i].n ? S[i].T / S[i].n : null; T1[i] = S[i].n ? cmpWiT(S[i], i) / S[i].n : null; });
@@ -6245,7 +6729,7 @@
     c.add("dm-" + DM.mode);
     if (DM.mode === "sim" && current === "tsens") { showTab("tsim"); return; }
     if (DM.mode === "elmore" && current === "tsim") { showTab("tsum"); return; }
-    if (current === "tsim" || current === "twhat") { showTab(current); }
+    if (current === "tsim" || current === "twhat" || current === "tcmp") { showTab(current); }
   }
   if (SIM) {
     $("dmode").value = DM.mode;
@@ -6705,6 +7189,51 @@
     return simPairRows(mi || 0).rows.map(function (r) { return [r.pair.name, r.what, r.sim, r.elm, r.ea]; });
   };
   window.NLV_TEST.setDmode = function (v) { $("dmode").value = v; setDmode(v); };
+  // per resistor class of the focus net: [matched wires, mean change,
+  // min, max] of the Difference to colouring
+  window.NLV_TEST.difLayers = function () {
+    var out = {}, rc = ds().rclasses;
+    shownObjs().forEach(function (o) {
+      if (o.i !== S.focus || !o.dif || !o.dif.v) { return; }
+      for (var i = 0; i < o.dif.v.length; i++) {
+        if (!o.dif.ok[i]) { continue; }
+        var l = rc[o.g.cls[i]], r = out[l] || (out[l] = [0, 0, 1e30, -1e30]), v = o.dif.v[i];
+        r[0]++; r[1] += v; r[2] = Math.min(r[2], v); r[3] = Math.max(r[3], v);
+      }
+    });
+    Object.keys(out).forEach(function (l) { out[l][1] /= out[l][0]; });
+    var L = S.dleg, sh = null;
+    if (stGroup && difOn()) {
+      // the structure shapes with a matched wire: their change
+      var d = difShapes(DATA.structure.nbox + DATA.structure.polys.length);
+      sh = [];
+      for (var s = 0; s < d.ok.length; s++) { if (d.ok[s]) { sh.push(Math.round(100 * d.v[s]) / 100); } }
+    }
+    return { layers: out, net: focusNet() ? focusNet().name : null, shapes: sh,
+      dleg: L ? { nm: L.nm, n: L.n, why: L.why || null, tot: L.tot || null } : null };
+  };
+  // the simulated delay of the Compare tab: per netlist the knob rows
+  // {"#label": {s, e, ds, de}} of a kind and the What-if (w as cmpWhatif)
+  window.NLV_TEST.cmpSim = function (name, knob, w) {
+    var C = DATA.compare, n = C.labels.length, order = [C.base], i;
+    for (i = 0; i < n; i++) { if (i !== C.base) { order.push(i); } }
+    var V = { C: C, base: C.base, order: order, scope: "all", j: -1, simName: name };
+    V.sim = cmpSimData(V, name);
+    var keepK = CP.knob, keepW = CP.wi;
+    CP.knob = knob || "r"; CP.wi = cmpWiNew();
+    w = w || {};
+    ["key", "layer", "gnd", "r"].forEach(function (k) { Object.keys(w[k] || {}).forEach(function (x) { CP.wi[k]["#" + x] = w[k][x]; }); });
+    CP.wi.allR = w.allR || 1; CP.wi.allC = w.allC || 1; CP.wi.allCc = w.allCc || 1; CP.wi.allCg = w.allCg || 1;
+    CP.wi.to = w.to === undefined ? -1 : w.to;
+    var out = { keys: cmpSimKeys(V).map(function (k) { return k.slice(1); }), per: {}, wi: cmpSimWhatif(V) };
+    order.forEach(function (q) { out.per[q] = V.sim[q] ? V.sim[q].per[CP.knob] : null; });
+    CP.knob = keepK; CP.wi = keepW;
+    return out;
+  };
+  window.NLV_TEST.view3d = function () {
+    var f = focusNet(), d = f ? detOf(f, true) : null;
+    return { ds: S.ds, net: f ? f.name : null, sink: d ? d.name : null, metric: S.metric, R: vmaxR, own: LNK.own, D: S.dmax, link: LNK.on };
+  };
   window.NLV_TEST.simSelect = function (i) {
     if (!SM.init) { initSim(); }
     $("sm-ds").value = i;

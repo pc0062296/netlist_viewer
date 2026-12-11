@@ -369,7 +369,25 @@ pin_map = ['X(\w+)  \1']   # the same for instance:pin of the sinks
   (smaller page).
 * **Two 3D views side by side** (3D view, Focus: "two 3D views side by
   side"): two netlists next to each other, each with its own structure,
-  camera, zoom and panel; "same camera" turns and zooms both together.
+  camera, zoom and panel; "same camera" turns and zooms both together;
+  "same net, colouring and scale" passes the net, arc, sink and colouring
+  of one view to the other, and both colour with the larger range of the
+  two (the same colour is the same value in both).
+* **Difference to another netlist** (3D view, Colour: "Difference to",
+  pages with two or more datasets): every wire of the net is coloured by
+  the change of the "Resistors by" value (R, R per length, Reff
+  contribution, cumulative Reff, delay contribution, ...) against the
+  matching wire of the same net in the other netlist, as a relative (%)
+  or an absolute change: blue lower, grey unchanged, red higher, the
+  range set by the wires with at least 1% of the largest value, so a
+  small layer that changed by 30% stands out.  Wires are matched by layer
+  and end points, else by the nearest wire of the same layer; unmatched
+  wires are grey (the legend counts them).  Hover shows both values.
+  With Structure "heat", a shape is coloured by the change of the sum
+  over its wires (unchanged shapes light, so the changed ones stand out;
+  a higher Structure opacity shows them more).  Net colours (Colour:
+  "net colours") draw a net in one colour instead of the values: switch
+  them off to see the values themselves.
 * **Capacitance terms**: Ctotal = the total capacitance of a net, split
   by layer (merged layers, the layer groups; a capacitor between two
   layers half to each) or by net.  Ccoupling = the capacitance between two
@@ -387,7 +405,14 @@ pin_map = ['X(\w+)  \1']   # the same for instance:pin of the sinks
   coupling group, Ctotal of a layer, Cground of a layer, R of a layer), one bar
   per netlist, with a What-if beside it (a % per knob for every netlist
   or one; T recomputed from the delay split, exact for C and for R on nets
-  without loops).  The rest is in Details, drawn when opened: why the
+  without loops).  With simulations (diff / compare with `--sim` or a
+  `[sim]` table) "Delay of" picks a simulated measure (the default) or
+  the Elmore delay of the nets: the elasticities and the What-if then
+  come from the simulations of each netlist with its own decks (the
+  measured value plus the simulated change of every layer / layer pair at
+  its factor), and with the Delay model "simulation vs Elmore" each value
+  shows the ratio simulated change / Elmore change of the measure's arcs.
+  The rest is in Details, drawn when opened: why the
   delay changed, all tables, values, nets / sinks, matching and settings.
 * **Tables** (Details "All indices", `compare_tables.csv`): delay;
   capacitance (total: Ctotal, Ccoupling to signal / power nets, Cground,
@@ -663,7 +688,7 @@ smaller by default).
 | Nets | every net embedded in the page: show several at once (check box), pick the focus (radio), filter by name, `+ aggressors` adds the aggressor nets of the focus net; **coupling between two nets**: pick net A and net B and show only them, only the capacitors between them (lines and faces) and a summary (total C, share of each net's coupling, delay cost on each net, C by layer pair); also from a clicked capacitor ("only this pair of nets") |
 | Layers | one row per layer, ordered by height, with switches for R, C and S (structure); click a layer name to see only that layer (again: back), a column head to switch the whole column |
 | Region | x / y / z range with two-handle sliders or numbers; `shown nets`, `all`, or a box of radius r around the last clicked point |
-| Colour | resistors by delay contribution, cumulative delay (Elmore at the wire), delta delay across the wire, Reff contribution, cumulative Reff (driver -> wire, 1 A into the sink), delta Reff, current share, R, R per length, capacitance, neck; capacitors by delay cost or value; nodes by cumulative delay / Reff / capacitance; other nets grey or by their own slowest arc; thresholds hide small resistors / capacitors; "only the current path" keeps the resistors that carry at least the given share of the sink current |
+| Colour | difference to another netlist (relative or absolute change of the value of "Resistors by" against the matching wire, see above); resistors by delay contribution, cumulative delay (Elmore at the wire), delta delay across the wire, Reff contribution, cumulative Reff (driver -> wire, 1 A into the sink), delta Reff, current share, R, R per length, capacitance, neck; capacitors by delay cost or value; nodes by cumulative delay / Reff / capacitance; other nets grey or by their own slowest arc; thresholds hide small resistors / capacitors; "only the current path" keeps the resistors that carry at least the given share of the sink current |
 | Nodes and labels | node size; labels with the layer name, the node name or both, for all shown nodes, the focus net, the drivers and sinks, or only the nodes you click; name filter (regex); overlapping labels hidden; at most N labels drawn in the visible part of the view |
 | Signal path | input net, output net and transition; show / off; colour the path by current density, current, charge or share of the net charge; VDD and transition time; only the main current path; table of the nets (role, charge, current, peak density) and devices (see Signal path) |
 | Device regions | (with deviceRegion tags) colour: one colour / per device / by layer, opacity, solid / outline / both, in front of the other shapes, device names, name filter |
@@ -675,7 +700,11 @@ page opens two copies of its 3D view next to each other, left the base,
 right the dataset shown (both can be changed in the bar above them).
 Each has its own camera, zoom, region and panel (closed at first; the
 button at the left edge opens it).  "same camera" passes every turn and
-zoom of one view to the other; close or Esc goes back.  Each view is a
+zoom of one view to the other; "same net, colouring and scale" passes
+the net, arc, sink, the colouring choices and the colour scale of the
+view you change to the other one, and both use the larger value range
+of the two (with "Difference to", the larger change); net colours and
+the Structure colour follow too; close or Esc goes back.  Each view is a
 full copy of the page in the browser, so a very large page needs twice
 the memory.
 
@@ -949,7 +978,14 @@ In the `[sim]` table of a settings file the same keys are `[sim]`,
   decks of the same file name (`A/rise/invd1.sp`, `A/fall/invd1.sp`) get
   their folder in the name (`rise_invd1`) or the `name =` given.  A
   measure of the same name in two decks is `<deck name>:<measure>`
-  (`rise:tpd`, `fall:tpd`), also in `[[measure]] name`.  Netlists of the
+  (`rise:tpd`, `fall:tpd`), also in `[[measure]] name`.  The labels are
+  made per netlist from its own decks: with one deck per netlist the
+  measure keeps its plain name (`delayr`), and a `[[measure]]` named
+  `<deck name>:delayr` is taken as `delayr` of that deck.  The plain name
+  is simpler and is what matches the measures of two netlists side by
+  side.  A `name =` names the job folders: letters, digits, `_ . + -`
+  only (`A_M0_m30`, not `A_M0_-30%`).
+  Netlists of the
   same file name in other folders get their own work folder
   (`nlv_sim/invd1/`, `nlv_sim/invd1_<hash>/`).
 * **diff and compare simulate too**: `analyze` stays one netlist per
@@ -965,6 +1001,8 @@ In the `[sim]` table of a settings file the same keys are `[sim]`,
   of the knobs of the view per netlist (measures matched by name, knobs
   by label; "% of the measured value" uses each netlist's own value).
   The What-if card uses the simulation of the dataset picked there.
+  The Compare tab's delay sensitivity and What-if use the simulated
+  measure too (see Compare tab).
   Output: `<name>_sim_*.csv` per netlist and `sim_compare.csv`.
 * **Commands** run in the job folder with `shell` (`/bin/sh`; set
   `"/bin/csh"` for `source hspice.csh`): a relative path there is

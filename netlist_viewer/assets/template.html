@@ -116,6 +116,13 @@
     </details>
     <details id="d-colour"><summary>Colour<span class="sum" id="sum-col"></span></summary>
       <label>Resistors by <select id="sel-metric"></select></label>
+      <div id="dref-row" style="display:none">
+        <label title="colour each wire by the change of its value against the matching wire of the same net in another netlist">Difference to <select id="sel-dref"></select></label>
+        <label>as <select id="sel-dhow">
+          <option value="rel">relative change (%)</option>
+          <option value="abs">absolute change (unit of the value)</option>
+        </select></label>
+      </div>
       <label>Capacitors by <select id="sel-cmetric">
         <option value="cdelay">delay cost (C x upstream R, ps)</option>
         <option value="cval">capacitance (fF)</option>
@@ -282,6 +289,7 @@
     <span class="hint">each view has its own camera and panel (&raquo; at the left edge opens it)</span>
     <div class="spacer"></div>
     <label class="cb"><input type="checkbox" id="sbs-sync"> same camera (rotate and zoom both)</label>
+    <label class="cb" title="the net, arc, sink and colouring of one view go to the other; both use the larger colour range of the two"><input type="checkbox" id="sbs-same"> same net, colouring and scale</label>
     <label class="cb"><input type="checkbox" id="sbs-leg" checked> legends</label>
     <button id="sbs-close">close</button>
   </div>
@@ -817,7 +825,26 @@ f_layer[p]       = f of the layer for a pair to ground / unknown or inside one l
                    else the mean of f of both layers</pre>
   <p>The factors apply to every netlist (or to one: then the others stay), by name.  T' is exact
   for C changes and, on nets without loops, for R changes (first order on meshes), as on the
-  What-if tab.  Example: apply the ratios of B to A only and compare T' of A with T of B.</p></div>
+  What-if tab.  Example: apply the ratios of B to A only and compare T' of A with T of B.</p>
+  <p>With simulations (diff / compare with --sim or a [sim] table), <b>Delay of</b> picks a
+  simulated measure (the default) or the Elmore delay of the nets.  With a measure, the
+  elasticities and the What-if come from the simulations of each netlist with its own decks: the
+  change for +10% / 10 / the measured value, and the measured value plus the simulated change of
+  every layer / layer pair at its factor (section 14).  With the Delay model <i>simulation vs
+  Elmore</i> each value shows in brackets the simulated change / the change of the Elmore delay of
+  the measure's arcs (1: they agree).  Example: the What-if of A with the ratios of B against the
+  measured value of B.</p>
+  <p><b>3D: difference to another netlist</b> (Colour, <i>Difference to</i>): every wire of the
+  net is coloured by the change of its "Resistors by" value against the matching wire of the same
+  net in the other netlist, in % or in the unit of the value (blue lower, grey unchanged, red
+  higher).  The colour range is set by the wires with at least 1% of the largest value, so a small
+  layer that changed stands out.  Wires are matched by layer and end points, else by the nearest
+  wire of the same layer; unmatched wires are grey.  With Structure <i>heat</i> a shape shows the
+  change of the sum over its wires (unchanged shapes light).  R or R per length show where the resistance
+  changed; Reff contribution or cumulative Reff show what that does to the path.  <b>Two 3D views
+  side by side</b>, <i>same net, colouring and scale</i>: the net, arc, sink and colouring of the
+  view you change go to the other one, and both colour with the larger range of the two, so the
+  same colour is the same value.</p></div>
 
   <div class="card" id="h-sim"><div class="ctitle">14. Simulations: measured sensitivities</div>
   <p>With <b>analyze --sim SIM.toml</b>, or a [sim] table in the settings file of -c, the program

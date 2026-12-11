@@ -602,6 +602,15 @@ def select_decks(spec, netlist=None, log=None):
     plain = set(m.lower() for dk in alld for m in dk["measures"])
     for me in spec["measure_tables"]:
         k = me["name"].lower()
+        if k not in meas and ":" in k:
+            # <deck>:<measure> of a deck of this netlist whose measure is
+            # in no other deck here: the plain name
+            dn, mn = k.split(":", 1)
+            for d in decks:
+                if d["name"].lower() == dn:
+                    for m, lab in zip(d["measures"], d["labels"]):
+                        if m.lower() == mn:
+                            k = lab.lower()
         if k not in meas:
             if len(where.get(k, ())) > 1:
                 raise SimError("%s: %s is a measure of the decks %s: name "

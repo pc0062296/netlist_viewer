@@ -334,6 +334,30 @@ name. T' is exact for C changes and, on nets without loops, for R changes
 (first order on meshes), as on the What-if tab. Example: apply the ratios of
 B to A only and compare T' of A with T of B.
 
+With simulations (diff / compare with --sim or a [sim] table), Delay of
+picks a simulated measure (the default) or the Elmore delay of the nets.
+With a measure, the elasticities and the What-if come from the simulations
+of each netlist with its own decks: the change for +10% / 10 / the measured
+value, and the measured value plus the simulated change of every layer /
+layer pair at its factor (section 14). With the Delay model simulation vs
+Elmore each value shows in brackets the simulated change / the change of the
+Elmore delay of the measure's arcs (1: they agree). Example: the What-if of
+A with the ratios of B against the measured value of B.
+
+3D: difference to another netlist (Colour, Difference to): every wire of the
+net is coloured by the change of its "Resistors by" value against the
+matching wire of the same net in the other netlist, in % or in the unit of
+the value (blue lower, grey unchanged, red higher). The colour range is set
+by the wires with at least 1% of the largest value, so a small layer that
+changed stands out. Wires are matched by layer and end points, else by the
+nearest wire of the same layer; unmatched wires are grey. With Structure
+heat a shape shows the change of the sum over its wires (unchanged shapes
+light). R or R per length show where the resistance changed; Reff
+contribution or cumulative Reff show what that does to the path. Two 3D
+views side by side, same net, colouring and scale: the net, arc, sink and
+colouring of the view you change go to the other one, and both colour with
+the larger range of the two, so the same colour is the same value.
+
 14. Simulations: measured sensitivities
 ---------------------------------------
 

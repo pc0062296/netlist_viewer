@@ -987,6 +987,160 @@ const { chromium } = require('playwright');
             for w, m, v in zip(res[key], s["measures"], allc["v"]):
                 self.assertAlmostEqual(w["base"], m["base"], places=9)
 
+    def test_deck_per_netlist(self):
+        """One deck per netlist, measures named <deck>:<measure> in the
+        [[measure]] tables (each netlist has the plain name, so both
+        match side by side); % in a deck name is refused."""
+        with open(self.toml) as fh:
+            text = fh.read()
+        cmds = simrun.read_spec(self.toml, self.na)["decks"][0]["commands"]
+        sim = '\n[sim]\nfactors = [1.2]\nknobs = ["all"]\n'
+        for nm, d in (("A_M0_ori", "A"), ("A_M0_m30", "B")):
+            sim += ("\n[[sim.deck]]\nname = \"%s\"\nfile = \"%s/rise/invd1.sp"
+                    "\"\ncommands = '''\n%s\n'''\nmeasures = [\"tpd\"]\n" % (
+                        nm, d, cmds.strip()))
+        for nm in ("A_M0_ori", "A_M0_m30"):
+            sim += ('\n[[sim.measure]]\nname = "%s:tpd"\narcs = ["I:in:pmos",'
+                    ' "ZN:rise:port:ZN"]\n' % nm)
+        p = _write(os.path.join(self.ab, "per_netlist.toml"),
+                   text[:text.index("\n[sim]\n")] + sim)
+        for nl, deck in ((self.na, "A_M0_ori"), (self.nb, "A_M0_m30")):
+            sp = simrun.read_spec(p, nl, lambda m: None)
+            self.assertEqual([d["name"] for d in sp["decks"]], [deck])
+            self.assertEqual([(m["name"], m["deck"], m["arcs"]) for m in
+                              sp["measures"]],
+                             [("tpd", deck, ["I:in:pmos",
+                                             "ZN:rise:port:ZN"])])
+        with open(p) as fh:
+            text = fh.read()
+        p = _write(os.path.join(self.ab, "pct.toml"), text.replace(
+            "A_M0_m30", "A_M0_-30%"))
+        with self.assertRaises(SimError) as cm:
+            simrun.read_spec(p, self.nb)
+        self.assertIn("letters, digits", str(cm.exception))
+
+    def test_compare_views(self):
+        """A comparison page with R knobs: the Compare tab takes the
+        simulated delay (elasticities and What-if from the simulations),
+        the 3D view colours by the difference to another netlist, and two
+        linked 3D views side by side (when node and playwright are
+        there)."""
+        import subprocess
+        try:
+            subprocess.run(["node", "-e", "require('playwright')"],
+                           check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, cwd=self.d)
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("node with playwright not found")
+        with open(self.toml) as fh:
+            text = fh.read()
+        text = text.replace('knobs = ["all"]', 'knobs = ["r_layers", "all"]')
+        text = text.replace('work = "nlv_sim"', 'work = "nlv_sim_r"')
+        self.assertIn("nlv_sim_r", text)
+        tr = _write(os.path.join(self.ab, "invd1_r.toml"), text)
+        out = os.path.join(self.d, "outCV")
+        self._run("compare", self.na, self.nb, "-c", tr, "--name", "A,B",
+                  "-o", out)
+        sims = _page_data(out)["sims"]
+        js = os.path.join(self.d, "views.js")
+        _write(js, r'''
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({viewport: {width: 1400, height: 900}});
+  const errs = [];
+  p.on('pageerror', e => errs.push(e.message));
+  await p.goto('file://' + process.argv[2]);
+  const r = {};
+  await p.click('#tabs button[data-tab=tcmp]');
+  r.src = await p.$$eval('#cm-src option',
+                         o => o.filter(x => x.selected).map(x => x.value));
+  r.sim = await p.evaluate(() => window.NLV_TEST.cmpSim('rise:tpd', 'r',
+    {r: {CO: 1.2}, to: 0}));
+  const sel = (f, id, v) => f.evaluate(([id, v]) => {
+    const e = document.getElementById(id); e.value = v;
+    e.dispatchEvent(new Event('change')); }, [id, v]);
+  const zn = f => f.$$eval('#sel-net option', o => o.find(
+    x => x.textContent.startsWith('ZN')).value);
+  await p.click('#tabs button[data-tab=t3d]');
+  await sel(p, 'sel-ds', '1');
+  await sel(p, 'sel-net', await zn(p));
+  await sel(p, 'sel-metric', 'ccap');
+  await sel(p, 'sel-dref', '0');
+  r.dif = await p.evaluate(() => window.NLV_TEST.difLayers());
+  await sel(p, 'sel-dref', '-1');
+  await p.evaluate(() => document.getElementById('sbs-open').click());
+  const ready = async f => {
+    try { return !!f && await f.evaluate(
+      () => !!(window.NLV_TEST && window.NLV_TEST.view3d)); }
+    catch (e) { return false; } };
+  let fa = null, fb = null;
+  for (let t = 0; t < 150; t++) {
+    fa = p.frames().find(f => f.url().includes('solo3d=0'));
+    fb = p.frames().find(f => f.url().includes('solo3d=1'));
+    if (await ready(fa) && await ready(fb)) { break; }
+    await p.waitForTimeout(100);
+  }
+  await p.check('#sbs-same');
+  await sel(fa, 'sel-net', await zn(fa));
+  await sel(fa, 'sel-metric', 'R');
+  await fb.waitForFunction(() => {
+    const v = window.NLV_TEST.view3d();
+    return v.net === 'ZN' && v.metric === 'R'; }, null, {timeout: 10000});
+  await p.waitForTimeout(500);
+  r.a = await fa.evaluate(() => window.NLV_TEST.view3d());
+  r.b = await fb.evaluate(() => window.NLV_TEST.view3d());
+  r.errs = errs;
+  console.log(JSON.stringify(r));
+  await b.close();
+})();
+''')
+        r = subprocess.run(["node", js, os.path.join(out, "index.html")],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(res["errs"], [])
+        # the simulated delay is the default source; R of CO in A x 1.2:
+        # the knob simulated at 1.2, so the What-if = its measured value
+        self.assertEqual(res["src"], ["rise:tpd"])
+        sa = sims[0]
+        m = sa["measures"][0]
+        co = [k for k in sa["knobs"] if k["atomic"] and k["kind"] == "r"
+              and k["name"] == "CO"][0]
+        wa = res["sim"]["wi"]["0"]
+        self.assertEqual(wa["used"], 1)
+        self.assertAlmostEqual(wa["dv"], co["v"][0][0] - m["base"],
+                               places=9)
+        self.assertEqual(res["sim"]["wi"]["1"]["dv"], 0)
+        x = res["sim"]["per"]["0"]["#CO"]
+        self.assertAlmostEqual(x["s"], co["slope"][0] / m["base"], places=9)
+        self.assertIn("CO", res["sim"]["keys"])
+        # B: every capacitor x 1.2, so the capacitance on every wire of
+        # ZN is 20% higher than in A (0 on wires without one)
+        dif = res["dif"]
+        self.assertEqual(dif["net"], "ZN")
+        self.assertEqual(dif["dleg"]["nm"], dif["dleg"]["n"])
+        for lay, (n, mean, lo, hi) in dif["layers"].items():
+            for v in (lo, hi):
+                self.assertTrue(abs(v) < 1e-6 or abs(v - 20) < 0.01,
+                                (lay, v))
+        self.assertTrue(any(abs(x[2] - 20) < 0.01 for x in
+                            dif["layers"].values()))
+        # the structure shapes: the change of their summed values
+        self.assertTrue(dif["shapes"])
+        for v in dif["shapes"]:
+            self.assertTrue(abs(v) < 0.02 or abs(v - 20) < 0.02, v)
+        self.assertTrue(any(abs(v - 20) < 0.02 for v in dif["shapes"]))
+        # linked views: the right one follows, one colour range
+        self.assertEqual((res["b"]["net"], res["b"]["metric"]),
+                         ("ZN", "R"))
+        self.assertTrue(res["a"]["link"] and res["b"]["link"])
+        self.assertAlmostEqual(res["a"]["R"], res["b"]["R"], places=9)
+        self.assertAlmostEqual(res["a"]["R"], max(res["a"]["own"]["R"],
+                                                  res["b"]["own"]["R"]),
+                               places=9)
+
     def test_selection_errors(self):
         from netlist_viewer import config
         cfg = config.load(self.toml, auto=False)
