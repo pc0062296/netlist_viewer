@@ -359,18 +359,23 @@ class TestSimRun(unittest.TestCase):
         sim = data["sim"]
         self.assertEqual([m["name"] for m in sim["measures"]],
                          ["tpd_zn_rise", "tpd_a1_rise", "tpd_zn_fall"])
-        self.assertEqual(sim["jobs"], {"done": 132})
+        self.assertEqual(sim["jobs"], {"done": 134})
         # the retry: the fall deck failed once in every point
         tb = [os.path.join(r, "sim.log") for r, _, fs in os.walk(
             os.path.join(self.demo, "nlv_sim")) if "sim.log" in fs and
             r.endswith("tb_fall")]
-        self.assertEqual(len(tb), 66)
+        self.assertEqual(len(tb), 67)
         kn = dict((k["id"], k) for k in sim["knobs"])
         atoms = [k for k in sim["knobs"] if k["atomic"]]
         self.assertTrue(any(k["kind"] == "r" for k in atoms))
         self.assertTrue(any(k["kind"] == "c" for k in atoms))
+        # the devices alone (every R 0.001 ohm, no C): fakesim gives t0
+        self.assertEqual(sim["device_r"], 0.001)
+        for m, t0 in zip(sim["measures"], (8.0, 6.0, 7.0)):
+            self.assertAlmostEqual(m["device"], t0, delta=1e-3)
         for mi, m in enumerate(sim["measures"]):
             self.assertIsNotNone(m["base"])
+            self.assertGreater(m["base"], m["device"])
             # Elmore of all C = all R = T of the arcs (T = sum sR sC M)
             self.assertAlmostEqual(kn["all_c"]["elm"][mi], m["elmore"],
                                    places=9)
@@ -395,10 +400,18 @@ class TestSimRun(unittest.TestCase):
             self.assertAlmostEqual(v["sim"][mi] / v["v"][mi], 1.0,
                                    delta=0.05)
             self.assertGreater(v["elm"][mi], 0)
-        for f in ("sim_knobs.csv", "sim_verify.csv", "sim_jobs.csv"):
+        for f in ("sim_knobs.csv", "sim_verify.csv", "sim_jobs.csv",
+                  "sim_measures.csv"):
             self.assertTrue(os.path.isfile(os.path.join(out, f)), f)
+        with open(os.path.join(out, "sim_measures.csv")) as fh:
+            row = fh.read().splitlines()[1].split(",")
+        self.assertEqual(row[:3], ["tpd_zn_rise", "tb_rise", "ps"])
+        self.assertAlmostEqual(float(row[3]) - float(row[4]), float(row[5]),
+                               places=4)
         with open(os.path.join(out, "summary.txt")) as fh:
-            self.assertIn("SIMULATION (sim.toml, local)", fh.read())
+            txt = fh.read()
+        self.assertIn("SIMULATION (sim.toml, local)", txt)
+        self.assertIn("device only 8.0000", txt)
         with open(os.path.join(out, "run.toml")) as fh:
             self.assertIn('sim = "%s"' % os.path.join(self.demo, "sim.toml"),
                           fh.read())
@@ -409,7 +422,7 @@ class TestSimRun(unittest.TestCase):
         # again: every result from the job folders
         out2 = os.path.join(self.d, "out_full2")
         log = self._analyze(os.path.join(self.demo, "sim.toml"), out2)
-        self.assertIn("132 jobs, 132 with results", log)
+        self.assertIn("134 jobs, 134 with results", log)
         self.assertEqual(self._page(out2)["sim"]["knobs"], sim["knobs"])
 
     def test_time_limit_and_plan(self):
@@ -436,7 +449,7 @@ class TestSimRun(unittest.TestCase):
         self.assertEqual(rc, 0, log)
         self.assertLess(time.time() - t0, 19)
         sim = self._page(out)["sim"]
-        self.assertEqual(sim["jobs"], {"failed": 3})
+        self.assertEqual(sim["jobs"], {"failed": 4})
         self.assertIn("time limit", sim["failed"][0]["error"])
         self.assertIn("after 2 tries", log)
         self.assertIsNone(sim["measures"][0]["base"])
@@ -446,7 +459,7 @@ class TestSimRun(unittest.TestCase):
         rc, log = _quiet(cli.main, ["analyze", net, "-c", self.cfg, "--sim",
                                     spec, "--sim-run", "plan", "-o", out])
         self.assertEqual(rc, 0, log)
-        self.assertEqual(self._page(out)["sim"]["jobs"], {"planned": 3})
+        self.assertEqual(self._page(out)["sim"]["jobs"], {"planned": 4})
         jd = os.path.join(d, "nlv_sim", "cell", "base", "tb_rise")
         for f in ("tb_rise.sp", "run.sh", "wrap.sh", "key"):
             self.assertTrue(os.path.isfile(os.path.join(jd, f)), f)
@@ -546,7 +559,7 @@ class TestSimRun(unittest.TestCase):
             self.assertEqual(rc, 0, log)
             self.assertLess(time.time() - t0, 19)
             sim = self._page(out)["sim"]
-            self.assertEqual(sim["jobs"], {"failed": 3})
+            self.assertEqual(sim["jobs"], {"failed": 4})
             self.assertIn("LSF EXIT", sim["failed"][0]["error"])
             self.assertIn("TERM_RUNLIMIT", sim["failed"][0]["error"])
         finally:
@@ -562,7 +575,7 @@ class TestSimRun(unittest.TestCase):
         log = self._analyze(os.path.join(self.demo, "sim_pair.toml"), out)
         self.assertIn("pair I-ZN gate: 2 capacitors", log)
         sim = self._page(out)["sim"]
-        self.assertEqual(sim["jobs"], {"done": 7})
+        self.assertEqual(sim["jobs"], {"done": 8})
         p = sim["pairs"][0]
         self.assertEqual((p["n"], p["a"], p["b"]), (2, ["I"], ["ZN"]))
         by = dict((k["id"], k) for k in sim["knobs"])
@@ -774,7 +787,7 @@ class TestSimTwoNetlists(unittest.TestCase):
         self._run("analyze", self.nb, "-c", self.toml, "-o", ob)
         sa, sb = _page_data(oa)["sim"], _page_data(ob)["sim"]
         for s in (sa, sb):
-            self.assertEqual(s["jobs"], {"done": 6})
+            self.assertEqual(s["jobs"], {"done": 8})
             self.assertEqual([m["name"] for m in s["measures"]],
                              ["rise:tpd", "fall:tpd"])
             # pmos / nmos: the gate of that transistor; the ZN port
@@ -801,10 +814,10 @@ class TestSimTwoNetlists(unittest.TestCase):
                                                     "invd1.mt0")))
         # again: every job from the cache; the run file repeats it
         log = self._run("analyze", self.na, "-c", self.toml, "-o", oa)
-        self.assertIn("6 cached", log)
+        self.assertIn("8 cached", log)
         log = self._run("run", os.path.join(oa, "run.toml"), "-o",
                         os.path.join(self.d, "outA2"))
-        self.assertIn("6 cached", log)
+        self.assertIn("8 cached", log)
         # --sim none: no simulations
         on = os.path.join(self.d, "outN")
         log = self._run("analyze", self.na, "-c", self.toml, "--sim",
@@ -816,7 +829,7 @@ class TestSimTwoNetlists(unittest.TestCase):
                         os.path.join(self.d, "outS"))
         self.assertIn("settings: the file of --sim", log)
         self.assertIn("layer_merge", log)
-        self.assertIn("6 cached", log)
+        self.assertIn("8 cached", log)
         self._several(sa, sb)
 
     def _several(self, sa, sb):
@@ -828,9 +841,9 @@ class TestSimTwoNetlists(unittest.TestCase):
         log = self._run("compare", self.na, self.nb, "-c", self.toml,
                         "--name", "A,B", "--base", "B", "--no-3d", "-o", oc)
         self.assertIn("sim: the [sim] table of", log)
-        self.assertIn("sim: 12 jobs of 2 netlists", log)
-        self.assertIn("sim A: 6 cached", log)
-        self.assertIn("sim B: 6 cached", log)
+        self.assertIn("sim: 16 jobs of 2 netlists", log)
+        self.assertIn("sim A: 8 cached", log)
+        self.assertIn("sim B: 8 cached", log)
         pd = _page_data(oc)
         self.assertIsNone(pd.get("sim"))
         sims = pd["sims"]
@@ -863,8 +876,8 @@ class TestSimTwoNetlists(unittest.TestCase):
         # the run file: the same simulations, from the cache
         log = self._run("run", os.path.join(oc, "run.toml"), "-o",
                         os.path.join(self.d, "outAB2"))
-        self.assertIn("sim: 12 jobs of 2 netlists", log)
-        self.assertIn("sim B: 6 cached", log)
+        self.assertIn("sim: 16 jobs of 2 netlists", log)
+        self.assertIn("sim B: 8 cached", log)
         # --sim none: Elmore only
         log = self._run("compare", self.na, self.nb, "-c", self.toml,
                         "--name", "A,B", "--no-3d", "--sim", "none", "-o",
@@ -873,8 +886,8 @@ class TestSimTwoNetlists(unittest.TestCase):
         # diff: A and B, the differences against A
         od = os.path.join(self.d, "outD")
         log = self._run("diff", self.na, self.nb, "-c", self.toml, "-o", od)
-        self.assertIn("sim A: 6 cached", log)
-        self.assertIn("sim B: 6 cached", log)
+        self.assertIn("sim A: 8 cached", log)
+        self.assertIn("sim B: 8 cached", log)
         self.assertEqual([(s["ds"], s["label"]) for s in
                           _page_data(od)["sims"]], [(0, "A"), (1, "B")])
         with open(os.path.join(od, "sim_compare.csv")) as fh:
@@ -899,7 +912,7 @@ class TestSimTwoNetlists(unittest.TestCase):
         log = self._run("compare", cmpf, "--no-3d", "-o", oc3)
         self.assertIn("sim: the [sim] table of %s" % cmpf, log)
         self.assertIn("sim B: no deck includes", log)
-        self.assertIn("sim A: 6 cached", log)
+        self.assertIn("sim A: 8 cached", log)
         sims = _page_data(oc3)["sims"]
         self.assertEqual([(s["ds"], s["label"]) for s in sims], [(0, "A")])
         self.assertTrue(os.path.isfile(os.path.join(oc3,
@@ -1060,6 +1073,20 @@ const { chromium } = require('playwright');
   const sel = (f, id, v) => f.evaluate(([id, v]) => {
     const e = document.getElementById(id); e.value = v;
     e.dispatchEvent(new Event('change')); }, [id, v]);
+  // minus the device delay: the same changes, other values
+  const dev = on => p.evaluate(on => {
+    const e = document.getElementById('dev-ex'); e.checked = on;
+    e.dispatchEvent(new Event('change')); }, on);
+  r.devVis = await p.evaluate(
+    () => getComputedStyle(document.getElementById('dev-l')).display);
+  await dev(true);
+  r.simDev = await p.evaluate(() => window.NLV_TEST.cmpSim('rise:tpd',
+    'r', {r: {CO: 1.2}, to: 0}));
+  r.scDev = await p.evaluate(
+    () => window.NLV_TEST.simCompare('r', 'rise:tpd', false));
+  await p.click('#tabs button[data-tab=twhat]');
+  r.wDev = await p.evaluate(() => window.NLV_TEST.simWhatif());
+  await dev(false);
   const zn = f => f.$$eval('#sel-net option', o => o.find(
     x => x.textContent.startsWith('ZN')).value);
   await p.click('#tabs button[data-tab=t3d]');
@@ -1116,6 +1143,21 @@ const { chromium } = require('playwright');
         x = res["sim"]["per"]["0"]["#CO"]
         self.assertAlmostEqual(x["s"], co["slope"][0] / m["base"], places=9)
         self.assertIn("CO", res["sim"]["keys"])
+        # minus the device delay (fakesim: t0 = 8 ps): the values are
+        # measured - device only, the changes the same
+        self.assertEqual(res["devVis"], "block")
+        self.assertAlmostEqual(m["device"], 8.0, delta=1e-3)
+        par = m["base"] - m["device"]
+        wd = res["simDev"]["wi"]["0"]
+        self.assertAlmostEqual(wd["base"], par, places=9)
+        self.assertAlmostEqual(wd["dv"], wa["dv"], places=12)
+        self.assertAlmostEqual(res["simDev"]["per"]["0"]["#CO"]["s"],
+                               co["slope"][0] / par, places=9)
+        mb = sims[1]["measures"][0]
+        self.assertAlmostEqual(res["scDev"]["measured"][0], par, places=9)
+        self.assertAlmostEqual(res["scDev"]["measured"][1],
+                               mb["base"] - mb["device"], places=9)
+        self.assertAlmostEqual(res["wDev"][0]["base"], par, places=9)
         # B: every capacitor x 1.2, so the capacitance on every wire of
         # ZN is 20% higher than in A (0 on wires without one)
         dif = res["dif"]
@@ -1268,7 +1310,7 @@ const { chromium } = require('playwright');
             self._run("analyze", os.path.join(root, n, "invd1.spf"), "-c",
                       toml, "-o", out)
             s = _page_data(out)["sim"]
-            self.assertEqual(s["jobs"], {"done": 6})
+            self.assertEqual(s["jobs"], {"done": 8})
             self.assertEqual([[a["sink"] for a in m["arcs"]]
                               for m in s["measures"]],
                              [["XMP0:g", "port:ZN"],

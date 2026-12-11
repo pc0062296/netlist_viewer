@@ -402,6 +402,20 @@ uses the measured values only. The measured value has the driver and the
 receiver in it and the Elmore delay only the wire, so compare the changes
 (ps for +10%), not the % of each one's own value.
 
+Minus device delay (header; device = true in the simulation file, the
+default): one more job per deck runs the netlist with every R at device_r
+ohm (0.001) and every C commented out: the delay of the devices alone. With
+the switch on, the page uses measured - device only, the delay the
+parasitics add, as the measured value: the Simulation tab, Netlists side by
+side, the What-if tab and the Compare tab (elasticity = change for +10% / 10
+/ that value). The changes stay the same (a constant does not change a
+difference); only what they are a share of changes, so the % of the
+parasitic part shows the RC effect without the large device delay around it.
+The parasitic part still has the driver in it (driver resistance x wire C,
+the input slope of the receivers), so it is larger than the Elmore delay of
+the wire, and the split is first order: the device delay itself changes a
+little with the load.
+
 Several netlists (diff, compare): every netlist is simulated with the decks
 that include it, the jobs of all together (those of an earlier analyze from
 the cache). Netlist (top of the tab) picks the one the cards show, at first

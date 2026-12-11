@@ -33,6 +33,7 @@
       <option value="sim">simulation only</option>
     </select>
   </label>
+  <label class="theme" id="dev-l" style="display:none" title="the measured values minus the delay of the devices alone (a job with every R at device_r ohm and no C): the delay the parasitics add; the changes stay the same, the values and the % of them change"><input type="checkbox" id="dev-ex"> <span style="white-space:nowrap">minus device delay</span></label>
   <label class="theme">Theme
     <select id="theme-sel">
       <option value="auto">auto</option>
@@ -880,6 +881,16 @@ What-if, measured        = value + sum over atomic knobs of change(knob at its f
   sensitivities (the Sensitivity tab, the Elmore parts of the What-if) and uses the measured values
   only.  The measured value has the driver and the receiver in it and the Elmore delay only the wire,
   so compare the changes (ps for +10%), not the % of each one's own value.</p>
+  <p><b>Minus device delay</b> (header; device = true in the simulation file, the default): one more
+  job per deck runs the netlist with every R at device_r ohm (0.001) and every C commented out: the
+  delay of the devices alone.  With the switch on, the page uses <i>measured - device only</i>, the
+  delay the parasitics add, as the measured value: the Simulation tab, Netlists side by side, the
+  What-if tab and the Compare tab (elasticity = change for +10% / 10 / that value).  The changes
+  stay the same (a constant does not change a difference); only what they are a share of changes,
+  so the % of the parasitic part shows the RC effect without the large device delay around it.
+  The parasitic part still has the driver in it (driver resistance x wire C, the input slope of the
+  receivers), so it is larger than the Elmore delay of the wire, and the split is first order: the
+  device delay itself changes a little with the load.</p>
   <p><b>Several netlists</b> (diff, compare): every netlist is simulated with the decks that include
   it, the jobs of all together (those of an earlier analyze from the cache).  <i>Netlist</i> (top of
   the tab) picks the one the cards show, at first the base; <i>Netlists side by side</i> has the

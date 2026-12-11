@@ -102,7 +102,7 @@ SPEC_KEYS = ("runner", "work", "jobs", "queue", "time_limit", "retries",
              "bsub_options",
              "shell", "factors", "knobs", "nets", "c_min_share", "verify",
              "keep_netlists", "max_wait", "job_name", "deck", "measure",
-             "pair")
+             "pair", "device", "device_r")
 DECK_KEYS = ("name", "file", "commands", "mt0", "measures")
 MEASURE_KEYS = ("name", "arcs", "unit")
 PAIR_KEYS = ("name", "nets", "layers", "sides")
@@ -118,7 +118,7 @@ DEFAULTS = {
     "shell": "/bin/sh", "factors": [0.9, 1.1],
     "knobs": ["r_layers", "c_pairs", "groups", "all"], "nets": [],
     "c_min_share": 0.0, "verify": [], "keep_netlists": False,
-    "max_wait": 24.0, "job_name": "nlv",
+    "max_wait": 24.0, "job_name": "nlv", "device": True, "device_r": 0.001,
 }
 # the [sim] table of a settings file: every key with its default
 TEMPLATE = """\
@@ -170,6 +170,11 @@ TEMPLATE = """\
 # verify = []
 # keep the scaled netlist copies after the jobs
 # keep_netlists = false
+# one more job per deck: every R set to device_r ohm and every C
+# commented out, the delay of the devices alone; the page can show the
+# measured values without it (the delay the parasitics add)
+# device = true
+# device_r = 0.001
 
 # One [[sim.deck]] per simulation file (rise, fall ...).  The deck has a
 # .include of the netlist (it is pointed at the scaled copy; other
@@ -295,6 +300,11 @@ shell = "/bin/csh"
 # verify = []
 # keep the scaled netlist copies after the jobs
 # keep_netlists = false
+# the delay of the devices alone: one more job per deck with every R
+# set to device_r ohm and every C commented out; the page can leave it
+# out of the measured values (the delay the parasitics add)
+# device = true
+# device_r = 0.001
 
 # The decks.  A deck is for the netlist it includes (.include
 # '../invd1.spf' in A/rise/invd1.sp: netlist A), so analyze A runs the
@@ -427,11 +437,16 @@ def read_spec(path, netlist=None, log=None):
     try:
         for k in ("jobs", "retries", "max_running"):
             spec[k] = int(spec[k])
-        for k in ("time_limit", "poll", "max_wait", "c_min_share"):
+        for k in ("time_limit", "poll", "max_wait", "c_min_share",
+                  "device_r"):
             spec[k] = float(spec[k])
         spec["factors"] = sorted(set(float(f) for f in spec["factors"]))
     except (TypeError, ValueError) as e:
         raise SimError("%s: %s" % (path, e))
+    if not isinstance(spec["device"], bool):
+        raise SimError("%s: device = true or false" % path)
+    if not spec["device_r"] > 0:
+        raise SimError("%s: device_r must be > 0 (ohm), e.g. 0.001" % path)
     if not spec["factors"] or any(f <= 0 or f == 1.0
                                   for f in spec["factors"]):
         raise SimError("%s: factors must be > 0 and not 1, e.g. [0.9, 1.1]"
@@ -1099,6 +1114,10 @@ def plan(spec, ctx, knobs, netlist, log=_log_default):
     nkey = [os.path.abspath(netlist), st.st_size, int(st.st_mtime)]
     wroot = work_dir(spec, netlist)
     points = [Point("base", "base", "base")]
+    if spec["device"]:
+        # the devices alone: every R device_r ohm, every C left out
+        points.append(Point("device", "device only (R %g ohm, no C)" %
+                            spec["device_r"], "device"))
     for k in knobs:
         for f in k.factor_list(spec["factors"]):
             points.append(Point("%s@%g" % (k.id, f), "%s x%g" % (
@@ -1114,7 +1133,12 @@ def plan(spec, ctx, knobs, netlist, log=_log_default):
             pt.fr, pt.fc = np.ones(ctx.nr), np.ones(ctx.nc)
             pt.dir = os.path.join(wroot, "base")
         else:
-            if pt.kind == "knob":
+            if pt.kind == "device":
+                rv = np.asarray(ctx.nl.r_val, dtype=float)
+                pt.fr = np.where(rv > 0, spec["device_r"] / np.where(
+                    rv > 0, rv, 1.0), 1.0)
+                pt.fc = np.zeros(ctx.nc)
+            elif pt.kind == "knob":
                 pt.fr, pt.fc = pt.knob.factors(pt.s, ctx)
                 pt.extra = pt.knob.extra(pt.s, ctx)
             else:
@@ -1891,6 +1915,7 @@ def knob_parts(k, knobs, ctx):
 def summarize(spec, ctx, knobs, points, jobs, earcs):
     """The data of the page (DATA.sim) and the CSV rows."""
     base = points[0].values
+    dev = next((p.values for p in points if p.kind == "device"), None)
     kv = {}
     for p in points:
         if p.kind == "knob":
@@ -1905,6 +1930,7 @@ def summarize(spec, ctx, knobs, points, jobs, earcs):
         meas.append({
             "name": m["name"], "deck": m["deck"], "unit": u,
             "base": base.get(m["name"]),
+            "device": dev.get(m["name"]) if dev is not None else None,
             "arcs": [{"spec": a["spec"], "net": a["net"],
                       "trans": a["trans"], "sink": a["sink"],
                       "T": a["T"] * sc if sc else None,
@@ -1975,6 +2001,7 @@ def summarize(spec, ctx, knobs, points, jobs, earcs):
             "work": spec["work"], "factors": spec["factors"],
             "measures": meas, "knobs": kn, "verify": ver, "jobs": st,
             "pairs": pairs,
+            "device_r": spec["device_r"] if spec["device"] else None,
             "failed": failed[:200], "nfailed": len(failed),
             "L": ctx.L}
     return data, rows
@@ -2028,6 +2055,18 @@ def write_csv(out, data, rows, prefix=""):
     """sim_knobs.csv, sim_pairs.csv, sim_verify.csv, sim_jobs.csv in
     out."""
     files = []
+    p = os.path.join(out, prefix + "sim_measures.csv")
+    with open(p, "w") as fh:
+        fh.write("measure,deck,unit,measured,device_only,"
+                 "measured_minus_device,elmore_of_arcs,arcs\n")
+        for m in data["measures"]:
+            b, d = m["base"], m.get("device")
+            fh.write("%s,%s,%s,%s,%s,%s,%s,%s\n" % (
+                _csv(m["name"]), _csv(m["deck"]), _csv(m["unit"]), _g(b),
+                _g(d), _g(None if b is None or d is None else b - d),
+                _g(m["elmore"]), _csv("; ".join(a["spec"]
+                                                for a in m["arcs"]))))
+    files.append(p)
     p = os.path.join(out, prefix + "sim_knobs.csv")
     nf = len(data["factors"])
     with open(p, "w") as fh:
@@ -2086,7 +2125,9 @@ def compare_table(sims):
     name, knobs by label.  Returns (labels, rows) with rows = (measure,
     knob, atomic, [(sim, elmore) per netlist]): the change for +10%, and
     for knob "(measured)" the measured value and the Elmore delay of the
-    arcs."""
+    arcs, "(device only)" the value with every R device_r and no C, and
+    "(measured - device)" the delay the parasitics add next to the
+    Elmore delay of the arcs."""
     labels = [s.get("label") or "ds%d" % s.get("ds", i)
               for i, s in enumerate(sims)]
     names = []
@@ -2103,6 +2144,20 @@ def compare_table(sims):
             (None, None) if mi is None else
             (s["measures"][mi]["base"], s["measures"][mi]["elmore"])
             for s, mi in zip(sims, mis)]))
+        if any(mi is not None and s["measures"][mi].get("device")
+               is not None for s, mi in zip(sims, mis)):
+            # the devices alone, and the delay the parasitics add (next
+            # to the Elmore delay of the arcs, also the wires only)
+            dv = [None if mi is None else s["measures"][mi].get("device")
+                  for s, mi in zip(sims, mis)]
+            rows.append((name, "(device only)", True,
+                         [(d, None) for d in dv]))
+            rows.append((name, "(measured - device)", True, [
+                (None, None) if mi is None or d is None or
+                s["measures"][mi]["base"] is None else
+                (s["measures"][mi]["base"] - d,
+                 s["measures"][mi]["elmore"])
+                for s, mi, d in zip(sims, mis, dv)]))
         knobs = []
         for s in sims:
             for k in s["knobs"]:
@@ -2162,12 +2217,13 @@ def compare_lines(sims, base=0, top=8):
         out.append("  %s" % name)
         out.append("    %-30s" % "" + "".join(
             ("%" + str(w) + "s") % lb[:w - 1] for lb in labels))
-        big = [r for r in mr if r[1] != "(measured)" and r[1] not in (
+        big = [r for r in mr if not r[1].startswith("(") and r[1] not in (
             "all R", "all C")]
         big.sort(key=lambda r: -max(abs(v[0]) for v in r[3]
                                     if v[0] is not None)
                  if any(v[0] is not None for v in r[3]) else 0)
-        show = [r for r in mr if r[1] in ("(measured)", "all R", "all C")]
+        show = [r for r in mr if r[1].startswith("(") or r[1] in (
+            "all R", "all C")]
         for r in show + big[:top]:
             out.append("    %-30s" % r[1][:30] + "".join(
                 ("%" + str(w) + "s") % _g(v[0]) if v[0] is not None
@@ -2201,6 +2257,11 @@ def summary_lines(data):
             or "no Elmore arc", _g(m["base"]), m["unit"],
             "; Elmore of the arcs %s %s" % (_g(m["elmore"]), m["unit"])
             if m["elmore"] is not None else ""))
+        if m.get("device") is not None and m["base"] is not None:
+            out.append("    device only %s %s, measured - device %s %s "
+                       "(the delay the parasitics add)" % (
+                           _g(m["device"]), m["unit"],
+                           _g(m["base"] - m["device"]), m["unit"]))
         ks = [k for k in data["knobs"] if k["slope"][mi] is not None]
         ks.sort(key=lambda k: -abs(k["slope"][mi]))
         out.append("    %-34s %14s %14s" % ("knob (change at +10%)",

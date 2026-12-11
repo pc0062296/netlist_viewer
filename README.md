@@ -52,7 +52,8 @@ For one netlist (SPICE + .pos or DSPF) and an optional structure file:
   bsub: time limit, retries, cache), the measured changes next to the
   Elmore ones, a Delay model switch (Elmore / simulation vs Elmore /
   simulation only), merged layers and cap groups made in the page
-  evaluated from the simulated parts
+  evaluated from the simulated parts; a device-only job (R 0.001 ohm, no
+  C) lets the page leave the device delay out ("minus device delay")
 
 ## Install
 
@@ -943,6 +944,8 @@ nets = []                      # per net R and C knobs (regex), optional
 c_min_share = 0.0              # skip layer pairs with a smaller C share
 verify = ["whatif.yaml"]       # What-if files simulated as a whole
 keep_netlists = false          # keep the scaled netlist copies
+device = true                  # one more job per deck: the devices alone
+device_r = 0.001               # ... with every R this value (ohm), no C
 
 shell = "/bin/sh"              # runs the commands; "/bin/csh" for source x.csh
 
@@ -1057,6 +1060,26 @@ The page gets a **Delay model** switch in the header:
 * **simulation only**: the Sensitivity tab and the Elmore parts of the
   What-if are hidden; sensitivities and predictions come from the
   simulations only.
+
+**Device delay** (`device = true`, the default): one more job per deck
+runs the netlist with every R set to `device_r` ohm (0.001) and every C
+commented out, so the measured value is the delay of the devices alone
+(the driver into the gate capacitance of the receivers, as in the device
+models).  The header switch **minus device delay** makes the page use
+*measured - device only*, the delay the parasitics add: in the
+Simulation tab (values and "% of" the value, the measures table also
+shows both), *Netlists side by side*, the What-if tab and the Compare
+tab (elasticity = change for +10 % / 10 / that value, What-if).  The
+changes (ps for +10 %, What-if changes) stay the same: subtracting a
+constant does not change a difference, only what it is a share of.  So
+a change of 0.05 % of the whole delay may be 0.3 % of the delay the
+parasitics add.  What it is not: a pure RC number.  The parasitic part
+still has the driver in it (driver resistance x wire C, the slope at the
+receivers), so it is larger than the Elmore delay of the wire (compare
+with `driver_res` set), and a stronger or weaker driver changes it; the
+split is also not exact where the device delay itself depends on the
+load (it is not one constant added to the wire delay).  `device =
+false` leaves the job out.
 
 **Groups made later in the page.** Every merged layer and cap group is a
 union of atomic knobs, so its sensitivity is the weighted sum of theirs
@@ -1240,12 +1263,13 @@ A and in B, not a causal attribution.
 | `compare_nets.csv` | compare: every net, delay, Reff, C and length per netlist and relative to the base |
 | `compare_attribution.csv` | compare: per net and netlist, the delay change by Ccoupling of coupling group, Cground of layer and R of layer (column `what`) |
 | `<name>_*.csv` | compare: the tables above for every netlist |
+| `sim_measures.csv` | --sim: per measure the measured value, device only, measured - device and the Elmore delay of the arcs |
 | `sim_knobs.csv` | --sim: per measure and knob the simulated and Elmore slope, the change for +10 %, their ratio and the measured values |
 | `sim_pairs.csv` | --sim: net pairs: per measure the change for +10 % of the pair, only A, only B, their sum and pair - sum (simulated, Elmore, Elmore by arc) |
 | `sim_verify.csv` | --sim: the What-if files simulated as a whole: measured change, sum of the simulated parts, Elmore |
 | `sim_jobs.csv` | --sim: jobs per state and the failed ones with their error |
-| `<name>_sim_*.csv` | diff / compare with simulations: the four tables above for every simulated netlist |
-| `sim_compare.csv` | diff / compare with simulations: per measure and knob the change for +10 % of every netlist (simulated, Elmore; the `(measured)` rows: the measured value and the Elmore delay of the arcs) and the difference to the base |
+| `<name>_sim_*.csv` | diff / compare with simulations: the tables above for every simulated netlist |
+| `sim_compare.csv` | diff / compare with simulations: per measure and knob the change for +10 % of every netlist (simulated, Elmore; the `(measured)` rows: the measured value and the Elmore delay of the arcs; `(device only)` and `(measured - device)`) and the difference to the base |
 
 Units: R ohm, C fF, delay ps, coordinates um.
 

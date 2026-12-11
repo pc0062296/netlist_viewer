@@ -244,6 +244,7 @@ def rewrite(path, out_path, nl, fr, fc, header, fmt, extra=None,
         else:
             groups.append([i, i])
     changed = 0
+    dropped = 0                          # capacitors commented out
     after = {}                           # line -> lines to write after it
     for g0, g1 in groups:
         first = lines[g0].strip()
@@ -295,6 +296,14 @@ def rewrite(path, out_path, nl, fr, fc, header, fmt, extra=None,
         f = float(fac[lst[name][k]])
         if f == 1.0:
             continue
+        if f == 0.0 and c0 == "C":
+            # a capacitor left out: its lines commented out, not a
+            # value 0 (a node with nothing else is then gone, not
+            # floating)
+            for li in range(g0, g1 + 1):
+                lines[li] = "*" + lines[li]
+            dropped += 1
+            continue
         vi, kv = _value_index(words, "r" if c0 == "R" else "c")
         if vi is None:
             continue
@@ -311,6 +320,8 @@ def rewrite(path, out_path, nl, fr, fc, header, fmt, extra=None,
                  newline="\n") as fh:
         fh.write("* netlist_viewer scale: %s\n" % header)
         fh.write("* scaled copy of %s\n" % os.path.basename(path))
+        if dropped:
+            fh.write("* %d capacitors commented out\n" % dropped)
         if after:
             fh.write("* %d capacitors to ground added (Cnlv...)\n" % sum(
                 len(v) for v in after.values()))

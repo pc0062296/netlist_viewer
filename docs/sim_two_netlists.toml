@@ -555,6 +555,11 @@ shell = "/bin/csh"
 # verify = []
 # keep the scaled netlist copies after the jobs
 # keep_netlists = false
+# the delay of the devices alone: one more job per deck with every R
+# set to device_r ohm and every C commented out; the page can leave it
+# out of the measured values (the delay the parasitics add)
+# device = true
+# device_r = 0.001
 
 # The decks.  A deck is for the netlist it includes (.include
 # '../invd1.spf' in A/rise/invd1.sp: netlist A), so analyze A runs the

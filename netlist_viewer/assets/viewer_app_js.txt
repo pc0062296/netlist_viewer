@@ -6130,7 +6130,7 @@
       var S = simFor(i), mi = -1;
       if (S) { S.measures.forEach(function (m, k) { if (mi < 0 && m.name === name) { mi = k; } }); }
       if (mi < 0) { out[i] = null; return; }
-      var m = S.measures[mi], base = simNum(m.base), eb = m.arcs.length ? simNum(m.elmore) : null, per = {};
+      var m = S.measures[mi], base = simRef(m), eb = m.arcs.length ? simNum(m.elmore) : null, per = {};
       Object.keys(CMP_SIMV).forEach(function (kn) {
         var acc = per[kn] = {};
         withSim(S, function () { return simRows(CMP_SIMV[kn], mi); }).forEach(function (r) {
@@ -6225,7 +6225,9 @@
     V.order.forEach(function (i) {
       var x = D[i];
       if (!x) { out[i] = null; return; }
-      var d = DATA.datasets[i], G = grp(d), rcl = d.rclasses, v0 = x.base, dv = 0, used = 0, extr = 0;
+      // the knob values are measured values: their change from the
+      // measured base (x.base may be measured - device only)
+      var d = DATA.datasets[i], G = grp(d), rcl = d.rclasses, v0 = simNum(x.m.base), dv = 0, used = 0, extr = 0;
       x.S.knobs.forEach(function (k) {
         if (!k.atomic) { return; }
         var s = k.kind === "r" ? cmpSimFacR(i, G, k.name) : cmpSimFacC(i, G, k.code);
@@ -6241,7 +6243,7 @@
         de = 0;
         x.m.arcs.forEach(function (a) { a.M.forEach(function (r) { de += (cmpSimFacR(i, G, rcl[r[0]]) * cmpSimFacC(i, G, r[1]) - 1) * r[2]; }); });
       }
-      out[i] = { base: v0, dv: v0 === null ? null : dv, de: de, used: used, extr: extr };
+      out[i] = { base: x.base, dv: v0 === null ? null : dv, de: de, used: used, extr: extr };
     });
     return out;
   }
@@ -6252,12 +6254,12 @@
     var rows = V.order.map(function (i) {
       var r = R[i];
       if (!r) { return [C.labels[i], "not simulated", "-", "-", ""].concat(both ? ["-"] : []).concat(["-"]); }
-      return [C.labels[i] + (i === b ? " (base)" : ""), fmt(r.base, 5), fmt(t1(i), 5), fmtRel(cmpRel(r.base, t1(i))) + "%",
+      return [C.labels[i] + (i === b ? " (base)" : ""), r.base === null ? (DEV.on ? "no device value" : "failed") : fmt(r.base, 5), t1(i) === null ? "-" : fmt(t1(i), 5), fmtRel(cmpRel(r.base, t1(i))) + "%",
         i === b || !R[b] ? "" : fmtRel(cmpRel(R[b].base, r.base)) + "% -> " + fmtRel(cmpRel(t1(b), t1(i))) + "%"]
         .concat(both ? [r.de === null ? "-" : (r.de >= 0 ? "+" : "") + fmt(r.de, 4)] : [])
         .concat([r.used + (r.extr ? ", " + r.extr + " past the simulated factors" : "")]);
     });
-    $("cm-wi-res").innerHTML = tbl(["netlist", "measured (" + u + ")", "What-if, simulated", "change", "vs " + C.labels[b] + ": now -> What-if"]
+    $("cm-wi-res").innerHTML = tbl(["netlist", simRefName() + " (" + u + ")", "What-if, simulated", "change", "vs " + C.labels[b] + ": now -> What-if"]
       .concat(both ? ["Elmore of the arcs: change (" + u + ")"] : []).concat(["knobs used"]), rows);
     $("cm-wi-act").textContent = "What-if of the simulated " + V.simName + ": the factors above " + (CP.wi.to >= 0 ? "(only " + C.labels[CP.wi.to] + ")" : "(every netlist)") +
       " on the simulated layers / layer pairs of each netlist.";
@@ -6280,10 +6282,10 @@
     var w = CP.wi;
     el.innerHTML = "<div class=\"ghead\">Delay sensitivity " + qm("compare") + "</div><div class=\"csub\">" + esc(V.sim ?
       "Elasticity: % change of the simulated " + src + " for +1% of the knob, from the simulations of each netlist with its own decks " +
-      "(change for +10% / 10 / measured value; the knobs grouped with the merged layers and cap groups of each netlist)" +
+      "(change for +10% / 10 / " + simRefName() + " value; the knobs grouped with the merged layers and cap groups of each netlist)" +
       (DM.mode === "both" ? "; in brackets the simulated change / the change of the Elmore delay of the measure's arcs (1: they agree; " +
         "the measured value has the driver in it, so compare changes, not % of each one's own value)" : "") + ".  One bar per netlist.  " +
-      "What-if: type a % change; the measured value plus the simulated change of every layer / layer pair at its factor " +
+      "What-if: type a % change; the " + simRefName() + " value plus the simulated change of every layer / layer pair at its factor " +
       "(linear between the simulated factors, first order: interactions left out)." :
       "Elasticity: % change of the Elmore delay for +1% of the knob in that netlist" +
         (V.scope === "all" ? " (delay summed over the " + S[V.base].n + " nets with the delay split in every netlist)" : "") +
@@ -6713,6 +6715,23 @@
   var SIM_BASE = DATA.compare ? DATA.compare.base || 0 : 0;
   function simFor(ds) { return SIMS.filter(function (x) { return (x.ds || 0) === ds; })[0] || null; }
   var SIM = SIMS.length ? simFor(SIM_BASE) || SIMS[0] : null;
+  // the devices alone (a job with every R device_r ohm and no C): with
+  // DEV.on the measured values of the page are measured - device only,
+  // the delay the parasitics add; the changes stay, the values and the
+  // % (of that value) change
+  var DEV = { on: false, has: SIMS.some(function (S) {
+    return S.measures.some(function (m) { return simNum(m.device) !== null; });
+  }) };
+  function simRef(m) {
+    var b = simNum(m.base), d = simNum(m.device);
+    return b === null ? null : !DEV.on ? b : d === null ? null : b - d;
+  }
+  function simRefName() { return DEV.on ? "measured - device only" : "measured"; }
+  function simRefTxt(m, v, u) {
+    if (simNum(m.base) === null) { return "failed"; }
+    if (v === null || v === undefined) { return "no device value"; }
+    return fmt(v, 5) + " " + u;
+  }
   // fn() with SIM set to another netlist's simulation
   function withSim(S, fn) {
     var keep = SIM;
@@ -6729,11 +6748,17 @@
     c.add("dm-" + DM.mode);
     if (DM.mode === "sim" && current === "tsens") { showTab("tsim"); return; }
     if (DM.mode === "elmore" && current === "tsim") { showTab("tsum"); return; }
+    $("dev-l").style.display = DEV.has && DM.mode !== "elmore" ? "" : "none";
     if (current === "tsim" || current === "twhat" || current === "tcmp") { showTab(current); }
   }
   if (SIM) {
     $("dmode").value = DM.mode;
     $("dmode").addEventListener("change", function () { setDmode(this.value); });
+    $("dev-ex").checked = DEV.on;
+    $("dev-ex").addEventListener("change", function () {
+      DEV.on = this.checked;
+      if (current === "tsim" || current === "twhat" || current === "tcmp") { showTab(current); }
+    });
   } else { $("dmode-l").style.display = "none"; }
   setDmode(DM.mode);
   function simDs() { return DATA.datasets[SIM.ds || 0]; }
@@ -6859,10 +6884,11 @@
     if (!SIM) { return; }
     if (!SM.init) { initSim(); }
     var mi = SM.m, m = SIM.measures[mi], view = $("sm-view").value, pct = $("sm-show").value === "pct";
-    var both = DM.mode === "both", u = m.unit, base = simNum(m.base);
+    $("sm-show").querySelector("option[value=pct]").textContent = "change for +10% (% of the " + simRefName() + " value)";
+    var both = DM.mode === "both", u = m.unit, base = simRef(m);
     var hasElm = m.arcs.length > 0 && simNum(m.elmore) !== null;
     function sc(v) { return v === null ? null : pct ? (base ? 100 * v / base : null) : v; }
-    var unit = pct ? "% of " + m.name : u;
+    var unit = pct ? "% of " + m.name + (DEV.on ? " - device only" : "") : u;
     function fv(v) { return v === null ? "-" : fmt(v, 4) + (pct ? "%" : ""); }
     // tiles
     var J = SIM.jobs || {}, nj = 0;
@@ -6877,7 +6903,8 @@
       (nj - ok - (SIM.nfailed || 0) > 0 ? tile(String(nj - ok - (SIM.nfailed || 0)), "jobs without a result yet") : "");
     // measures
     $("sm-msub").textContent = (SIMS.length > 1 ? "Netlist " + simDs().label + ": " : "") + SIM.file + "; work folder " + SIM.work;
-    var mh = ["measure", "deck", "measured"].concat(both ? ["Elmore arcs", "Elmore of the arcs"] : []).concat(["all R +10%", "all C +10%"]);
+    var mh = ["measure", "deck", "measured"].concat(DEV.has ? ["device only", "measured - device only"] : [])
+      .concat(both ? ["Elmore arcs", "Elmore of the arcs"] : []).concat(["all R +10%", "all C +10%"]);
     var allR = SIM.knobs.filter(function (k) { return k.kind === "all_r"; })[0], allC = SIM.knobs.filter(function (k) { return k.kind === "all_c"; })[0];
     $("sm-mtab").innerHTML = tbl(mh, SIM.measures.map(function (x, i) {
       function ch(k) {
@@ -6885,11 +6912,19 @@
         var s = simSlope(k, i, false), e = simSlope(k, i, true);
         return (s === null ? "-" : fmt(s, 4)) + (both && e !== null ? " (Elmore " + fmt(e, 4) + ")" : "") + " " + x.unit;
       }
+      var dv = simNum(x.device), pv = x.base === null || dv === null ? null : x.base - dv;
       return [x.name, x.deck, x.base === null ? "failed" : fmt(x.base, 5) + " " + x.unit]
+        .concat(DEV.has ? [dv === null ? "-" : fmt(dv, 5) + " " + x.unit, pv === null ? "-" : fmt(pv, 5) + " " + x.unit] : [])
         .concat(both ? [x.arcs.map(function (a) { return a.net + " " + a.trans + " -> " + a.sink; }).join("; ") || "-",
           x.elmore === null ? "-" : fmt(x.elmore, 4) + " " + x.unit] : [])
         .concat([ch(allR), ch(allC)]);
     }), { left: both ? 4 : 2 });
+    if (DEV.has) {
+      $("sm-mtab").insertAdjacentHTML("beforeend", "<div class=\"csub\">device only: every R " + fmt(SIM.device_r, 3) +
+        " ohm, every C left out (one job per deck).  " + (DEV.on ? "The values and the % of the page are measured - device only " +
+        "(header: minus device delay), the delay the parasitics add." : "Header \"minus device delay\": the page uses " +
+        "measured - device only, the delay the parasitics add.") + "</div>");
+    }
     // rows of the view
     var rows = simRows(view, mi);
     rows.forEach(function (r) {
@@ -6996,8 +7031,8 @@
     var bi = 0, byLab = {}, order = [];
     list.forEach(function (x, i) {
       if (x.ds === SIM_BASE) { bi = i; }
-      var m = x.S.measures[x.mi], base = simNum(m.base);
-      x.m = m; x.base = base; x.elm = simNum(m.elmore);
+      var m = x.S.measures[x.mi], base = simRef(m);
+      x.m = m; x.base = base; x.elm = simNum(m.elmore); x.dev = simNum(m.device);
       x.hasElm = m.arcs.length > 0 && x.elm !== null;
       function sc(v) { return v === null ? null : pct ? (base ? 100 * v / base : null) : v; }
       x.allR = null; x.allC = null;
@@ -7044,15 +7079,17 @@
     $("sm-cmp-title").textContent = "Netlists side by side: " + name;
     $("sm-cmp-sub").textContent = "Each netlist simulated with its own decks" +
       (L.length < SIMS.length ? " (" + L.length + " of " + SIMS.length + " have " + name + ")" : "") +
-      ". Change for +10% of " + SM_VIEWS[view] + (pct ? ", in % of each netlist's own measured value" : "") +
+      ". Change for +10% of " + SM_VIEWS[view] + (pct ? ", in % of each netlist's own " + simRefName() + " value" : "") +
       "; the differences are against " + B.label + ". A knob that changes more in one netlist: that netlist is more sensitive to it.";
     // measured values
-    var mh = ["netlist", "measured", "vs " + B.label].concat(both ? ["Elmore of the arcs", "vs " + B.label] : [])
+    var mh = ["netlist", simRefName(), "vs " + B.label].concat(DEV.has ? ["device only", "vs " + B.label] : [])
+      .concat(both ? ["Elmore of the arcs", "vs " + B.label] : [])
       .concat(["all R +10%", "all C +10%"]);
     $("sm-cmp-tab").innerHTML = tbl(mh, L.map(function (x) {
-      var d = dif(x.base, B.base), de = dif(x.hasElm ? x.elm : null, B.hasElm ? B.elm : null);
-      return [x.label + (x === B ? " (base)" : ""), x.base === null ? "failed" : fmt(x.base, 5) + " " + u,
+      var d = dif(x.base, B.base), de = dif(x.hasElm ? x.elm : null, B.hasElm ? B.elm : null), dd = dif(x.dev, B.dev);
+      return [x.label + (x === B ? " (base)" : ""), simRefTxt(x.m, x.base, u),
         x === B ? "" : d === null ? "-" : sg(d) + " " + u + (B.base ? " (" + (d >= 0 ? "+" : "") + (100 * d / B.base).toFixed(2) + "%)" : "")]
+        .concat(DEV.has ? [x.dev === null ? "-" : fmt(x.dev, 5) + " " + u, x === B ? "" : dd === null ? "-" : sg(dd) + " " + u] : [])
         .concat(both ? [x.hasElm ? fmt(x.elm, 4) + " " + u : "-", x === B ? "" : de === null ? "-" : sg(de) + " " + u] : [])
         .concat([fu(x.allR), fu(x.allC)]);
     }), { left: 1 });
@@ -7155,7 +7192,7 @@
     }
     var both = DM.mode === "both", out = [];
     S.measures.forEach(function (m, mi) {
-      var v0 = simNum(m.base), dv = 0, used = 0, extr = 0, miss = 0;
+      var v0 = simNum(m.base), ref = simRef(m), dv = 0, used = 0, extr = 0, miss = 0;
       S.knobs.forEach(function (k) {
         if (!k.atomic) { return; }
         var s = k.kind === "r" ? f.sR[d.rclasses.indexOf(k.name)] : f.fC(k.code);
@@ -7171,13 +7208,13 @@
         de = 0;
         m.arcs.forEach(function (a) { a.M.forEach(function (r) { de += (f.sR[r[0]] * f.fC(r[1]) - 1) * r[2]; }); });
       }
-      out.push({ name: m.name, unit: m.unit, base: v0, dv: v0 === null ? null : dv, de: de, used: used, extr: extr, miss: miss });
+      out.push({ name: m.name, unit: m.unit, base: ref, m: m, dv: v0 === null ? null : dv, de: de, used: used, extr: extr, miss: miss });
     });
     W.sim = out;
     function sp(v, b) { return v === null || !b ? "-" : (v >= 0 ? "+" : "") + (100 * v / b).toFixed(3) + "%"; }
-    $("w-sim").innerHTML = tbl(["measure", "measured", "predicted", "change", "change %"].concat(both ? ["Elmore change"] : []).concat(["knobs used"]),
+    $("w-sim").innerHTML = tbl(["measure", simRefName(), "predicted", "change", "change %"].concat(both ? ["Elmore change"] : []).concat(["knobs used"]),
       out.map(function (r) {
-        return [r.name, r.base === null ? "failed" : fmt(r.base, 5) + " " + r.unit, r.base === null ? "-" : fmt(r.base + r.dv, 5) + " " + r.unit,
+        return [r.name, simRefTxt(r.m, r.base, r.unit), r.base === null ? "-" : fmt(r.base + r.dv, 5) + " " + r.unit,
           r.dv === null ? "-" : (r.dv >= 0 ? "+" : "") + fmt(r.dv, 4) + " " + r.unit, sp(r.dv, r.base)]
           .concat(both ? [r.de === null ? "-" : (r.de >= 0 ? "+" : "") + fmt(r.de, 4) + " " + r.unit] : [])
           .concat([r.used + (r.extr ? ", " + r.extr + " past the simulated factors" : "") + (r.miss ? ", " + r.miss + " without results" : "")]);
