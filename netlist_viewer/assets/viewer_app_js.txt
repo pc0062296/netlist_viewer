@@ -6222,7 +6222,19 @@
   // arcs; the change for +10% = 0.1 x slope.
   // A merged layer / cap group of the page is the weighted sum of its
   // atomic knobs (first order), so groups made here need no simulation.
-  var SIM = DATA.sim || null;
+  // DATA.sims (diff / compare): one simulation per netlist with its own
+  // decks, ds = its dataset; SIM is the one the tab shows (Netlist), at
+  // first that of the base.
+  var SIMS = DATA.sims || (DATA.sim ? [DATA.sim] : []);
+  var SIM_BASE = DATA.compare ? DATA.compare.base || 0 : 0;
+  function simFor(ds) { return SIMS.filter(function (x) { return (x.ds || 0) === ds; })[0] || null; }
+  var SIM = SIMS.length ? simFor(SIM_BASE) || SIMS[0] : null;
+  // fn() with SIM set to another netlist's simulation
+  function withSim(S, fn) {
+    var keep = SIM;
+    SIM = S;
+    try { return fn(); } finally { SIM = keep; }
+  }
   var DM = { mode: SIM ? "both" : "elmore" };
   var SM = { init: false, m: 0, sortKey: "sim", sortDir: -1 };
   var D10 = 0.1;
@@ -6313,10 +6325,32 @@
   var SM_VIEWS = { r: "R by layer", cl: "Ctotal by layer", cc: "Ccoupling by coupling group", cg: "Cground by layer",
     cp: "C by layer pair", cgrp: "C by cap group (ground pairs too)", atom: "every simulated layer / layer pair", direct: "simulated as a whole" };
   function initSim() {
-    opt($("sm-meas"), SIM.measures.map(function (m, i) { return [i, m.name + " (" + m.deck + ")"]; }));
+    $("sm-ds-l").style.display = SIMS.length > 1 ? "" : "none";
+    if (SIMS.length > 1) {
+      opt($("sm-ds"), SIMS.map(function (x, i) {
+        var l = DATA.datasets[x.ds || 0].label;
+        return [i, l + ((x.ds || 0) === SIM_BASE ? " (base)" : "")];
+      }), SIMS.indexOf(SIM));
+      $("sm-ds").addEventListener("change", function () { selectSim(+this.value); });
+    }
+    simMeasOpts();
     $("sm-meas").addEventListener("change", function () { SM.m = +this.value; renderSim(); });
     ["sm-view", "sm-show"].forEach(function (id) { $(id).addEventListener("change", renderSim); });
     SM.init = true;
+  }
+  function simMeasOpts() {
+    opt($("sm-meas"), SIM.measures.map(function (m, i) { return [i, m.name + " (" + m.deck + ")"]; }), SM.m);
+  }
+  // another netlist: the same measure (by name) if it has it
+  function selectSim(i) {
+    if (!SIMS[i]) { return; }
+    var m = SIM.measures[SM.m], name = m ? m.name : null;
+    SIM = SIMS[i];
+    var j = -1;
+    SIM.measures.forEach(function (x, k) { if (j < 0 && x.name === name) { j = k; } });
+    SM.m = j < 0 ? 0 : j;
+    if (SM.init) { simMeasOpts(); }
+    renderSim();
   }
   function simBars(id, labels, a, b, unit, names, hover) {
     var n = labels.length;
@@ -6350,14 +6384,15 @@
     var J = SIM.jobs || {}, nj = 0;
     Object.keys(J).forEach(function (k) { nj += J[k]; });
     var ok = (J.done || 0) + (J.cached || 0), atoms = SIM.knobs.filter(function (k) { return k.atomic; }).length;
-    $("sm-tiles").innerHTML = tile(String(SIM.measures.length), "measures") +
+    $("sm-tiles").innerHTML = (SIMS.length > 1 ? tile(simDs().label, "netlist shown (" + SIMS.length + " simulated)") : "") +
+      tile(String(SIM.measures.length), "measures") +
       tile(String(atoms), "atomic knobs (" + SIM.knobs.length + " in all)") +
       tile("x" + SIM.factors.join(", x"), "factors") +
       tile(ok + " / " + nj, "jobs with a result (" + SIM.runner + ")") +
       (SIM.nfailed ? tile(String(SIM.nfailed), "jobs failed") : "") +
       (nj - ok - (SIM.nfailed || 0) > 0 ? tile(String(nj - ok - (SIM.nfailed || 0)), "jobs without a result yet") : "");
     // measures
-    $("sm-msub").textContent = SIM.file + "; work folder " + SIM.work;
+    $("sm-msub").textContent = (SIMS.length > 1 ? "Netlist " + simDs().label + ": " : "") + SIM.file + "; work folder " + SIM.work;
     var mh = ["measure", "deck", "measured"].concat(both ? ["Elmore arcs", "Elmore of the arcs"] : []).concat(["all R +10%", "all C +10%"]);
     var allR = SIM.knobs.filter(function (k) { return k.kind === "all_r"; })[0], allC = SIM.knobs.filter(function (k) { return k.kind === "all_c"; })[0];
     $("sm-mtab").innerHTML = tbl(mh, SIM.measures.map(function (x, i) {
@@ -6386,7 +6421,7 @@
       if (vb === null || vb === undefined) { return -1; }
       return SM.sortDir * (Math.abs(va) - Math.abs(vb));
     });
-    $("sm-title").textContent = "Change of " + m.name + " for +10%: " + SM_VIEWS[view];
+    $("sm-title").textContent = "Change of " + m.name + (SIMS.length > 1 ? " of " + simDs().label : "") + " for +10%: " + SM_VIEWS[view];
     $("sm-sub").textContent = (view === "direct" ? "Each knob simulated as a whole; the table has the sum of its simulated parts next to it. " :
       view === "atom" ? "Each knob simulated on its own. " : "Sums of the simulated layers / layer pairs (first order), grouped by the current merged layers and cap groups of the page (Groups tab). ") +
       (both && hasElm ? "Blue: simulated, orange: Elmore of the arcs " + m.arcs.map(function (a) { return a.spec; }).join(", ") + "." : "") +
@@ -6448,6 +6483,7 @@
       });
     });
     simPairs(mi, both, hasElm, sc, fv, unit);
+    simCompare(view, m.name, pct, both);
     // what-if files
     $("sm-ver-card").style.display = SIM.verify.length ? "" : "none";
     $("sm-ver").innerHTML = tbl(["what-if", "scaling", "measure", "simulated change", "sum of the simulated parts"].concat(both ? ["Elmore"] : []),
@@ -6461,6 +6497,109 @@
     var jr = Object.keys(J).sort().map(function (k) { return [k, String(J[k]), ""]; });
     (SIM.failed || []).slice(0, 50).forEach(function (f) { jr.push(["failed", f.job, f.error]); });
     $("sm-jobs").innerHTML = tbl(["state", "jobs", "error"], jr, { left: 3 });
+  }
+  // every netlist side by side (diff / compare): the measure of the same
+  // name, the rows of the view by label (each netlist with its own
+  // groups); pct: in % of each netlist's own measured value
+  function simCompareData(view, name, pct) {
+    var list = [];
+    SIMS.forEach(function (S) {
+      var mi = -1;
+      S.measures.forEach(function (x, k) { if (mi < 0 && x.name === name) { mi = k; } });
+      if (mi >= 0) { list.push({ S: S, ds: S.ds || 0, label: DATA.datasets[S.ds || 0].label, mi: mi }); }
+    });
+    list.sort(function (a, b) { return a.ds - b.ds; });
+    var bi = 0, byLab = {}, order = [];
+    list.forEach(function (x, i) {
+      if (x.ds === SIM_BASE) { bi = i; }
+      var m = x.S.measures[x.mi], base = simNum(m.base);
+      x.m = m; x.base = base; x.elm = simNum(m.elmore);
+      x.hasElm = m.arcs.length > 0 && x.elm !== null;
+      function sc(v) { return v === null ? null : pct ? (base ? 100 * v / base : null) : v; }
+      x.allR = null; x.allC = null;
+      x.S.knobs.forEach(function (k) {
+        if (k.kind === "all_r") { x.allR = sc(simSlope(k, x.mi, false)); }
+        if (k.kind === "all_c") { x.allC = sc(simSlope(k, x.mi, false)); }
+      });
+      withSim(x.S, function () { return simRows(view, x.mi); }).forEach(function (r) {
+        if (!byLab[r.label]) { byLab[r.label] = { label: r.label, s: [], e: [] }; order.push(r.label); }
+        byLab[r.label].s[i] = sc(r.sim);
+        byLab[r.label].e[i] = x.hasElm ? sc(r.elm) : null;
+      });
+    });
+    var rows = order.map(function (k) {
+      var r = byLab[k], mx = 0;
+      list.forEach(function (x, i) {
+        if (r.s[i] === undefined) { r.s[i] = null; }
+        if (r.e[i] === undefined) { r.e[i] = null; }
+        if (r.s[i] !== null) { mx = Math.max(mx, Math.abs(r.s[i])); }
+      });
+      r.max = mx;
+      return r;
+    });
+    rows.sort(function (a, b) { return b.max - a.max; });
+    return { list: list, bi: bi, rows: rows };
+  }
+  function simDots(id, list) {
+    $(id).querySelectorAll("tbody tr").forEach(function (tr, j) {
+      var td = tr.querySelector("td"), x = list[j];
+      if (td && x) { td.innerHTML = "<i class=\"dot\" style=\"background:" + cmpCol(x.ds) + "\"></i>" + td.innerHTML; }
+    });
+  }
+  function simCompare(view, name, pct, both) {
+    var card = $("sm-cmp-card");
+    if (SIMS.length < 2) { card.style.display = "none"; return; }
+    card.style.display = "";
+    var C = simCompareData(view, name, pct), L = C.list, B = L[C.bi];
+    if (!B) { $("sm-cmp-tab").innerHTML = "<p class=\"note\">No netlist has the measure " + esc(name) + ".</p>"; return; }
+    var u = B.m.unit, unit = pct ? "% of " + name : u;
+    function fv(v) { return v === null || v === undefined ? "-" : fmt(v, 4) + (pct ? "%" : ""); }
+    function fu(v) { return v === null || v === undefined ? "-" : fmt(v, 4) + (pct ? "%" : " " + u); }
+    function dif(a, b) { return a === null || b === null ? null : a - b; }
+    function sg(v) { return v === null ? "-" : (v >= 0 ? "+" : "") + fmt(v, 4); }
+    $("sm-cmp-title").textContent = "Netlists side by side: " + name;
+    $("sm-cmp-sub").textContent = "Each netlist simulated with its own decks" +
+      (L.length < SIMS.length ? " (" + L.length + " of " + SIMS.length + " have " + name + ")" : "") +
+      ". Change for +10% of " + SM_VIEWS[view] + (pct ? ", in % of each netlist's own measured value" : "") +
+      "; the differences are against " + B.label + ". A knob that changes more in one netlist: that netlist is more sensitive to it.";
+    // measured values
+    var mh = ["netlist", "measured", "vs " + B.label].concat(both ? ["Elmore of the arcs", "vs " + B.label] : [])
+      .concat(["all R +10%", "all C +10%"]);
+    $("sm-cmp-tab").innerHTML = tbl(mh, L.map(function (x) {
+      var d = dif(x.base, B.base), de = dif(x.hasElm ? x.elm : null, B.hasElm ? B.elm : null);
+      return [x.label + (x === B ? " (base)" : ""), x.base === null ? "failed" : fmt(x.base, 5) + " " + u,
+        x === B ? "" : d === null ? "-" : sg(d) + " " + u + (B.base ? " (" + (d >= 0 ? "+" : "") + (100 * d / B.base).toFixed(2) + "%)" : "")]
+        .concat(both ? [x.hasElm ? fmt(x.elm, 4) + " " + u : "-", x === B ? "" : de === null ? "-" : sg(de) + " " + u] : [])
+        .concat([fu(x.allR), fu(x.allC)]);
+    }), { left: 1 });
+    simDots("sm-cmp-tab", L);
+    // grouped bars: one series per netlist, colour of the netlist
+    var top = C.rows.filter(function (r) { return r.max > 0; }).slice(0, 20);
+    if (top.length) {
+      var y = top.map(function (r) { return r.label; }).reverse();
+      $("sm-cmp-plot").style.height = Math.max(200, (8 + 10 * L.length) * top.length + 90) + "px";
+      var tr = [];
+      L.forEach(function (x, i) {
+        var xs = top.map(function (r) { return r.s[i]; }).reverse();
+        tr.unshift({ type: "bar", orientation: "h", name: x.label, y: y, x: xs,
+          marker: { color: cmpCol(x.ds) }, hoverinfo: "text",
+          hovertext: top.map(function (r) { return r.label + "<br>" + x.label + ": " + fv(r.s[i]); }).reverse() });
+      });
+      Plotly.newPlot("sm-cmp-plot", tr, baseLayout({
+        showlegend: true, barmode: "group", bargap: 0.3, bargroupgap: 0.08,
+        legend: { orientation: "h", x: 0, y: 1, yanchor: "bottom", traceorder: "reversed", font: { color: cssv("--text-secondary") } },
+        margin: { l: 110, r: 16, t: 34, b: 40 }, xaxis: { title: { text: unit } },
+        yaxis: { categoryorder: "array", categoryarray: y } }), PCFG);
+    } else { $("sm-cmp-plot").style.height = ""; $("sm-cmp-plot").innerHTML = "<p class=\"note\">no simulated change</p>"; }
+    // every row of the view
+    var oth = L.filter(function (x) { return x !== B; });
+    var head = ["knob"].concat(L.map(function (x) { return x.label; }))
+      .concat(both ? L.map(function (x) { return "Elmore " + x.label; }) : [])
+      .concat(oth.map(function (x) { return x.label + " - " + B.label; }));
+    $("sm-cmp-kt").innerHTML = tbl(head, C.rows.map(function (r) {
+      return [r.label].concat(r.s.map(fv)).concat(both ? r.e.map(fv) : [])
+        .concat(oth.map(function (x) { var d = dif(r.s[L.indexOf(x)], r.s[C.bi]); return d === null ? "-" : sg(d) + (pct ? "%" : ""); }));
+    }), { left: 1 });
   }
   // net pairs ([[pair]]): the coupling of two nets scaled, and the same
   // capacitance to ground on one net only (the sides): with one measure
@@ -6521,11 +6660,19 @@
   // the What-if card: the measures under the factors of the page
   function whatifSim(d, f) {
     if (!SIM || DM.mode === "elmore") { return; }
-    if (W.ds !== (SIM.ds || 0)) { $("w-sim").innerHTML = "<p class=\"note\">The simulations are of dataset " + esc(simDs().label) + ".</p>"; return; }
+    // the simulation of the What-if dataset (diff / compare: every
+    // netlist with a deck has its own)
+    var S = simFor(W.ds);
+    if (!S) {
+      $("w-sim").innerHTML = "<p class=\"note\">No simulation of " + esc(DATA.datasets[W.ds].label) + " (no deck of the simulation file includes it); simulated: " +
+        esc(SIMS.map(function (x) { return DATA.datasets[x.ds || 0].label; }).join(", ")) + ".</p>";
+      W.sim = null;
+      return;
+    }
     var both = DM.mode === "both", out = [];
-    SIM.measures.forEach(function (m, mi) {
+    S.measures.forEach(function (m, mi) {
       var v0 = simNum(m.base), dv = 0, used = 0, extr = 0, miss = 0;
-      SIM.knobs.forEach(function (k) {
+      S.knobs.forEach(function (k) {
         if (!k.atomic) { return; }
         var s = k.kind === "r" ? f.sR[d.rclasses.indexOf(k.name)] : f.fC(k.code);
         if (s === undefined || Math.abs(s - 1) < 1e-12) { return; }
@@ -6558,6 +6705,18 @@
     return simPairRows(mi || 0).rows.map(function (r) { return [r.pair.name, r.what, r.sim, r.elm, r.ea]; });
   };
   window.NLV_TEST.setDmode = function (v) { $("dmode").value = v; setDmode(v); };
+  window.NLV_TEST.simSelect = function (i) {
+    if (!SM.init) { initSim(); }
+    $("sm-ds").value = i;
+    selectSim(i);
+    return simDs().label;
+  };
+  window.NLV_TEST.simCompare = function (view, name, pct) {
+    var C = simCompareData(view || "r", name || SIM.measures[0].name, !!pct);
+    return { netlists: C.list.map(function (x) { return x.label; }), base: C.bi,
+      measured: C.list.map(function (x) { return x.base; }), allR: C.list.map(function (x) { return x.allR; }),
+      allC: C.list.map(function (x) { return x.allC; }), rows: C.rows.map(function (r) { return [r.label, r.s, r.e]; }) };
+  };
 
   // ---------------------------------------------------------- help
   function renderHelp() {

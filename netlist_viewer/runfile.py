@@ -27,6 +27,8 @@ file (compare.toml) has the same layout; compare reads both.
     net_map = []   pin_map = []  (compare)   config = "own.toml"
     [dataset.settings]           settings of this netlist only, read
                                  after [settings]
+    [sim]                        simulations of every netlist (see
+                                 simrun.py; also the [sim] of config)
 
 Paths are relative to the file unless absolute; "none" means no file
 (no automatic search next to the netlist either).
@@ -44,17 +46,18 @@ from . import tomlmini
 RUN_NAME = "run.toml"
 COMMANDS = ("analyze", "diff", "compare", "scale")
 TOP_KEYS = ("command", "out", "read_program_config", "config", "title",
-            "base", "mode", "options", "settings", "dataset")
+            "base", "mode", "options", "settings", "dataset", "sim")
 DATASET_KEYS = ("name", "netlist", "pos", "format", "structure", "config",
                 "z_map", "net_map", "pin_map", "settings")
 FILE_KEYS = ("netlist", "pos", "structure", "config", "z_map")
 VIEW_OPTIONS = (("net", ""), ("view_net", ""), ("bbox", ""), ("layers", ""),
                 ("min_share", 0.0), ("vdd", ""), ("vss", ""),
                 ("signal", ""), ("path", []))
+SIM_OPTIONS = (("sim", ""), ("sim_run", "wait"))
 OPTIONS = {
-    "analyze": VIEW_OPTIONS + (("sim", ""), ("sim_run", "wait")),
-    "diff": VIEW_OPTIONS,
-    "compare": VIEW_OPTIONS + (("no_3d", False),),
+    "analyze": VIEW_OPTIONS + SIM_OPTIONS,
+    "diff": VIEW_OPTIONS + SIM_OPTIONS,
+    "compare": VIEW_OPTIONS + (("no_3d", False),) + SIM_OPTIONS,
     "scale": (("whatif", ""), ("r", []), ("c", []), ("g", []),
               ("cc", []), ("cg", []), ("verify", False)),
 }
@@ -153,7 +156,9 @@ def read(path):
             "config": rel(data.get("config")),
             "title": str(data.get("title") or ""), "base": data.get("base"),
             "mode": data.get("mode"), "options": opts, "settings": st,
-            "datasets": out}
+            "datasets": out,
+            "sim_file": os.path.abspath(path) if isinstance(
+                data.get("sim"), dict) and data["sim"].get("deck") else None}
 
 
 def _as_list(v):

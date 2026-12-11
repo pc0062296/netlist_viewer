@@ -235,8 +235,10 @@ EXAMPLE_HEAD = """\
 #   netlist_viewer analyze A/invd1.spf -c invd1.toml --sim-run plan -o out_A
 # Elmore only (the [sim] table not run):
 #   netlist_viewer analyze A/invd1.spf -c invd1.toml --sim none -o out_A
-# A against B (Elmore; compare does not simulate):
+# A against B, each simulated with its own decks, side by side (the jobs
+# of both run together; jobs of an earlier analyze come from the cache):
 #   netlist_viewer compare A/invd1.spf B/invd1.spf -c invd1.toml --name A,B
+#   netlist_viewer diff A/invd1.spf B/invd1.spf -c invd1.toml
 #
 # Every setting is at its built-in default and commented out (# key =
 # default): remove the # to change one.  netlist_viewer config --template
@@ -1126,7 +1128,9 @@ def plan(spec, ctx, knobs, netlist, log=_log_default):
                           dk["commands"], dk["mt0"], ms,
                           spec["shell"], pt.fr, pt.fc,
                           *([pt.extra] if pt.extra else []))
-            jobs.append(Job(pt, dk, os.path.join(pt.dir, dk["name"]), key))
+            j = Job(pt, dk, os.path.join(pt.dir, dk["name"]), key)
+            j.ctx, j.original = ctx, netlist
+            jobs.append(j)
     return points, jobs
 
 
@@ -1499,10 +1503,12 @@ class LsfRunner(object):
         return []
 
 
-def run_jobs(spec, ctx, jobs, original, mode="wait", log=_log_default):
-    """Run the jobs that have no result yet.  mode: wait, submit (LSF:
-    submit and return), none (only results already there), plan (write
-    the job folders, run nothing).  Fills job.state / values / error."""
+def run_jobs(spec, jobs, mode="wait", log=_log_default):
+    """Run the jobs that have no result yet (of one netlist or of several:
+    every job knows its netlist, job.ctx and job.original; the runner
+    settings are those of spec).  mode: wait, submit (LSF: submit and
+    return), none (only results already there), plan (write the job
+    folders, run nothing).  Fills job.state / values / error."""
     todo = []
     ncol = 0
     for j in jobs:
@@ -1522,19 +1528,19 @@ def run_jobs(spec, ctx, jobs, original, mode="wait", log=_log_default):
         return
     if mode == "plan":
         for j in todo:
-            prepare(j, spec, ctx, original)
+            prepare(j, spec, j.ctx, j.original)
             j.state = "planned"
         log("sim: job folders written under %s (nothing run)" %
             spec["work"])
         return
-    remain = {}
+    remain = {}                          # per point folder (netlists)
     for j in todo:
-        remain[j.point.id] = remain.get(j.point.id, 0) + 1
+        remain[j.point.dir] = remain.get(j.point.dir, 0) + 1
     counts = {"done": 0, "failed": 0}
     t0 = time.time()
 
     def start(j):
-        prepare(j, spec, ctx, original)
+        prepare(j, spec, j.ctx, j.original)
         j.state = "running"
 
     def done(j, ok):
@@ -1543,8 +1549,8 @@ def run_jobs(spec, ctx, jobs, original, mode="wait", log=_log_default):
         if not ok:
             log("sim: FAILED %s after %d tries: %s" % (j.name, j.attempts,
                                                        j.error))
-        remain[j.point.id] -= 1
-        if remain[j.point.id] == 0 and not spec["keep_netlists"] and \
+        remain[j.point.dir] -= 1
+        if remain[j.point.dir] == 0 and not spec["keep_netlists"] and \
                 j.point.kind != "base":
             try:
                 os.remove(j.point.netlist)
@@ -2009,11 +2015,11 @@ def pair_rows(data, mi):
     return out
 
 
-def write_csv(out, data, rows):
+def write_csv(out, data, rows, prefix=""):
     """sim_knobs.csv, sim_pairs.csv, sim_verify.csv, sim_jobs.csv in
     out."""
     files = []
-    p = os.path.join(out, "sim_knobs.csv")
+    p = os.path.join(out, prefix + "sim_knobs.csv")
     nf = len(data["factors"])
     with open(p, "w") as fh:
         fh.write("measure,knob,label,atomic,sim_slope,elmore_slope,"
@@ -2031,7 +2037,7 @@ def write_csv(out, data, rows):
                 ",".join(_g(v) for v in vals)))
     files.append(p)
     if data.get("pairs"):
-        p = os.path.join(out, "sim_pairs.csv")
+        p = os.path.join(out, prefix + "sim_pairs.csv")
         with open(p, "w") as fh:
             fh.write("measure,pair,knob,sim_per_10pct,elmore_per_10pct,"
                      "elmore_by_arc\n")
@@ -2045,7 +2051,7 @@ def write_csv(out, data, rows):
                             zip(arcs, r[4]))) if r[4] else ""))
         files.append(p)
     if data["verify"]:
-        p = os.path.join(out, "sim_verify.csv")
+        p = os.path.join(out, prefix + "sim_verify.csv")
         with open(p, "w") as fh:
             fh.write("whatif,measure,simulated_change,predicted_from_"
                      "simulations,predicted_elmore\n")
@@ -2055,7 +2061,7 @@ def write_csv(out, data, rows):
                         _csv(v["name"]), _csv(m["name"]), _g(v["v"][mi]),
                         _g(v["sim"][mi]), _g(v["elm"][mi])))
         files.append(p)
-    p = os.path.join(out, "sim_jobs.csv")
+    p = os.path.join(out, prefix + "sim_jobs.csv")
     with open(p, "w") as fh:
         fh.write("state,count\n")
         for k, v in sorted(data["jobs"].items()):
@@ -2064,6 +2070,100 @@ def write_csv(out, data, rows):
             fh.write("failed,%s,%s\n" % (_csv(f["job"]), _csv(f["error"])))
     files.append(p)
     return files
+
+
+def compare_table(sims):
+    """The simulations of several netlists side by side: measures by
+    name, knobs by label.  Returns (labels, rows) with rows = (measure,
+    knob, atomic, [(sim, elmore) per netlist]): the change for +10%, and
+    for knob "(measured)" the measured value and the Elmore delay of the
+    arcs."""
+    labels = [s.get("label") or "ds%d" % s.get("ds", i)
+              for i, s in enumerate(sims)]
+    names = []
+    for s in sims:
+        for m in s["measures"]:
+            if m["name"] not in names:
+                names.append(m["name"])
+    rows = []
+    g = 0.1
+    for name in names:
+        mis = [next((i for i, m in enumerate(s["measures"])
+                     if m["name"] == name), None) for s in sims]
+        rows.append((name, "(measured)", True, [
+            (None, None) if mi is None else
+            (s["measures"][mi]["base"], s["measures"][mi]["elmore"])
+            for s, mi in zip(sims, mis)]))
+        knobs = []
+        for s in sims:
+            for k in s["knobs"]:
+                if (k["label"], k["atomic"]) not in knobs:
+                    knobs.append((k["label"], k["atomic"]))
+        for lab, at in knobs:
+            vals = []
+            for s, mi in zip(sims, mis):
+                k = next((k for k in s["knobs"] if k["label"] == lab and
+                          k["atomic"] == at), None)
+                if k is None or mi is None:
+                    vals.append((None, None))
+                    continue
+                sl, e = k["slope"][mi], k["elm"][mi]
+                vals.append((None if sl is None else sl * g,
+                             None if e is None else e * g))
+            rows.append((name, lab, at, vals))
+    return labels, rows
+
+
+def write_compare_csv(out, sims, base=0):
+    """sim_compare.csv: the knobs of every netlist side by side (change
+    for +10%; the "(measured)" rows: the measured value and the Elmore
+    delay of the arcs) and the difference of each netlist vs the base."""
+    labels, rows = compare_table(sims)
+    p = os.path.join(out, "sim_compare.csv")
+    oth = [i for i in range(len(labels)) if i != base]
+    with open(p, "w") as fh:
+        fh.write("measure,knob,atomic," + ",".join(
+            "%s_sim,%s_elmore" % (_csv(lb), _csv(lb)) for lb in labels) +
+            "".join(",%s_sim_minus_%s" % (_csv(labels[i]),
+                                          _csv(labels[base])) for i in oth) +
+            "\n")
+        for name, lab, at, vals in rows:
+            b = vals[base][0]
+            fh.write("%s,%s,%d,%s%s\n" % (
+                _csv(name), _csv(lab), 1 if at else 0, ",".join(
+                    "%s,%s" % (_g(s), _g(e)) for s, e in vals),
+                "".join(",%s" % _g(None if vals[i][0] is None or b is None
+                                   else vals[i][0] - b) for i in oth)))
+    return [p]
+
+
+def compare_lines(sims, base=0, top=8):
+    """Summary text: the measured values, all R / all C +10% and the
+    largest knobs of every netlist side by side."""
+    labels, rows = compare_table(sims)
+    w = max(12, max(len(lb) for lb in labels) + 2)
+    out = ["", "SIMULATIONS SIDE BY SIDE (base %s; change for +10%%)" %
+           labels[base]]
+    names = []
+    for r in rows:
+        if r[0] not in names:
+            names.append(r[0])
+    for name in names:
+        mr = [r for r in rows if r[0] == name]
+        out.append("  %s" % name)
+        out.append("    %-30s" % "" + "".join(
+            ("%" + str(w) + "s") % lb[:w - 1] for lb in labels))
+        big = [r for r in mr if r[1] != "(measured)" and r[1] not in (
+            "all R", "all C")]
+        big.sort(key=lambda r: -max(abs(v[0]) for v in r[3]
+                                    if v[0] is not None)
+                 if any(v[0] is not None for v in r[3]) else 0)
+        show = [r for r in mr if r[1] in ("(measured)", "all R", "all C")]
+        for r in show + big[:top]:
+            out.append("    %-30s" % r[1][:30] + "".join(
+                ("%" + str(w) + "s") % _g(v[0]) if v[0] is not None
+                else ("%" + str(w) + "s") % "-" for v in r[3]))
+    return out
 
 
 def _g(v):
@@ -2077,8 +2177,10 @@ def _csv(s):
 
 
 def summary_lines(data):
-    out = ["", "SIMULATION (%s, %s)" % (os.path.basename(data["file"]),
-                                        data["runner"]),
+    lab = data.get("label")
+    out = ["", "SIMULATION%s (%s, %s)" % (
+        " OF " + lab if lab else "", os.path.basename(data["file"]),
+        data["runner"]),
            "  jobs: " + ", ".join("%d %s" % (v, k) for k, v in
                                   sorted(data["jobs"].items()))]
     for f in data["failed"][:10]:

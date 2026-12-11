@@ -952,6 +952,20 @@ In the `[sim]` table of a settings file the same keys are `[sim]`,
   (`rise:tpd`, `fall:tpd`), also in `[[measure]] name`.  Netlists of the
   same file name in other folders get their own work folder
   (`nlv_sim/invd1/`, `nlv_sim/invd1_<hash>/`).
+* **diff and compare simulate too**: `analyze` stays one netlist per
+  run; `diff A B` and `compare A B ...` simulate every netlist with the
+  decks that include it (the jobs of all netlists run together, jobs
+  already run by an earlier `analyze` come from the cache; a netlist
+  without a deck is left out with a log line).  The simulation file is
+  `--sim`, else the `[sim]` table of the comparison file, else that of
+  the settings file (`-c` / `config =`); `--sim none`: Elmore only.  The
+  Simulation tab gets a Netlist selector (at first the base) and the card
+  *Netlists side by side*: the measured value of every netlist and its
+  difference to the base, all R / all C +10 %, grouped bars and a table
+  of the knobs of the view per netlist (measures matched by name, knobs
+  by label; "% of the measured value" uses each netlist's own value).
+  The What-if card uses the simulation of the dataset picked there.
+  Output: `<name>_sim_*.csv` per netlist and `sim_compare.csv`.
 * **Commands** run in the job folder with `shell` (`/bin/sh`; set
   `"/bin/csh"` for `source hspice.csh`): a relative path there is
   relative to the job folder, so write `{sim_dir}/hspice.csh` (the folder
@@ -1192,6 +1206,8 @@ A and in B, not a causal attribution.
 | `sim_pairs.csv` | --sim: net pairs: per measure the change for +10 % of the pair, only A, only B, their sum and pair - sum (simulated, Elmore, Elmore by arc) |
 | `sim_verify.csv` | --sim: the What-if files simulated as a whole: measured change, sum of the simulated parts, Elmore |
 | `sim_jobs.csv` | --sim: jobs per state and the failed ones with their error |
+| `<name>_sim_*.csv` | diff / compare with simulations: the four tables above for every simulated netlist |
+| `sim_compare.csv` | diff / compare with simulations: per measure and knob the change for +10 % of every netlist (simulated, Elmore; the `(measured)` rows: the measured value and the Elmore delay of the arcs) and the difference to the base |
 
 Units: R ohm, C fF, delay ps, coordinates um.
 

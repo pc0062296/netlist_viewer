@@ -355,6 +355,8 @@ details.cmpd[open] > summary { margin-bottom: 8px; }
 .tile .v small { font-size: 12px; font-weight: 400; color: var(--text-secondary); }
 table.wt th i.dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px;
   margin-right: 4px; }
+table.t td i.dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px;
+  margin-right: 6px; }
 .wigrid.one { grid-template-columns: 1fr; }
 .wigrid.one .wipanel { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
   gap: 4px 24px; align-items: start; }

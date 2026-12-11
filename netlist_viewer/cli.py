@@ -230,10 +230,41 @@ def _sim_file(args, cfg=None):
         _log("sim: the [sim] table of %s (--sim none: no simulations)" % c)
 
 
-def _sim_note(args, cfg, cmd):
-    if cfg.sim_files:
-        _log("note: %s does not simulate; the [sim] table of %s is read "
-             "by analyze" % (cmd, ", ".join(cfg.sim_files)))
+def _compare_sim(args, m, cfg):
+    """The simulation file of a comparison: --sim (none: no
+    simulations), else the [sim] table of the comparison file, else that
+    of its settings file (config = / -c)."""
+    sim = getattr(args, "sim", None)
+    if sim:
+        return None if runfile.is_none(sim) else os.path.abspath(sim)
+    if m.get("sim_file"):
+        _log("sim: the [sim] table of %s (--sim none: no simulations)" %
+             m["sim_file"])
+        return m["sim_file"]
+    c = m.get("config")
+    if c and not runfile.is_none(c) and any(
+            os.path.abspath(f) == os.path.abspath(c) for f in
+            cfg.sim_files):
+        _log("sim: the [sim] table of %s (--sim none: no simulations)" % c)
+        return os.path.abspath(c)
+    return None
+
+
+def _sim_page(data, sims, out, files, base=0):
+    """data["sims"] of a page with several netlists; with two or more
+    simulated netlists also sim_compare.csv (added to files) and a
+    side-by-side section.  base = the dataset index the differences are
+    taken against.  Returns the summary text."""
+    if not sims:
+        return ""
+    from . import simrun
+    data["sims"] = sims
+    text = "".join("\n".join(simrun.summary_lines(x)) + "\n" for x in sims)
+    if len(sims) > 1:
+        b = next((i for i, x in enumerate(sims) if x["ds"] == base), 0)
+        files += simrun.write_compare_csv(out, sims, b)
+        text += "\n".join(simrun.compare_lines(sims, b)) + "\n"
+    return text
 
 
 def cmd_analyze(args):
@@ -261,7 +292,9 @@ def cmd_analyze(args):
     sim = None
     if getattr(args, "sim", None) and not runfile.is_none(args.sim):
         args.sim = os.path.abspath(args.sim)
-        sim, sfiles = _simulate(args, nl, run, layers, cfg, out)
+        sims, sfiles = _simulate(args.sim, [(
+            "A", args.netlist, run, cfg, args.format)], out, args)
+        sim = sims[0]
         files += sfiles
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
@@ -290,32 +323,66 @@ def cmd_analyze(args):
     return 0
 
 
-def _simulate(args, nl, run, layers, cfg, out):
-    """The simulations of --sim (simrun.py): run what has no result yet,
-    collect, compare with Elmore.  Returns (page data, CSV files)."""
+def _simulate(sim, items, out, args):
+    """The simulations (simrun.py) of one or more netlists: items =
+    [(label, netlist, run, cfg, format)].  The jobs of all netlists run
+    together (one LSF queue); every netlist takes the decks that include
+    it (with several netlists, one without a deck is left out).  Returns
+    ([page data with ds = the item index], CSV files: <label>_sim_*.csv
+    with several netlists)."""
     from . import simrun
     t = time.time()
-    spec = simrun.read_spec(args.sim, os.path.abspath(args.netlist), _log)
-    _log("sim: %s, runner %s, %d decks, measures %s" % (
-        args.sim, spec["runner"], len(spec["decks"]), ", ".join(
-            m["name"] for m in spec["measures"])))
-    ctx = simrun.Ctx(nl, run["rc"], layers, cfg, args.format)
-    knobs = simrun.make_knobs(spec, ctx, _log)
-    points, jobs = simrun.plan(spec, ctx, knobs, args.netlist, _log)
-    nv = len(spec["verify"])
-    _log("sim: %d knobs x %d factors%s, %d decks: %d jobs (work %s)" % (
-        len(knobs), len(spec["factors"]), " + %d what-if file%s" % (
-            nv, "s" if nv > 1 else "") if nv else "", len(spec["decks"]),
-        len(jobs), spec["work"]))
-    simrun.run_jobs(spec, ctx, jobs, args.netlist,
-                    getattr(args, "sim_run", None) or "wait", _log)
-    simrun.point_values(points, jobs, spec)
-    earcs = simrun.elmore_arcs(spec, ctx, _log)
-    data, rows = simrun.summarize(spec, ctx, knobs, points, jobs, earcs)
-    files = simrun.write_csv(out, data, rows)
-    _log("sim: done (%.0f s): %s" % (time.time() - t, ", ".join(
-        "%d %s" % (v, k) for k, v in sorted(data["jobs"].items()))))
-    return data, files
+    many = len(items) > 1
+    mode = getattr(args, "sim_run", None) or "wait"
+    sets, jobs = [], []
+    for k, (label, netlist, run, cfg, fmt) in enumerate(items):
+        pre = "sim %s:" % label if many else "sim:"
+
+        def log(msg, pre=pre):
+            _log(pre + msg[4:] if msg.startswith("sim:") else msg)
+        try:
+            spec = simrun.read_spec(sim, os.path.abspath(netlist), log)
+        except simrun.SimError as e:
+            if many and "no deck includes" in str(e):
+                _log("%s no deck includes %s: not simulated" % (
+                    pre, netlist))
+                continue
+            raise
+        log("sim: %s, runner %s, %d decks, measures %s" % (
+            sim, spec["runner"], len(spec["decks"]), ", ".join(
+                m["name"] for m in spec["measures"])))
+        ctx = simrun.Ctx(run["nl"], run["rc"], run["layers"], cfg, fmt)
+        knobs = simrun.make_knobs(spec, ctx, log)
+        points, js = simrun.plan(spec, ctx, knobs, netlist, log)
+        nv = len(spec["verify"])
+        log("sim: %d knobs x %d factors%s, %d decks: %d jobs (work %s)" % (
+            len(knobs), len(spec["factors"]), " + %d what-if file%s" % (
+                nv, "s" if nv > 1 else "") if nv else "",
+            len(spec["decks"]), len(js), simrun.work_dir(spec, netlist)))
+        sets.append((k, label, spec, ctx, knobs, points, js, log))
+        jobs += js
+    if not sets:
+        _log("sim: no netlist has a deck (a deck includes the netlist it "
+             "is for, or has @NETLIST@)")
+        return [], []
+    if many:
+        _log("sim: %d jobs of %d netlists" % (len(jobs), len(sets)))
+    simrun.run_jobs(sets[0][2], jobs, mode, _log)
+    out_data, files = [], []
+    for k, label, spec, ctx, knobs, points, js, log in sets:
+        simrun.point_values(points, js, spec)
+        earcs = simrun.elmore_arcs(spec, ctx, log)
+        data, rows = simrun.summarize(spec, ctx, knobs, points, js, earcs)
+        data["ds"] = k
+        if many:
+            data["label"] = label
+        files += simrun.write_csv(out, data, rows, prefix=(
+            label + "_") if many else "")
+        log("sim: %s" % ", ".join("%d %s" % (v, n) for n, v in sorted(
+            data["jobs"].items())))
+        out_data.append(data)
+    _log("sim: done (%.0f s)" % (time.time() - t))
+    return out_data, files
 
 
 def cmd_fakesim(args):
@@ -327,8 +394,9 @@ def cmd_diff(args):
     from . import report, viewer
     from .diff import diff_runs
     from .layers import Layers
+    _sim_file(args)
     cfg = _load_cfg(args)
-    _sim_note(args, cfg, "diff")
+    _sim_file(args, cfg)
     # one structure for both: -s, else the one next to A, else next to B
     s0 = args.structure
     args.a_pos, st_a, args.a_format = _inputs(args.a, args.a_pos, s0,
@@ -363,6 +431,13 @@ def cmd_diff(args):
     files = report.write_tables(out, ra, "A") + \
         report.write_tables(out, rb, "B") + report.write_diff(out, d) + \
         compare.write_csv(out, cmp)
+    sims = []
+    if getattr(args, "sim", None) and not runfile.is_none(args.sim):
+        args.sim = os.path.abspath(args.sim)
+        sims, sf = _simulate(args.sim, [
+            ("A", args.a, ra, cfg, args.a_format),
+            ("B", args.b, rb, cfg, args.b_format)], out, args)
+        files += sf
     _write_layers_debug(out, layers, st, cfg, [ra, rb])
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
                            set(args.layers.split(",")) if args.layers
@@ -376,6 +451,7 @@ def cmd_diff(args):
     text = report.summary_text([("A", ra), ("B", rb)], cfg, diff=d,
                                extra=notes, checks=data["quality"])
     text += "\n" + "\n".join(compare.summary_lines(cmp, cdata)) + "\n"
+    text += _sim_page(data, sims, out, files)
     data["meta"]["summary"] = text
     with open(os.path.join(out, "summary.txt"), "w") as f:
         f.write(text)
@@ -491,10 +567,6 @@ def run_compare(args):
         nls.append(nl)
         sts.append(st)
         lays.append(Layers([nl], cfg, st))
-    sf = sorted(set(f for c in cfgs for f in c.sim_files))
-    if sf:
-        _log("note: compare does not simulate; the [sim] table of %s is "
-             "read by analyze" % ", ".join(sf))
     # one layer list for all (base first): the same pair codes everywhere
     order, zinfo = [], {}
     for L in [lays[base]] + [x for k, x in enumerate(lays) if k != base]:
@@ -543,6 +615,13 @@ def cmd_compare(args):
     for k, run in enumerate(runs):
         files += report.write_tables(out, run, labels[k])
     files += compare.write_csv(out, cmp)
+    sims = []
+    args.sim = _compare_sim(args, m, cfgs[base])
+    if args.sim:
+        sims, sf = _simulate(args.sim, [
+            (labels[k], d["netlist"], runs[k], cfgs[k], d["format"])
+            for k, d in enumerate(m["datasets"])], out, args)
+        files += sf
     _write_layers_debug(out, None, None, runs=runs, labels=labels)
     # 3D: the same nets in every netlist, the largest delay changes first
     spec = viewer.ViewSpec(args.view_net, _bbox(args.bbox),
@@ -589,6 +668,7 @@ def cmd_compare(args):
                                 for k in range(len(runs))], cfgs[base],
                                extra=notes, checks=data["quality"])
     text += "\n" + "\n".join(compare.summary_lines(cmp, cdata)) + "\n"
+    text += _sim_page(data, sims, out, files, base)
     data["meta"]["summary"] = text
     with open(os.path.join(out, "summary.txt"), "w") as f:
         f.write(text)
@@ -1107,6 +1187,20 @@ def main(argv=None):
         return 0
 
 
+def _sim_args(p, what="", where="-c file"):
+    p.add_argument("--sim", metavar="SIM.toml", help="simulations %swith "
+                   "scaled R / C (decks, commands, measures, runner; see "
+                   "README Simulations).  Default: the [sim] table of the "
+                   "%s, if it has one; none: no simulations" % (
+                       what, where))
+    p.add_argument("--sim-run", choices=("wait", "submit", "none", "plan"),
+                   default="wait", help="wait: run the jobs without a "
+                   "result and wait (default); submit: LSF, submit and "
+                   "build the page with the results there; none: only "
+                   "results already there; plan: write the job folders, "
+                   "run nothing")
+
+
 def _parser():
     ap = argparse.ArgumentParser(
         prog="netlist_viewer",
@@ -1122,16 +1216,7 @@ def _parser():
     p.add_argument("--format", choices=("spice", "spf"))
     p.add_argument("-o", "--out", default="nlv_out")
     _view_args(p)
-    p.add_argument("--sim", metavar="SIM.toml", help="simulations with "
-                   "scaled R / C (decks, commands, measures, runner; see "
-                   "README Simulations).  Default: the [sim] table of the "
-                   "-c file, if it has one; none: no simulations")
-    p.add_argument("--sim-run", choices=("wait", "submit", "none", "plan"),
-                   default="wait", help="wait: run the jobs without a "
-                   "result and wait (default); submit: LSF, submit and "
-                   "build the page with the results there; none: only "
-                   "results already there; plan: write the job folders, "
-                   "run nothing")
+    _sim_args(p)
     p.set_defaults(func=cmd_analyze)
     p = sub.add_parser("fakesim", help="a stand-in simulator for trying "
                        "the simulation flow (writes .mt0; see fakesim.py)")
@@ -1146,6 +1231,7 @@ def _parser():
     p.add_argument("--b-format", choices=("spice", "spf"))
     p.add_argument("-o", "--out", default="nlv_diff")
     _view_args(p)
+    _sim_args(p, "of A and of B ")
     p.set_defaults(func=cmd_diff)
     p = sub.add_parser("compare", help="compare several netlists against "
                        "a base (versions of one layout, or other "
@@ -1164,6 +1250,8 @@ def _parser():
                    help="no 3D data: smaller and faster page")
     p.add_argument("-o", "--out", default="nlv_compare")
     _view_args(p)
+    _sim_args(p, "of every netlist ", "comparison file or of its config "
+              "= / -c")
     p.set_defaults(func=cmd_compare)
     p = sub.add_parser("stack", help="show the stack and layers of a "
                        "structure file; with --netlist check the layer "

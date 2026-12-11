@@ -817,11 +817,175 @@ class TestSimTwoNetlists(unittest.TestCase):
         self.assertIn("settings: the file of --sim", log)
         self.assertIn("layer_merge", log)
         self.assertIn("6 cached", log)
-        # compare reads the settings and says it does not simulate
+        self._several(sa, sb)
+
+    def _several(self, sa, sb):
+        """diff and compare: every netlist simulated with its own decks,
+        the jobs of all together, those of the analyze runs above from
+        the cache; the run file repeats it; a comparison file with its
+        own [sim] table; a netlist without a deck left out."""
+        oc = os.path.join(self.d, "outAB")
         log = self._run("compare", self.na, self.nb, "-c", self.toml,
-                        "--name", "A,B", "--no-3d", "-o",
-                        os.path.join(self.d, "outAB"))
-        self.assertIn("compare does not simulate", log)
+                        "--name", "A,B", "--base", "B", "--no-3d", "-o", oc)
+        self.assertIn("sim: the [sim] table of", log)
+        self.assertIn("sim: 12 jobs of 2 netlists", log)
+        self.assertIn("sim A: 6 cached", log)
+        self.assertIn("sim B: 6 cached", log)
+        pd = _page_data(oc)
+        self.assertIsNone(pd.get("sim"))
+        sims = pd["sims"]
+        self.assertEqual([(s["ds"], s["label"]) for s in sims],
+                         [(0, "A"), (1, "B")])
+        for s, ref in zip(sims, (sa, sb)):
+            self.assertEqual([m["base"] for m in s["measures"]],
+                             [m["base"] for m in ref["measures"]])
+        for f in ("A_sim_knobs.csv", "B_sim_knobs.csv", "A_sim_jobs.csv",
+                  "sim_compare.csv"):
+            self.assertTrue(os.path.isfile(os.path.join(oc, f)), f)
+        self.assertFalse(os.path.isfile(os.path.join(oc, "sim_knobs.csv")))
+        with open(os.path.join(oc, "sim_compare.csv")) as fh:
+            rows = fh.read().splitlines()
+        self.assertEqual(rows[0], "measure,knob,atomic,A_sim,A_elmore,"
+                         "B_sim,B_elmore,A_sim_minus_B")
+        mrow = [r.split(",") for r in rows if r.startswith(
+            "rise:tpd,(measured),")][0]
+        ba, bb = sa["measures"][0]["base"], sb["measures"][0]["base"]
+        self.assertAlmostEqual(float(mrow[3]), ba, places=4)
+        self.assertAlmostEqual(float(mrow[5]), bb, places=4)
+        self.assertAlmostEqual(float(mrow[7]), ba - bb, places=4)
+        self.assertTrue(any(r.startswith("fall:tpd,all C,0,") for r in rows))
+        with open(os.path.join(oc, "summary.txt")) as fh:
+            text = fh.read()
+        self.assertIn("SIMULATION OF A", text)
+        self.assertIn("SIMULATION OF B", text)
+        self.assertIn("SIMULATIONS SIDE BY SIDE (base B", text)
+        self._several_page(oc, sims)
+        # the run file: the same simulations, from the cache
+        log = self._run("run", os.path.join(oc, "run.toml"), "-o",
+                        os.path.join(self.d, "outAB2"))
+        self.assertIn("sim: 12 jobs of 2 netlists", log)
+        self.assertIn("sim B: 6 cached", log)
+        # --sim none: Elmore only
+        log = self._run("compare", self.na, self.nb, "-c", self.toml,
+                        "--name", "A,B", "--no-3d", "--sim", "none", "-o",
+                        os.path.join(self.d, "outABn"))
+        self.assertNotIn("sim:", log)
+        # diff: A and B, the differences against A
+        od = os.path.join(self.d, "outD")
+        log = self._run("diff", self.na, self.nb, "-c", self.toml, "-o", od)
+        self.assertIn("sim A: 6 cached", log)
+        self.assertIn("sim B: 6 cached", log)
+        self.assertEqual([(s["ds"], s["label"]) for s in
+                          _page_data(od)["sims"]], [(0, "A"), (1, "B")])
+        with open(os.path.join(od, "sim_compare.csv")) as fh:
+            self.assertIn("B_sim_minus_A", fh.readline())
+        # a comparison file with its own [sim] table (the decks of A
+        # only): B is left out
+        with open(self.toml) as fh:
+            text = fh.read()
+        sim = text[text.index("\n[sim]\n"):]
+        a = sim.index("\n[[sim.measure]]")
+        sim, tail = sim[:a], sim[a:]
+        sim = "\n[[sim.deck]]\n".join(
+            x for x in sim.split("\n[[sim.deck]]\n")
+            if "B/rise" not in x and "B/fall" not in x) + tail
+        self.assertNotIn("B/rise", sim)
+        self.assertIn("A/fall", sim)
+        cmpf = os.path.join(self.ab, "cmp.toml")
+        _write(cmpf, 'title = "A and B"\nconfig = "invd1.toml"\n\n'
+               '[[dataset]]\nname = "A"\nnetlist = "A/invd1.sp"\n\n'
+               '[[dataset]]\nname = "B"\nnetlist = "B/invd1.sp"\n' + sim)
+        oc3 = os.path.join(self.d, "outAB3")
+        log = self._run("compare", cmpf, "--no-3d", "-o", oc3)
+        self.assertIn("sim: the [sim] table of %s" % cmpf, log)
+        self.assertIn("sim B: no deck includes", log)
+        self.assertIn("sim A: 6 cached", log)
+        sims = _page_data(oc3)["sims"]
+        self.assertEqual([(s["ds"], s["label"]) for s in sims], [(0, "A")])
+        self.assertTrue(os.path.isfile(os.path.join(oc3,
+                                                    "A_sim_knobs.csv")))
+        self.assertFalse(os.path.isfile(os.path.join(oc3,
+                                                     "sim_compare.csv")))
+
+    def _several_page(self, out, sims):
+        """The Simulation tab of a comparison in a browser (when node and
+        playwright are there): the Netlist selector, the netlists side by
+        side, the What-if card of each dataset."""
+        import subprocess
+        try:
+            subprocess.run(["node", "-e", "require('playwright')"],
+                           check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, cwd=self.d)
+        except (OSError, subprocess.CalledProcessError):
+            return
+        js = os.path.join(self.d, "several.js")
+        _write(js, r'''
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage();
+  const errs = [];
+  p.on('pageerror', e => errs.push(e.message));
+  await p.goto('file://' + process.argv[2]);
+  await p.click('#tabs button[data-tab=tsim]');
+  const T = 'window.NLV_TEST.simCompare("direct", "fall:tpd", ';
+  const r = {sel: await p.isVisible('#sm-ds'),
+             opts: await p.$$eval('#sm-ds option',
+                                  o => o.map(x => x.textContent)),
+             card: await p.isVisible('#sm-cmp-card'),
+             title: await p.textContent('#sm-title')};
+  r.cmp = await p.evaluate(T + 'false)');
+  r.pct = await p.evaluate(T + 'true)');
+  r.shown = await p.evaluate(() => window.NLV_TEST.simSelect(0));
+  r.title2 = await p.textContent('#sm-title');
+  await p.click('#tabs button[data-tab=twhat]');
+  await p.fill('#w-call', '20');
+  await p.dispatchEvent('#w-call', 'input');
+  r.wiA = await p.evaluate(() => window.NLV_TEST.simWhatif());
+  await p.selectOption('#w-ds', '1');
+  await p.fill('#w-call', '20');
+  await p.dispatchEvent('#w-call', 'input');
+  r.wiB = await p.evaluate(() => window.NLV_TEST.simWhatif());
+  r.errs = errs;
+  console.log(JSON.stringify(r));
+  await b.close();
+})();
+''')
+        r = subprocess.run(["node", js, os.path.join(out, "index.html")],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(res["errs"], [])
+        self.assertTrue(res["sel"])
+        self.assertEqual(res["opts"], ["A", "B (base)"])
+        self.assertTrue(res["card"])
+        # at first the base (B); then A
+        self.assertIn("of B for +10%", res["title"])
+        self.assertEqual(res["shown"], "A")
+        self.assertIn("of A for +10%", res["title2"])
+        cmp = res["cmp"]
+        self.assertEqual(cmp["netlists"], ["A", "B"])
+        self.assertEqual(cmp["base"], 1)
+        mi = 1
+        for i, s in enumerate(sims):
+            self.assertAlmostEqual(cmp["measured"][i],
+                                   s["measures"][mi]["base"], places=9)
+            allc = [k for k in s["knobs"] if k["kind"] == "all_c"][0]
+            self.assertAlmostEqual(cmp["allC"][i], 0.1 * allc["slope"][mi],
+                                   places=9)
+            self.assertAlmostEqual(res["pct"]["allC"][i], 100 * 0.1 *
+                                   allc["slope"][mi] /
+                                   s["measures"][mi]["base"], places=6)
+            row = [x for x in cmp["rows"] if x[0] == "all C"][0]
+            self.assertAlmostEqual(row[1][i], 0.1 * allc["slope"][mi],
+                                   places=9)
+        # What-if all C +20% of A, then of B: each with its own
+        # simulation (the knob simulated at 1.2: the measured change)
+        for key, s in (("wiA", sims[0]), ("wiB", sims[1])):
+            allc = [k for k in s["knobs"] if k["kind"] == "all_c"][0]
+            for w, m, v in zip(res[key], s["measures"], allc["v"]):
+                self.assertAlmostEqual(w["base"], m["base"], places=9)
 
     def test_selection_errors(self):
         from netlist_viewer import config

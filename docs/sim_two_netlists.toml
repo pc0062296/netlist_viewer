@@ -25,8 +25,10 @@
 #   netlist_viewer analyze A/invd1.spf -c invd1.toml --sim-run plan -o out_A
 # Elmore only (the [sim] table not run):
 #   netlist_viewer analyze A/invd1.spf -c invd1.toml --sim none -o out_A
-# A against B (Elmore; compare does not simulate):
+# A against B, each simulated with its own decks, side by side (the jobs
+# of both run together; jobs of an earlier analyze come from the cache):
 #   netlist_viewer compare A/invd1.spf B/invd1.spf -c invd1.toml --name A,B
+#   netlist_viewer diff A/invd1.spf B/invd1.spf -c invd1.toml
 #
 # Every setting is at its built-in default and commented out (# key =
 # default): remove the # to change one.  netlist_viewer config --template

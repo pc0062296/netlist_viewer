@@ -378,6 +378,17 @@ uses the measured values only. The measured value has the driver and the
 receiver in it and the Elmore delay only the wire, so compare the changes
 (ps for +10%), not the % of each one's own value.
 
+Several netlists (diff, compare): every netlist is simulated with the decks
+that include it, the jobs of all together (those of an earlier analyze from
+the cache). Netlist (top of the tab) picks the one the cards show, at first
+the base; Netlists side by side has the measured value of every netlist and
+its difference to the base, all R / all C +10%, and the knobs of the view
+per netlist (bars and table; measures matched by name, knobs by label, each
+netlist grouped with its own merged layers and cap groups). A knob with a
+larger change in one netlist: that netlist is more sensitive to it. The
+What-if card uses the simulation of the dataset picked there. analyze
+simulates its one netlist.
+
 Net pairs ([[pair]] nets = ["I", "ZN"], layers optional): which net does a
 coupling change act on, with one measure from the input port to the output
 port? Three knobs: pair scales the capacitors between the nets; only A adds

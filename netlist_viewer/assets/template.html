@@ -440,6 +440,7 @@
 
 <section id="tsim" class="tab">
   <div class="bar">
+    <label id="sm-ds-l">Netlist <select id="sm-ds"></select></label>
     <label>Measure <select id="sm-meas"></select></label>
     <label>Knobs <select id="sm-view">
       <option value="r">R by layer</option>
@@ -461,6 +462,11 @@
   <div class="card"><div class="ctitle">Measures</div>
     <div class="csub" id="sm-msub"></div>
     <div id="sm-mtab" class="tblwrap"></div></div>
+  <div class="card" id="sm-cmp-card"><div class="ctitle" id="sm-cmp-title">Netlists side by side</div>
+    <div class="csub" id="sm-cmp-sub"></div>
+    <div id="sm-cmp-tab" class="tblwrap"></div>
+    <div id="sm-cmp-plot" class="plot"></div>
+    <div id="sm-cmp-kt" class="tblwrap"></div></div>
   <div class="card"><div class="ctitle" id="sm-title"></div><div class="csub" id="sm-sub"></div>
     <div id="sm-plot" class="plot"></div></div>
   <div class="card elm-part" id="sm-sc-card"><div class="ctitle">Simulated vs Elmore, every simulated layer / layer pair</div>
@@ -847,6 +853,14 @@ What-if, measured        = value + sum over atomic knobs of change(knob at its f
   sensitivities (the Sensitivity tab, the Elmore parts of the What-if) and uses the measured values
   only.  The measured value has the driver and the receiver in it and the Elmore delay only the wire,
   so compare the changes (ps for +10%), not the % of each one's own value.</p>
+  <p><b>Several netlists</b> (diff, compare): every netlist is simulated with the decks that include
+  it, the jobs of all together (those of an earlier analyze from the cache).  <i>Netlist</i> (top of
+  the tab) picks the one the cards show, at first the base; <i>Netlists side by side</i> has the
+  measured value of every netlist and its difference to the base, all R / all C +10%, and the knobs
+  of the view per netlist (bars and table; measures matched by name, knobs by label, each netlist
+  grouped with its own merged layers and cap groups).  A knob with a larger change in one netlist:
+  that netlist is more sensitive to it.  The What-if card uses the simulation of the dataset picked
+  there.  analyze simulates its one netlist.</p>
   <p><b>Net pairs</b> ([[pair]] nets = ["I", "ZN"], layers optional): which net does a coupling
   change act on, with one measure from the input port to the output port?  Three knobs: <i>pair</i>
   scales the capacitors between the nets; <i>only A</i> adds the same change of C as a capacitor to

@@ -1211,7 +1211,10 @@ invd1.toml: the settings and the [sim] table.
 
 Each analyze takes the decks that include its netlist; the job folders
 are nlv_sim/invd1/ (A) and nlv_sim/invd1_<hash>/ (B: the same name in
-another folder).  compare does not simulate.
+another folder).  compare (and diff) simulate both netlists, each with
+its own decks (jobs already run come from the cache): the Simulation
+tab has a Netlist selector and the netlists side by side, the output
+A_sim_*.csv, B_sim_*.csv and sim_compare.csv.
 """
 
 
